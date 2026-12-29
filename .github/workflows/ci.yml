@@ -148,7 +148,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: stage0-seed-Linux
-          path: target/ddc/single_file_seed/stage0_min.c
+          path: |
+            target/ddc/single_file_seed/stage0_min.c
+            target/ddc/single_file_seed/stage0_selfhost.c
           if-no-files-found: error
           retention-days: 7
 
@@ -285,7 +287,7 @@ jobs:
           name: ddc-receipt-Linux
           path: target/stage0-seed
 
-      - name: Bootstrap compiler/srx-sn and 4-module wave4/selfhost with zero Cargo (gcc + clang)
+      - name: Bootstrap compiler/srx-sn, tools/sn-verify, stdlib/sn-bridge, and wave4/selfhost with zero Cargo (gcc + clang)
         shell: bash
         run: |
           set -euo pipefail
@@ -309,6 +311,13 @@ jobs:
               exit 1
             fi
           fi
+          SELFHOST_SEED="target/stage0-seed/stage0_selfhost.c"
+          WANT_SELFHOST="$(receipt_val stage0_selfhost_seed_sha256)"
+          GOT_SELFHOST="$(sha256sum "${SELFHOST_SEED}" | awk '{print $1}')"
+          if [[ "${GOT_SELFHOST}" != "${WANT_SELFHOST}" ]]; then
+            echo "ERROR: stage0_selfhost.c sha256 mismatch: got=${GOT_SELFHOST} want=${WANT_SELFHOST}" >&2
+            exit 1
+          fi
 
           OUT="target/zero-cargo"
           mkdir -p "${OUT}"
@@ -318,8 +327,13 @@ jobs:
           "${OUT}/stage1_min_gcc" --version
           "${OUT}/stage1_min_clang" --version
 
-          "${OUT}/stage1_min_gcc" emit-c11 stdlib/sn-base/src/math.sn -o "${OUT}/math_gcc.c"
-          "${OUT}/stage1_min_clang" emit-c11 stdlib/sn-base/src/math.sn -o "${OUT}/math_clang.c"
+          gcc "${CFLAGS[@]}" "${SELFHOST_SEED}" -o "${OUT}/stage2b_gcc"
+          clang "${CFLAGS[@]}" "${SELFHOST_SEED}" -o "${OUT}/stage2b_clang"
+          "${OUT}/stage2b_gcc" --version
+          "${OUT}/stage2b_clang" --version
+
+          "${OUT}/stage2b_gcc" emit-c11 stdlib/sn-base/src/math.sn -o "${OUT}/math_gcc.c"
+          "${OUT}/stage2b_clang" emit-c11 stdlib/sn-base/src/math.sn -o "${OUT}/math_clang.c"
           WANT_MATH="$(receipt_val stage2_core_math_c_sha256)"
           GOT_MATH_GCC="$(sha256sum "${OUT}/math_gcc.c" | awk '{print $1}')"
           GOT_MATH_CLANG="$(sha256sum "${OUT}/math_clang.c" | awk '{print $1}')"
@@ -332,8 +346,8 @@ jobs:
             printf 'mod studio_wasm {\n'; cat compiler/srx-sn/src/studio_wasm.sn; printf '\n}\n\n'
             cat compiler/srx-sn/src/main.sn; printf '\n'
           } > "${OUT}/compiler_pkg.sn"
-          "${OUT}/stage1_min_gcc" emit-c11 "${OUT}/compiler_pkg.sn" -o "${OUT}/compiler_pkg_gcc.c"
-          "${OUT}/stage1_min_clang" emit-c11 "${OUT}/compiler_pkg.sn" -o "${OUT}/compiler_pkg_clang.c"
+          "${OUT}/stage2b_gcc" emit-c11 "${OUT}/compiler_pkg.sn" -o "${OUT}/compiler_pkg_gcc.c"
+          "${OUT}/stage2b_clang" emit-c11 "${OUT}/compiler_pkg.sn" -o "${OUT}/compiler_pkg_clang.c"
           WANT_PKG="$(receipt_val stage0_host_compiler_pkg_c_sha256)"
           GOT_PKG_GCC="$(sha256sum "${OUT}/compiler_pkg_gcc.c" | awk '{print $1}')"
           GOT_PKG_CLANG="$(sha256sum "${OUT}/compiler_pkg_clang.c" | awk '{print $1}')"
@@ -351,18 +365,73 @@ jobs:
           "${OUT}/compiler_pkg_exec"
 
           {
+            printf 'mod math {\n'; cat stdlib/sn-base/src/math.sn; printf '\n}\n\n'
+            printf 'mod domain {\n'; cat tools/sn-verify/src/domain.sn; printf '\n}\n\n'
+            printf 'mod analyzer {\n'; cat tools/sn-verify/src/analyzer.sn; printf '\n}\n\n'
+            printf 'mod falsify {\n'; cat tools/sn-verify/src/falsify.sn; printf '\n}\n\n'
+            printf 'mod smt2 {\n'; cat tools/sn-verify/src/smt2.sn; printf '\n}\n\n'
+            printf 'mod report {\n'; cat tools/sn-verify/src/report.sn; printf '\n}\n\n'
+            cat tools/sn-verify/src/lib.sn; printf '\n'
+          } > "${OUT}/tools_sn_verify.sn"
+          "${OUT}/stage2b_gcc" emit-c11 "${OUT}/tools_sn_verify.sn" -o "${OUT}/tools_sn_verify_gcc.c"
+          "${OUT}/stage2b_clang" emit-c11 "${OUT}/tools_sn_verify.sn" -o "${OUT}/tools_sn_verify_clang.c"
+          WANT_VERIFY="$(receipt_val stage0_host_tools_sn_verify_c_sha256)"
+          GOT_VERIFY_GCC="$(sha256sum "${OUT}/tools_sn_verify_gcc.c" | awk '{print $1}')"
+          GOT_VERIFY_CLANG="$(sha256sum "${OUT}/tools_sn_verify_clang.c" | awk '{print $1}')"
+          [[ "${GOT_VERIFY_GCC}" == "${GOT_VERIFY_CLANG}" && "${GOT_VERIFY_GCC}" == "${WANT_VERIFY}" ]]
+
+          cat <<'EOF' > "${OUT}/verify_harness.c"
+          #include <stdint.h>
+          uint32_t sn_verify_tools_sn_verify_self_check(void);
+          int main(void) {
+              return sn_verify_tools_sn_verify_self_check() == 0u ? 0 : 1;
+          }
+          EOF
+          gcc -std=c11 -Wall -Wextra -pedantic-errors -Werror -ffp-contract=off \
+            "${OUT}/tools_sn_verify_gcc.c" "${OUT}/verify_harness.c" -o "${OUT}/tools_sn_verify_exec"
+          "${OUT}/tools_sn_verify_exec"
+
+          {
+            printf 'mod math {\n'; cat stdlib/sn-base/src/math.sn; printf '\n}\n\n'
+            printf 'mod slice {\n'; cat stdlib/sn-base/src/slice.sn; printf '\n}\n\n'
+            printf 'mod crypto {\n'; cat stdlib/sn-base/src/crypto.sn; printf '\n}\n\n'
+            printf 'mod inline_buf {\n'; cat stdlib/sn-base/src/inline_buf.sn; printf '\n}\n\n'
+            printf 'mod schema {\n'; cat stdlib/sn-bridge/src/schema.sn; printf '\n}\n\n'
+            printf 'mod codegen {\n'; cat stdlib/sn-bridge/src/codegen.sn; printf '\n}\n\n'
+            printf 'mod pqc_mtu {\n'; cat stdlib/sn-bridge/src/pqc_mtu.sn; printf '\n}\n\n'
+            cat stdlib/sn-bridge/src/lib.sn; printf '\n'
+          } > "${OUT}/stdlib_sn_bridge.sn"
+          "${OUT}/stage2b_gcc" emit-c11 "${OUT}/stdlib_sn_bridge.sn" -o "${OUT}/stdlib_sn_bridge_gcc.c"
+          "${OUT}/stage2b_clang" emit-c11 "${OUT}/stdlib_sn_bridge.sn" -o "${OUT}/stdlib_sn_bridge_clang.c"
+          WANT_BRIDGE="$(receipt_val stage0_host_stdlib_sn_bridge_c_sha256)"
+          GOT_BRIDGE_GCC="$(sha256sum "${OUT}/stdlib_sn_bridge_gcc.c" | awk '{print $1}')"
+          GOT_BRIDGE_CLANG="$(sha256sum "${OUT}/stdlib_sn_bridge_clang.c" | awk '{print $1}')"
+          [[ "${GOT_BRIDGE_GCC}" == "${GOT_BRIDGE_CLANG}" && "${GOT_BRIDGE_GCC}" == "${WANT_BRIDGE}" ]]
+
+          cat <<'EOF' > "${OUT}/bridge_harness.c"
+          #include <stdint.h>
+          uint32_t sn_sn_bridge_parity_suite(void);
+          int main(void) {
+              return sn_sn_bridge_parity_suite() == 0u ? 0 : 1;
+          }
+          EOF
+          gcc -std=c11 -Wall -Wextra -pedantic-errors -Werror -ffp-contract=off \
+            "${OUT}/stdlib_sn_bridge_gcc.c" "${OUT}/bridge_harness.c" -o "${OUT}/stdlib_sn_bridge_exec"
+          "${OUT}/stdlib_sn_bridge_exec"
+
+          {
             printf 'mod lex {\n'; cat wave4/selfhost/src/lex.sn; printf '\n}\n'
             printf 'mod parse {\n'; cat wave4/selfhost/src/parse.sn; printf '\n}\n'
             printf 'mod check {\n'; cat wave4/selfhost/src/check.sn; printf '\n}\n'
             printf 'mod emit {\n'; cat wave4/selfhost/src/emit.sn; printf '\n}\n'
           } > "${OUT}/lpce_modules.sn"
-          "${OUT}/stage1_min_gcc" emit-c11 "${OUT}/lpce_modules.sn" -o "${OUT}/lpce_gcc.c"
-          "${OUT}/stage1_min_clang" emit-c11 "${OUT}/lpce_modules.sn" -o "${OUT}/lpce_clang.c"
+          "${OUT}/stage2b_gcc" emit-c11 "${OUT}/lpce_modules.sn" -o "${OUT}/lpce_gcc.c"
+          "${OUT}/stage2b_clang" emit-c11 "${OUT}/lpce_modules.sn" -o "${OUT}/lpce_clang.c"
           WANT_LPCE="$(receipt_val stage0_host_lpce_c_sha256)"
           GOT_LPCE_GCC="$(sha256sum "${OUT}/lpce_gcc.c" | awk '{print $1}')"
           GOT_LPCE_CLANG="$(sha256sum "${OUT}/lpce_clang.c" | awk '{print $1}')"
           [[ "${GOT_LPCE_GCC}" == "${GOT_LPCE_CLANG}" && "${GOT_LPCE_GCC}" == "${WANT_LPCE}" ]]
-          echo "OK: zero-cargo-bootstrap verified (seed=${GOT_SEED:-committed}, pkg=${GOT_PKG_GCC}, lpce=${GOT_LPCE_GCC})."
+          echo "OK: zero-cargo-bootstrap verified (seed=${GOT_SEED:-committed}, selfhost=${GOT_SELFHOST}, pkg=${GOT_PKG_GCC}, verify=${GOT_VERIFY_GCC}, bridge=${GOT_BRIDGE_GCC}, lpce=${GOT_LPCE_GCC})."
 
   site-check:
     runs-on: ubuntu-latest

@@ -37,10 +37,32 @@ const COMPILER_PKG_MODULES: &[(&str, &str)] = &[
 ];
 const COMPILER_PKG_ROOT: &str = "compiler/srx-sn/src/main.sn";
 
+const TOOLS_SN_VERIFY_MODULES: &[(&str, &str)] = &[
+    ("math", "stdlib/sn-base/src/math.sn"),
+    ("domain", "tools/sn-verify/src/domain.sn"),
+    ("analyzer", "tools/sn-verify/src/analyzer.sn"),
+    ("falsify", "tools/sn-verify/src/falsify.sn"),
+    ("smt2", "tools/sn-verify/src/smt2.sn"),
+    ("report", "tools/sn-verify/src/report.sn"),
+];
+const TOOLS_SN_VERIFY_ROOT: &str = "tools/sn-verify/src/lib.sn";
+
+const STDLIB_SN_BRIDGE_MODULES: &[(&str, &str)] = &[
+    ("math", "stdlib/sn-base/src/math.sn"),
+    ("slice", "stdlib/sn-base/src/slice.sn"),
+    ("crypto", "stdlib/sn-base/src/crypto.sn"),
+    ("inline_buf", "stdlib/sn-base/src/inline_buf.sn"),
+    ("schema", "stdlib/sn-bridge/src/schema.sn"),
+    ("codegen", "stdlib/sn-bridge/src/codegen.sn"),
+    ("pqc_mtu", "stdlib/sn-bridge/src/pqc_mtu.sn"),
+];
+const STDLIB_SN_BRIDGE_ROOT: &str = "stdlib/sn-bridge/src/lib.sn";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SeedScale {
     Core,
     Host,
+    Selfhost,
 }
 
 impl SeedScale {
@@ -48,6 +70,7 @@ impl SeedScale {
         match self {
             Self::Core => "core",
             Self::Host => "host",
+            Self::Selfhost => "selfhost",
         }
     }
 }
@@ -176,7 +199,7 @@ const HOST_AST_GROUPS: &[AstGroupSpec] = &[
             ("si_expr", "U32", "0"),
         ],
         64,
-        256,
+        512,
     ),
     (
         "FN_CAP",
@@ -512,24 +535,53 @@ pub(crate) fn can_bundle_compiler_pkg(repo_root: &Path) -> bool {
     COMPILER_PKG_MODULES.iter().all(|(_, rel)| is_safe(rel)) && is_safe(COMPILER_PKG_ROOT)
 }
 
-/// Bundles `compiler/srx-sn` and its `sn_base::math` dependency into one `.sn` input file
-/// for standalone single-file `stage1_min` compilation.
-pub fn bundle_compiler_srx_sn_package(repo_root: &Path) -> Result<String, String> {
+fn bundle_package_modules(
+    repo_root: &Path,
+    modules: &[(&str, &str)],
+    root_rel: &str,
+) -> Result<String, String> {
     let mut combined = String::new();
-    for &(mod_name, rel_path) in COMPILER_PKG_MODULES {
+    for &(mod_name, rel_path) in modules {
         let src = read_repo_sn_regular(repo_root, rel_path)?;
         combined.push_str(&format!("mod {mod_name} {{\n{src}\n}}\n\n"));
     }
-    let root_src = read_repo_sn_regular(repo_root, COMPILER_PKG_ROOT)?;
+    let root_src = read_repo_sn_regular(repo_root, root_rel)?;
     combined.push_str(&root_src);
     combined.push('\n');
     Ok(combined)
 }
 
+/// Bundles host-scaled 4-module `wave4/selfhost` sources into one `.sn` input file.
+pub fn bundle_host_lpce_sources(scaled: &HostScaledSources) -> String {
+    format!(
+        "mod lex {{\n{}\n}}\nmod parse {{\n{}\n}}\nmod check {{\n{}\n}}\nmod emit {{\n{}\n}}\n",
+        scaled.lex, scaled.parse, scaled.check, scaled.emit
+    )
+}
+
+/// Bundles `compiler/srx-sn` and its `sn_base::math` dependency into one `.sn` input file
+/// for standalone single-file `stage1_min` / `stage2b` compilation.
+pub fn bundle_compiler_srx_sn_package(repo_root: &Path) -> Result<String, String> {
+    bundle_package_modules(repo_root, COMPILER_PKG_MODULES, COMPILER_PKG_ROOT)
+}
+
+/// Bundles `tools/sn-verify` and its `sn_base::math` dependency into one `.sn` input file
+/// for standalone single-file `stage2b` compilation.
+pub fn bundle_tools_sn_verify_package(repo_root: &Path) -> Result<String, String> {
+    bundle_package_modules(repo_root, TOOLS_SN_VERIFY_MODULES, TOOLS_SN_VERIFY_ROOT)
+}
+
+/// Bundles `stdlib/sn-bridge` and its `sn_base` dependencies into one `.sn` input file
+/// for standalone single-file `stage2b` compilation.
+pub fn bundle_stdlib_sn_bridge_package(repo_root: &Path) -> Result<String, String> {
+    bundle_package_modules(repo_root, STDLIB_SN_BRIDGE_MODULES, STDLIB_SN_BRIDGE_ROOT)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        bundle_compiler_srx_sn_package, can_bundle_compiler_pkg, read_live_selfhost_sources,
+        bundle_compiler_srx_sn_package, bundle_host_lpce_sources, bundle_stdlib_sn_bridge_package,
+        bundle_tools_sn_verify_package, can_bundle_compiler_pkg, read_live_selfhost_sources,
         replace_exact_once, scale_wave4_selfhost_to_host,
     };
     use std::path::Path;
@@ -551,10 +603,15 @@ mod tests {
         let scaled = scale_wave4_selfhost_to_host(&lex, &parse, &check, &emit)?;
         assert!(scaled.lex.contains("pub const SRC_CAP: U32 = 589824"));
         assert!(scaled.lex.contains("pub const TOK_CAP: U32 = 98304"));
+        assert!(scaled.parse.contains("pub const INIT_CAP: U32 = 512"));
         assert!(scaled.parse.contains("pub const FN_CAP: U32 = 256"));
         assert!(scaled.parse.contains("pub const EXPR_CAP: U32 = 49152"));
         assert!(scaled.emit.contains("pub const OUT_CAP: U32 = 1048576"));
         assert_eq!(scaled.check, check);
+        let lpce = bundle_host_lpce_sources(&scaled);
+        for expected in ["mod lex {", "mod parse {", "mod check {", "mod emit {"] {
+            assert!(lpce.contains(expected), "missing {expected}");
+        }
         Ok(())
     }
 
@@ -569,6 +626,38 @@ mod tests {
             "mod stage0_entry {",
             "mod studio_wasm {",
             "pub fn srx_sn_compiler_self_check",
+        ] {
+            assert!(bundled.contains(expected), "missing {expected}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bundle_tools_sn_verify_package_bundles_live_repo_modules() -> Result<(), String> {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let bundled = bundle_tools_sn_verify_package(&repo_root)?;
+        for expected in [
+            "mod math {",
+            "mod domain {",
+            "mod analyzer {",
+            "mod smt2 {",
+            "pub fn verify_tools_sn_verify_self_check",
+        ] {
+            assert!(bundled.contains(expected), "missing {expected}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bundle_stdlib_sn_bridge_package_bundles_live_repo_modules() -> Result<(), String> {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let bundled = bundle_stdlib_sn_bridge_package(&repo_root)?;
+        for expected in [
+            "mod math {",
+            "mod schema {",
+            "mod codegen {",
+            "mod pqc_mtu {",
+            "pub fn sn_bridge_parity_suite",
         ] {
             assert!(bundled.contains(expected), "missing {expected}");
         }

@@ -62,7 +62,7 @@ pub fn print_usage() {
     println!(
         "  Compile bootstrap/stage0/stage0_min.c with ISO C11/C23 and emit stage2a.c (ADR-0009 Phase 2, ADR-0011)."
     );
-    println!("       cargo xtask compiler emit-seed [--scale <core|host>] [--out <path>]");
+    println!("       cargo xtask compiler emit-seed [--scale <core|host|selfhost>] [--out <path>]");
     println!(
         "  Assemble a single-file ISO C11/C23 stage0_min.c seed from DCE-pruned wave4/selfhost (ADR-0009)."
     );
@@ -301,8 +301,9 @@ fn parse_seed_scale_flag(raw: &str) -> Result<SeedScale, String> {
     match val.as_str() {
         "core" => Ok(SeedScale::Core),
         "host" => Ok(SeedScale::Host),
+        "selfhost" => Ok(SeedScale::Selfhost),
         other => Err(format!(
-            "Invalid --scale '{}' for `compiler emit-seed` (expected 'core' or 'host').",
+            "Invalid --scale '{}' for `compiler emit-seed` (expected 'core', 'host', or 'selfhost').",
             sanitize_arg_for_err(other)
         )),
     }
@@ -605,8 +606,14 @@ pub(crate) fn compile_standalone_with_tc(
     label: &str,
 ) -> Result<(), String> {
     reject_symlink_output_target(output)?;
+    let extra_flags: &[&str] = if tc.driver == CcDriver::MsvcCl {
+        &["/wd4244"]
+    } else {
+        &[]
+    };
     let opts = CompileOpts {
         opt,
+        extra_flags,
         ..CompileOpts::default()
     };
     let mut cmd = tc.build_command(&[], &[source], output, &opts)?;
@@ -946,7 +953,7 @@ fn run_ddc(
     )?;
 
     let receipt_text = format!(
-        "ddc_schema_version=1\nc_std={}\ncc_a={}\ncc_b={}\ndistinct_compilers={}\nstage0_pruned_loc={}\nstage0_pruned_c_sha256={}\nstage2b_c_sha256={}\nstage2b_h_sha256={}\nstage2_core_math_c_sha256={}\nstage0_min_seed_loc={}\nstage0_min_seed_sha256={}\nstage0_host_lpce_c_sha256={}\nstage0_host_compiler_pkg_c_sha256={}\nstatus=PASS\n",
+        "ddc_schema_version=1\nc_std={}\ncc_a={}\ncc_b={}\ndistinct_compilers={}\nstage0_pruned_loc={}\nstage0_pruned_c_sha256={}\nstage2b_c_sha256={}\nstage2b_h_sha256={}\nstage2_core_math_c_sha256={}\nstage0_min_seed_loc={}\nstage0_min_seed_sha256={}\nstage0_host_lpce_c_sha256={}\nstage0_host_compiler_pkg_c_sha256={}\nstage0_selfhost_seed_loc={}\nstage0_selfhost_seed_sha256={}\nstage2b_fixed_point_c_sha256={}\nstage0_host_tools_sn_verify_c_sha256={}\nstage0_host_stdlib_sn_bridge_c_sha256={}\nstatus=PASS\n",
         c_std.as_str(),
         tc_a.bin,
         tc_b.bin,
@@ -960,6 +967,11 @@ fn run_ddc(
         seed_report.artifact.sha256,
         seed_report.lpce_c_sha256,
         seed_report.compiler_pkg_c_sha256,
+        seed_report.selfhost.selfhost_seed_loc,
+        seed_report.selfhost.selfhost_seed_sha256,
+        seed_report.selfhost.stage2b_fixed_point_c_sha256,
+        seed_report.selfhost.tools_sn_verify_c_sha256,
+        seed_report.selfhost.stdlib_sn_bridge_c_sha256,
     );
     if let Some(ref rpath) = receipt_abs {
         if let Some(parent) = rpath.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -1565,6 +1577,17 @@ mod tests {
             })
         );
         assert_eq!(
+            parse_args(&strs(&[
+                "emit-seed",
+                "--scale=selfhost",
+                "--out=target/s2.c"
+            ])),
+            Ok(CompilerAction::EmitSeed {
+                scale: super::SeedScale::Selfhost,
+                out: PathBuf::from("target/s2.c"),
+            })
+        );
+        assert_eq!(
             parse_args(&strs(&["emit-seed", "--help"])),
             Ok(CompilerAction::Help)
         );
@@ -1590,9 +1613,15 @@ mod tests {
             "cargo xtask compiler studio-wasm",
             "zero-cargo-bootstrap:",
             "PATH=\"/usr/bin:/bin\"",
+            "stage0_selfhost.c",
+            "stage0_selfhost_seed_sha256",
             "stage0_host_compiler_pkg_c_sha256",
+            "stage0_host_tools_sn_verify_c_sha256",
+            "stage0_host_stdlib_sn_bridge_c_sha256",
             "stage0_host_lpce_c_sha256",
             "sn_srx_sn_compiler_self_check",
+            "sn_verify_tools_sn_verify_self_check",
+            "sn_sn_bridge_parity_suite",
         ] {
             assert!(
                 content.contains(expected),

@@ -3,7 +3,8 @@
 use crate::cc_driver::{CcDriver, CcToolchain, CompileOpts};
 use crate::compiler_seed_scale::{HOST_STAGE2_LIB_SN, read_live_selfhost_sources};
 pub use crate::compiler_seed_scale::{
-    HostScaledSources, SeedScale, bundle_compiler_srx_sn_package, scale_wave4_selfhost_to_host,
+    HostScaledSources, SeedScale, bundle_compiler_srx_sn_package, bundle_host_lpce_sources,
+    bundle_stdlib_sn_bridge_package, bundle_tools_sn_verify_package, scale_wave4_selfhost_to_host,
 };
 use std::fs::{self, DirBuilder};
 use std::path::{Path, PathBuf};
@@ -28,6 +29,7 @@ pub(crate) struct SingleFileSeedDdcReport {
     pub artifact: SeedArtifact,
     pub lpce_c_sha256: String,
     pub compiler_pkg_c_sha256: String,
+    pub selfhost: crate::compiler_ddc::SelfhostStage2bDdcReport,
 }
 
 /// Returns the standalone strict ISO `C11 ∩ C23` CLI driver appended to `stage0_min.c`.
@@ -179,6 +181,139 @@ impl Drop for StageDirGuard {
     }
 }
 
+fn emit_host_stage2_core_to_stage(
+    repo_root: &Path,
+    srx_sn: &Path,
+    manifest: &Path,
+    stage_path: &Path,
+    emit_out: &Path,
+    stage_abi: &Path,
+) -> Result<HostScaledSources, String> {
+    crate::compiler::run_checked_cmd(
+        Command::new(srx_sn)
+            .args(["pkg-check", "--profile", "host", "--locked"])
+            .arg(manifest),
+        "srx-sn pkg-check wave4/selfhost",
+    )?;
+    let (lex_src, parse_src, check_src, emit_src) = read_live_selfhost_sources(repo_root)?;
+    let scaled = scale_wave4_selfhost_to_host(&lex_src, &parse_src, &check_src, &emit_src)?;
+    let pkg_dir = stage_path.join("pkg");
+    let pkg_src_dir = pkg_dir.join("src");
+    crate::ensure_safe_dir_nofollow(&pkg_src_dir)?;
+    let host_manifest = pkg_dir.join("sn.toml");
+    crate::write_atomic_nofollow(
+        &host_manifest,
+        b"[package]\nname = \"stage2_core\"\nversion = \"0.4.0\"\nentry = \"src/lib.sn\"\n\n[dependencies]\n",
+    )?;
+    crate::write_atomic_nofollow(&pkg_src_dir.join("lex.sn"), scaled.lex.as_bytes())?;
+    crate::write_atomic_nofollow(&pkg_src_dir.join("parse.sn"), scaled.parse.as_bytes())?;
+    crate::write_atomic_nofollow(&pkg_src_dir.join("check.sn"), scaled.check.as_bytes())?;
+    crate::write_atomic_nofollow(&pkg_src_dir.join("emit.sn"), scaled.emit.as_bytes())?;
+    crate::write_atomic_nofollow(&pkg_src_dir.join("lib.sn"), HOST_STAGE2_LIB_SN.as_bytes())?;
+    crate::compiler::run_checked_cmd(
+        Command::new(srx_sn)
+            .args([
+                "pkg-emit-c11",
+                "--profile",
+                "host",
+                "--trap-sink",
+                "inline",
+                "--export-roots",
+                STAGE0_SEED_EXPORT_ROOT,
+                "--out-dir",
+            ])
+            .arg(emit_out)
+            .arg("--abi-dir")
+            .arg(stage_abi)
+            .arg(&host_manifest),
+        "srx-sn pkg-emit-c11 stage0_min host seed",
+    )?;
+    Ok(scaled)
+}
+
+fn assemble_from_stage_files(core_h: &Path, core_c: &Path) -> Result<String, String> {
+    let h_bytes = crate::read_regular_bytes_capped(core_h, crate::compiler::MAX_DDC_ARTIFACT_BYTES)
+        .map_err(|e| format!("Failed reading '{}': {e}", core_h.display()))?;
+    let c_bytes = crate::read_regular_bytes_capped(core_c, crate::compiler::MAX_DDC_ARTIFACT_BYTES)
+        .map_err(|e| format!("Failed reading '{}': {e}", core_c.display()))?;
+    let h_text =
+        String::from_utf8(h_bytes).map_err(|e| format!("stage2_core.h is not valid UTF-8: {e}"))?;
+    let c_text =
+        String::from_utf8(c_bytes).map_err(|e| format!("stage2_core.c is not valid UTF-8: {e}"))?;
+    assemble_stage0_seed_c(&h_text, &c_text)
+}
+
+fn bootstrap_selfhost_seed_in_stage(
+    stage_path: &Path,
+    stage1_min_c: &str,
+    scaled: &HostScaledSources,
+) -> Result<String, String> {
+    let stage1_c = stage_path.join("stage1_min.c");
+    crate::write_atomic_nofollow(&stage1_c, stage1_min_c.as_bytes())?;
+    let tc = CcToolchain::detect()?.ok_or("No C compiler detected for selfhost emit-seed.")?;
+    let opt = if tc.driver == CcDriver::GnuClang {
+        "-O1"
+    } else {
+        "/O2"
+    };
+    let stage1_bin = stage_path.join(crate::compiler::exe_name("stage1_min"));
+    crate::compiler::compile_standalone_with_tc(
+        &tc,
+        &stage1_c,
+        &stage1_bin,
+        opt,
+        "compile stage1_min.c for selfhost seed",
+    )?;
+    let lpce_host_in = stage_path.join("lpce_host.sn");
+    let lpce_host_src = bundle_host_lpce_sources(scaled);
+    crate::write_atomic_nofollow(&lpce_host_in, lpce_host_src.as_bytes())?;
+    let stage2b_c = stage_path.join("stage2b.c");
+    crate::compiler::run_checked_cmd(
+        Command::new(&stage1_bin)
+            .arg("emit-c11")
+            .arg(&lpce_host_in)
+            .arg("-o")
+            .arg(&stage2b_c),
+        "stage1_min emit-c11 lpce_host.sn",
+    )?;
+    let stage2b_bytes =
+        crate::read_regular_bytes_capped(&stage2b_c, crate::compiler::MAX_DDC_ARTIFACT_BYTES)
+            .map_err(|e| format!("Failed reading '{}': {e}", stage2b_c.display()))?;
+    let stage2b_text = String::from_utf8(stage2b_bytes)
+        .map_err(|e| format!("stage2b.c is not valid UTF-8: {e}"))?;
+    let selfhost_seed_c = crate::compiler_ddc::assemble_selfhost_stage0_seed_c(&stage2b_text)?;
+    let selfhost_c_path = stage_path.join("stage0_selfhost.c");
+    crate::write_atomic_nofollow(&selfhost_c_path, selfhost_seed_c.as_bytes())?;
+    let stage2b_bin = stage_path.join(crate::compiler::exe_name("stage2b_bin"));
+    crate::compiler::compile_standalone_with_tc(
+        &tc,
+        &selfhost_c_path,
+        &stage2b_bin,
+        opt,
+        "compile stage0_selfhost.c for fixed-point check",
+    )?;
+    let stage2c_c = stage_path.join("stage2c.c");
+    crate::compiler::run_checked_cmd(
+        Command::new(&stage2b_bin)
+            .arg("emit-c11")
+            .arg(&lpce_host_in)
+            .arg("-o")
+            .arg(&stage2c_c),
+        "stage2b emit-c11 lpce_host.sn (stage2c)",
+    )?;
+    let stage2c_bytes =
+        crate::read_regular_bytes_capped(&stage2c_c, crate::compiler::MAX_DDC_ARTIFACT_BYTES)
+            .map_err(|e| format!("Failed reading '{}': {e}", stage2c_c.display()))?;
+    let sha_2b = crate::sha256::sha256_hex(stage2b_text.as_bytes());
+    let sha_2c = crate::sha256::sha256_hex(&stage2c_bytes);
+    if sha_2b != sha_2c {
+        return Err(format!(
+            "Selfhost seed Stage 2b==2c fixed-point mismatch: stage2b={sha_2b} stage2c={sha_2c}"
+        ));
+    }
+    Ok(selfhost_seed_c)
+}
+
 pub(crate) fn emit_seed_with_bin(
     repo_root: &Path,
     srx_sn: &Path,
@@ -232,72 +367,32 @@ pub(crate) fn emit_seed_with_bin(
                         .arg(&manifest),
                     "srx-sn pkg-emit-c11 stage0_min core seed",
                 )?;
+                assemble_from_stage_files(&core_h, &core_c)
             }
             SeedScale::Host => {
-                crate::compiler::run_checked_cmd(
-                    Command::new(srx_sn)
-                        .args(["pkg-check", "--profile", "host", "--locked"])
-                        .arg(&manifest),
-                    "srx-sn pkg-check wave4/selfhost",
+                emit_host_stage2_core_to_stage(
+                    repo_root,
+                    srx_sn,
+                    &manifest,
+                    &stage_dir.path,
+                    &emit_out,
+                    &stage_abi,
                 )?;
-                let (lex_src, parse_src, check_src, emit_src) =
-                    read_live_selfhost_sources(repo_root)?;
-                let scaled =
-                    scale_wave4_selfhost_to_host(&lex_src, &parse_src, &check_src, &emit_src)?;
-                let pkg_dir = stage_dir.path.join("pkg");
-                let pkg_src_dir = pkg_dir.join("src");
-                crate::ensure_safe_dir_nofollow(&pkg_src_dir)?;
-                let host_manifest = pkg_dir.join("sn.toml");
-                crate::write_atomic_nofollow(
-                    &host_manifest,
-                    b"[package]\nname = \"stage2_core\"\nversion = \"0.4.0\"\nentry = \"src/lib.sn\"\n\n[dependencies]\n",
+                assemble_from_stage_files(&core_h, &core_c)
+            }
+            SeedScale::Selfhost => {
+                let scaled = emit_host_stage2_core_to_stage(
+                    repo_root,
+                    srx_sn,
+                    &manifest,
+                    &stage_dir.path,
+                    &emit_out,
+                    &stage_abi,
                 )?;
-                crate::write_atomic_nofollow(&pkg_src_dir.join("lex.sn"), scaled.lex.as_bytes())?;
-                crate::write_atomic_nofollow(
-                    &pkg_src_dir.join("parse.sn"),
-                    scaled.parse.as_bytes(),
-                )?;
-                crate::write_atomic_nofollow(
-                    &pkg_src_dir.join("check.sn"),
-                    scaled.check.as_bytes(),
-                )?;
-                crate::write_atomic_nofollow(&pkg_src_dir.join("emit.sn"), scaled.emit.as_bytes())?;
-                crate::write_atomic_nofollow(
-                    &pkg_src_dir.join("lib.sn"),
-                    HOST_STAGE2_LIB_SN.as_bytes(),
-                )?;
-                crate::compiler::run_checked_cmd(
-                    Command::new(srx_sn)
-                        .args([
-                            "pkg-emit-c11",
-                            "--profile",
-                            "host",
-                            "--trap-sink",
-                            "inline",
-                            "--export-roots",
-                            STAGE0_SEED_EXPORT_ROOT,
-                            "--out-dir",
-                        ])
-                        .arg(&emit_out)
-                        .arg("--abi-dir")
-                        .arg(&stage_abi)
-                        .arg(&host_manifest),
-                    "srx-sn pkg-emit-c11 stage0_min host seed",
-                )?;
+                let stage1_min_c = assemble_from_stage_files(&core_h, &core_c)?;
+                bootstrap_selfhost_seed_in_stage(&stage_dir.path, &stage1_min_c, &scaled)
             }
         }
-
-        let h_bytes =
-            crate::read_regular_bytes_capped(&core_h, crate::compiler::MAX_DDC_ARTIFACT_BYTES)
-                .map_err(|e| format!("Failed reading '{}': {e}", core_h.display()))?;
-        let c_bytes =
-            crate::read_regular_bytes_capped(&core_c, crate::compiler::MAX_DDC_ARTIFACT_BYTES)
-                .map_err(|e| format!("Failed reading '{}': {e}", core_c.display()))?;
-        let h_text = String::from_utf8(h_bytes)
-            .map_err(|e| format!("stage2_core.h is not valid UTF-8: {e}"))?;
-        let c_text = String::from_utf8(c_bytes)
-            .map_err(|e| format!("stage2_core.c is not valid UTF-8: {e}"))?;
-        assemble_stage0_seed_c(&h_text, &c_text)
     })();
     drop(stage_dir);
 
@@ -526,10 +621,23 @@ pub(crate) fn verify_single_file_seed_ddc(
         "run self-compiled compiler_pkg_exec",
     )?;
 
+    let selfhost = crate::compiler_ddc::verify_selfhost_stage2b_ddc(
+        repo_root,
+        tc_a,
+        tc_b,
+        &seed_dir,
+        &bin_a,
+        &bin_b,
+        expected_math_sha256,
+        &pkg_hash_a,
+        &lpce_hash_a,
+    )?;
+
     Ok(SingleFileSeedDdcReport {
         artifact,
         lpce_c_sha256: lpce_hash_a,
         compiler_pkg_c_sha256: pkg_hash_a,
+        selfhost,
     })
 }
 
