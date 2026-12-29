@@ -40,6 +40,22 @@ fn check_mcp_file(path: &Path, expected: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_door_index(readme: &str, doors: &[&str]) -> Result<(), String> {
+    let heading = format!("## Door List (`{}`)", doors.len());
+    let list = format!("`{}`.", doors.join("`, `"));
+    let mut entries = readme
+        .lines()
+        .skip_while(|line| !line.starts_with("## Door List"));
+    if entries.next() != Some(heading.as_str())
+        || entries.find(|line| !line.trim().is_empty()) != Some(list.as_str())
+    {
+        return Err(
+            ".agents/README.md: match the door count and list to .agents/doors/.".to_owned(),
+        );
+    }
+    Ok(())
+}
+
 /// Render all canonical agent rules, front-doors, skills, and hook configs.
 pub fn render(repo_root: &Path) -> Result<(), String> {
     agents_core::render(repo_root, CONFIG)?;
@@ -51,6 +67,18 @@ pub fn render(repo_root: &Path) -> Result<(), String> {
 /// Verify projected agent files match canonical sources without external `srx-flow`.
 pub fn check(repo_root: &Path) -> Result<(), String> {
     agents_core::check(repo_root, CONFIG)?;
+    let doors_dir = repo_root.join(".agents/doors");
+    let paths = crate::collect_files_with_ext(&doors_dir, "md")?;
+    let doors = paths
+        .iter()
+        .filter(|path| path.parent() == Some(doors_dir.as_path()))
+        .filter_map(|path| path.file_stem().and_then(|name| name.to_str()))
+        .collect::<Vec<_>>();
+    let readme = crate::read_regular_utf8_capped(
+        &repo_root.join(".agents/README.md"),
+        MAX_MCP_CONFIG_BYTES,
+    )?;
+    validate_door_index(&readme, &doors)?;
     check_mcp_file(&repo_root.join(".grok/config.toml"), GROK_MCP_TOML)?;
     check_mcp_file(&repo_root.join(".cursor/mcp.json"), CURSOR_MCP_JSON)?;
     Ok(())
@@ -70,7 +98,7 @@ pub fn agents_core_sha256_matches_expected() -> bool {
 mod tests {
     use super::{
         EXPECTED_AGENTS_CORE_SHA256, MAX_MCP_CONFIG_BYTES, agents_core_sha256,
-        agents_core_sha256_matches_expected, check_mcp_file, write_mcp_file,
+        agents_core_sha256_matches_expected, check_mcp_file, validate_door_index, write_mcp_file,
     };
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -82,6 +110,15 @@ mod tests {
             "agents_core.rs SHA-256 {} != expected {EXPECTED_AGENTS_CORE_SHA256}",
             agents_core_sha256()
         );
+    }
+
+    #[test]
+    fn door_index_rejects_stale_count_and_substituted_entries() {
+        let doors = ["check", "onboard"];
+        let valid = "## Door List (`2`)\n\n`check`, `onboard`.\n";
+        assert!(validate_door_index(valid, &doors).is_ok());
+        assert!(validate_door_index(&valid.replace("(`2`)", "(`1`)"), &doors).is_err());
+        assert!(validate_door_index(&valid.replace("onboard", "review"), &doors).is_err());
     }
 
     #[test]

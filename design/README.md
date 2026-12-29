@@ -53,4 +53,4 @@ This directory stores standalone architecture, strategy, roadmap, landscape, wor
 * [research/README.md](../research/README.md) — Verified `T1`–`T5` academic literature catalog.
 * [brand/DESIGN.md](../brand/DESIGN.md) — Dual-Register Brand Grammar and typography rules.
 * [specs/README.md](../specs/README.md) — Normative compiler, memory, ABI, and WASI specs.
-* [adr/README.md](../adr/README.md) — Architecture Decision Records (`ADR-0001` to `ADR-0011`).
+* [adr/README.md](../adr/README.md) — Architecture Decision Records (`ADR-0001` to `ADR-0012`).

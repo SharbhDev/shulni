@@ -13,7 +13,7 @@ flowchart LR
     Xtask --> Docs["docs, plan, agents, gates, changelog checks"]
     Xtask --> Site["sn-site dual-target portal builds"]
     Src --> Rel["GitHub Release workflow (.github/workflows/release.yml)"]
-    Rel --> Bins["srx-sn, sn-lsp (v0.2+), sn-base/sn-sys headers"]
+    Rel --> Bins["srx-sn, sn-lsp, sn-bridge, sn-reg, and stdlib"]
     Rel --> Sig["SHA256SUMS + SHA256SUMS.sig (.srx/allowed_signers)"]
 ```
 
@@ -24,11 +24,12 @@ flowchart LR
 * Verify release checksums with `ssh-keygen -Y verify -f .srx/allowed_signers -I sarvex@shulni -n file -s SHA256SUMS.sig < SHA256SUMS`.
 * Use `crates/sn-xtask` (zero external dependencies) for all local and CI verification steps.
 
-## Planned Release Artifacts
+## Release Artifacts
 
-| Artifact | Milestone | Purpose |
+| Artifact | Channel | Contents |
 | :--- | :--- | :--- |
-| `srx-sn` binary | `v0.1.0` | Stage 1 bootstrap compiler and `edit-CAS` CLI. |
-| `sn-base` / `sn-sys` C11 headers | `v0.1.0` | Audited `#![no_std]` runtime contract headers. |
-| `sn-lsp` binary | `v0.2.0` | Language Server Protocol daemon for `.sn` editors. |
-| `SHA256SUMS` and `SHA256SUMS.sig` | `v0.1.0` | SHA-256 inventory and SSH signature verified against `.srx/allowed_signers`. |
+| Platform archives | Stable and prerelease | `srx-sn`, `sn-lsp`, `sn-bridge`, `sn-reg`, and the native `.sn` standard library with ABI headers. |
+| Release and channel metadata | Stable and prerelease | Release manifest and channel feed. The feed names the `stable`, `alpha`, `beta`, or `rc` channel. |
+| `SHA256SUMS` and `SHA256SUMS.sig` | Stable and prerelease | SHA-256 inventory and SSH signature. Verify the signature with `.srx/allowed_signers`. |
+
+The [stable `v0.0.1` release](https://github.com/Tantrh/shulni/releases/tag/v0.0.1) contains Linux, macOS, and Windows archives.

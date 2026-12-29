@@ -13,7 +13,7 @@ This directory is the normative constitution of **Shulni (`sn` / `.sn`)**. It de
 | Path | Normative Role | Contents |
 | :--- | :--- | :--- |
 | `principles/` | Constitution | Durable invariants (`SN-P01` to `SN-P12`), precedence, and verified literature. |
-| `adr/` | Technical choices | Backend, memory model, effect dispatch, and Trinity authority records (`ADR-0001` to `ADR-0007`). |
+| [ADR index](../adr/README.md) | Technical choices | Architecture Decision Records (`ADR-0001` to `ADR-0012`). |
 | `specs/` | Contracts | Grammar, SSA IR, 3-Stratum memory, `ModuleSeam` ABI, and `Backend Tier 2` WASI contracts. |
 | `features/` | Behavior | Feature freeze (`SN-FF-*`), refused anti-features (`SN-AF-*`), and sensible defaults. |
 | `plan/` | Backlog | SemVer milestones (`v0.1.0` to `v1.0.0`) synced to Mermaid DAG by `cargo xtask plan sync`. |
