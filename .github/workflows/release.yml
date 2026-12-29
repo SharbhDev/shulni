@@ -87,7 +87,7 @@ jobs:
   build-macos:
     needs: plan
     if: inputs.skip_macos != true
-    runs-on: macos-15
+    runs-on: macos-latest
     env:
       CARGO_INCREMENTAL: 0
     steps:

@@ -6,7 +6,7 @@ SPDX-PackageDownloadLocation = "https://github.com/Tantrh/shulni"
 
 [[annotations]]
 path = [
-  "Cargo.toml", "REUSE.toml", "LICENSES/**", "Cargo.lock", "VERSION", "deny.toml", "about.toml", "rust-toolchain.toml", "rustfmt.toml",
+  "Cargo.toml", "REUSE.toml", "flake.nix", "LICENSES/**", "Cargo.lock", "VERSION", "deny.toml", "about.toml", "rust-toolchain.toml", "rustfmt.toml",
   ".gitattributes", ".gitignore", ".cargo/**", ".githooks/**", ".github/**", ".srx/**",
   ".agents/**", ".claude/**", ".codex/**", ".cursor/**", ".gemini/**", ".grok/**", ".opencode/**",
   "AGENTS.md", "GEMINI.md", "README.md", "CONTRIBUTING.md", "CRITIQUE.md", "GOVERNANCE.md", "MAINTAINERS.md",
