@@ -20,3 +20,4 @@ This directory stores sequential Architecture Decision Records named `NNNN-<slug
 | [ADR-0009](./0009-oracle-retirement.md) | Rust-Oracle-to-Canonical-`.sn` Migration and Retirement Contract | **Proposed** | Shrink-in-place leaves (`sn-sys`/`sn-bridge`/`sn-verify`), `stage0_min.c` 3-CC DDC, 3-op worker, `exit 4` |
 | [ADR-0010](./0010-c23-backend.md) | Backend Tier 1 Minimal `C11 ∩ C23` Segmented Core | **Superseded by ADR-0011** | `c11.rs`, `emit.sn`, `cc_driver`, `SRX_ABI_VERSION 1u`, `3-CC` DDC |
 | [ADR-0011](./0011-c23-cpp23-polyglot-backend.md) | Backend Tier 1 Full ISO `C11 ∩ C23 ∩ C++23` Polyglot Emission | **Accepted** | `c11.rs`, `sn-bridge`, `cc_driver`, `19` `abi/*.h`, `c11-devloop`, CI |
+| [ADR-0012](./0012-oq5-backend-tier3.md) | OQ-5 Backend Tier 3 Phase 0 Go Decision (`Linux aarch64` `ELF64`) | **Accepted** | `OQ-5` Checkpoint 0 `go` (`0.9497`), `pkg.o` + `cc`, post-`G8` gated |

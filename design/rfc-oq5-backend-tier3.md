@@ -5,7 +5,7 @@
 * **Status:** Proposed
 * **Date:** `2026-12-29`
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [FTLC Lessons Brief](./rfc-ftlc-lessons.md) | [Review Report](./rfc-oq5-backend-tier3-review.md) | [Phase 0 Receipt](./rfc-oq5-backend-tier3-bench.md) | [ADR-0004](../adr/0004-wasm-backend.md) | [ADR-0006](../adr/0006-airgap-proximity.md) | [ADR-0009](../adr/0009-oracle-retirement.md) | [ADR-0011](../adr/0011-c23-cpp23-polyglot-backend.md) | [Oracle Retirement Design](./rfc-oracle-retirement.md) | [C23 Backend Design](./c23-backend.md) | [Asset-Gen RFC](./rfc-sn-asset-gen.md) | [Architecture](./shulni.md) | [Language Spec](../specs/sn.md) | [Feature Freeze](../features/freeze.md) | [Principles](../principles/README.md) | [Gates Ledger](../.srx/gates.yaml) | [DEFERRED.md](../DEFERRED.md)
+* **References:** [FTLC Lessons Brief](./rfc-ftlc-lessons.md) | [Review Report](./rfc-oq5-backend-tier3-review.md) | [Phase 0 Receipt](./rfc-oq5-backend-tier3-bench.md) | [ADR-0012](../adr/0012-oq5-backend-tier3.md) | [ADR-0004](../adr/0004-wasm-backend.md) | [ADR-0006](../adr/0006-airgap-proximity.md) | [ADR-0009](../adr/0009-oracle-retirement.md) | [ADR-0011](../adr/0011-c23-cpp23-polyglot-backend.md) | [Oracle Retirement Design](./rfc-oracle-retirement.md) | [C23 Backend Design](./c23-backend.md) | [Asset-Gen RFC](./rfc-sn-asset-gen.md) | [Architecture](./shulni.md) | [Language Spec](../specs/sn.md) | [Feature Freeze](../features/freeze.md) | [Principles](../principles/README.md) | [Gates Ledger](../.srx/gates.yaml) | [DEFERRED.md](../DEFERRED.md)
 
 ---
 
@@ -30,7 +30,7 @@ Committed `macos-aarch64` receipts in [rfc-ftlc-lessons.md](./rfc-ftlc-lessons.m
 | `sn_base_slice` | `clang_c11_o0` | `83.763` | `301.371` | `385.154` | `1.28x` |
 | `sn_base_lease` | `clang_c11_o0` | `74.085` | `298.310` | `373.267` | `1.25x` |
 
-Furthermore, `-O2` already beats `-O0` on total time in those same `macos-aarch64` receipts. For example, `sn_base_lease` drops from `373.267 ms` (`-O0`) to `111.350 ms` (`-O2`, `3.35x`). `sn_base_slice` drops to `122.696 ms` (`3.14x`). `fixture_10k` `clang_c23_o2` drops to `293.071 ms` (`1.77x`). A post-`NewlineCursor` `--iters 20` `macos-aarch64` receipt landed in [rfc-oq5-backend-tier3-bench.md](./rfc-oq5-backend-tier3-bench.md) (`T_emit_c11 = 76.541 ms`, `T_cc_o0 = 226.991 ms`, `T_link_t1 = 65.217 ms`, `T_exec_first = 17.185 ms`, `T_exec_warm = 4.569 ms`, `headroom_ratio = 0.7446`, `informational`). Governing Checkpoint 0 still requires the `Linux aarch64` run.
+Furthermore, `-O2` already beats `-O0` on total time in those same `macos-aarch64` receipts. For example, `sn_base_lease` drops from `373.267 ms` (`-O0`) to `111.350 ms` (`-O2`, `3.35x`). `sn_base_slice` drops to `122.696 ms` (`3.14x`). `fixture_10k` `clang_c23_o2` drops to `293.071 ms` (`1.77x`). Governing `Linux aarch64` Checkpoint 0 passed (`go`) in [ADR-0012](../adr/0012-oq5-backend-tier3.md) via run `52560227805` (`T_emit_c11 = 69.358 ms`, `T_cc_o0 = 518.900 ms`, `T_link_t1 = 30.286 ms`, `T_exec_first = 0.773 ms`, `headroom_ratio = 0.9497`, `link_ratio = 0.0490`). Phase 1 still waits on `G8` (`SN-DEF-008`).
 
 Three permanent Shulni constraints also block a closed-world native emitter:
 

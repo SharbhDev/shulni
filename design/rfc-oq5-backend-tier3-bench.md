@@ -5,7 +5,7 @@
 * **Status:** Active
 * **Date:** `2026-12-29`
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [OQ-5 RFC](./rfc-oq5-backend-tier3.md) | [FTLC Lessons Brief](./rfc-ftlc-lessons.md) | [ADR-0004](../adr/0004-wasm-backend.md) | [ADR-0011](../adr/0011-c23-cpp23-polyglot-backend.md) | [Design Index](./README.md)
+* **References:** [OQ-5 RFC](./rfc-oq5-backend-tier3.md) | [ADR-0012](../adr/0012-oq5-backend-tier3.md) | [FTLC Lessons Brief](./rfc-ftlc-lessons.md) | [ADR-0004](../adr/0004-wasm-backend.md) | [ADR-0011](../adr/0011-c23-cpp23-polyglot-backend.md) | [Design Index](./README.md)
 
 ---
 
@@ -18,7 +18,7 @@ This receipt records the decomposed `OQ-5` Phase 0 baseline on `macos-aarch64` a
 * **Compiler:** `Apple clang version 21.0.0 (clang-2100.5.3.3)` (`gcc` wrapper resolves to Apple clang on this host)
 * **Oracle Sanitizer:** `-fsanitize=address,undefined -fno-sanitize-recover=all`
 * **Parameters:** `loc = 10000`, `seed = 42`, `warmup = 2`, `iters = 20`, `driver_c_precompiled = true`
-* **Unmeasured Platform:** `linux-aarch64` is `unmeasured` and requires `.github/workflows/oq5-bench.yml` (`ubuntu-24.04-arm`).
+* **Governing Platform:** `linux-aarch64` (`ubuntu-24.04-arm`) completed in GitHub Actions run `52560227805` (`platform_governs_v1 = true`, recorded in [ADR-0012](../adr/0012-oq5-backend-tier3.md)).
 
 ## Raw Timings (`macos-aarch64`, `iters = 20`, Post-`NewlineCursor`)
 
@@ -83,7 +83,54 @@ Gate rules match [rfc-oq5-backend-tier3.md](./rfc-oq5-backend-tier3.md): `headro
 5. **Pre-linked binaries avoid the `-O0` run spike:** Fused `clang_c11_o0` runs near `258–262 ms`. Linking precompiled `driver.o` runs at `17.185 ms` first and `4.569 ms` warm.
 6. **Reference `-O1`/`-O2` lanes:** On `fixture_10k` (without `T_emit_c11`), `clang_c11_o1` runs in `410.223 ms` total (`13.296 ms` run). `clang_c11_o2` runs in `577.473 ms` total (`14.271 ms` run).
 
+## Governing `linux-aarch64` Receipt (`ubuntu-24.04-arm`, Run `52560227805`)
+
+* **Workflow:** `.github/workflows/oq5-bench.yml` (`https://github.com/Tantrh/shulni/actions/runs/52560227805`)
+* **Platform:** `linux-aarch64` (`aarch64`, `platform_governs_v1 = true`)
+* **Compilers:** `Ubuntu clang version 18.1.3 (1ubuntu1)`, `gcc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0`
+* **Parameters:** `loc = 10000`, `seed = 42`, `warmup = 2`, `iters = 20`, `driver_c_precompiled = true`, `target/release/srx-sn`
+
+| Unit | Lane | Compile/Link p50 (ms) | Compile/Link p95 (ms) | Run p50 (ms) | Total p50 (ms) | Total p95 (ms) |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| `sn_base_pkg` | `clang_c11_o0` | `142.112` | `144.021` | `0.786` | `142.921` | `144.766` |
+| `sn_base_pkg` | `clang_c11_o1` | `216.441` | `220.427` | `0.746` | `217.203` | `221.173` |
+| `sn_base_pkg` | `clang_c11_o2` | `237.291` | `241.030` | `0.748` | `238.028` | `241.822` |
+| `sn_base_pkg` | `os_link_c11_o0` | `26.979` | `27.808` | `0.786` | `27.779` | `28.549` |
+| `sn_base_slice` | `clang_c11_o0` | `80.385` | `81.564` | `0.758` | `81.161` | `82.299` |
+| `sn_base_slice` | `clang_c11_o1` | `95.749` | `114.776` | `0.724` | `96.485` | `115.677` |
+| `sn_base_slice` | `clang_c11_o2` | `103.729` | `105.285` | `0.731` | `104.487` | `106.053` |
+| `sn_base_slice` | `os_link_c11_o0` | `26.273` | `27.112` | `0.716` | `27.008` | `27.803` |
+| `sn_base_lease` | `clang_c11_o0` | `83.310` | `102.563` | `0.750` | `84.092` | `103.477` |
+| `sn_base_lease` | `clang_c11_o1` | `100.198` | `102.243` | `0.722` | `100.917` | `102.998` |
+| `sn_base_lease` | `clang_c11_o2` | `104.744` | `106.379` | `0.757` | `105.447` | `107.138` |
+| `sn_base_lease` | `os_link_c11_o0` | `25.944` | `26.684` | `0.727` | `26.669` | `27.458` |
+| `fixture_10k` | `clang_c11_o0` | `587.397` | `614.286` | `0.762` | `588.149` | `615.071` |
+| `fixture_10k` | `clang_c11_o1` | `1199.095` | `1228.242` | `0.751` | `1199.842` | `1229.020` |
+| `fixture_10k` | `clang_c11_o2` | `1294.362` | `1360.016` | `0.760` | `1295.165` | `1360.806` |
+| `fixture_10k` | `os_link_c11_o0` | `29.913` | `31.828` | `0.749` | `30.626` | `32.679` |
+
+### Decomposed `fixture_10k` Phase 0 Timings (`linux-aarch64`)
+
+| Component | p50 (ms) | p95 (ms) | p99 (ms) |
+| :--- | ---: | ---: | ---: |
+| `T_emit_c11` (`target/release/srx-sn`) | `69.358` | `70.769` | `70.769` |
+| `T_cc_o0` (`clang -std=c11 -O0 -c`) | `518.900` | `539.284` | `539.284` |
+| `T_emit_c11 + T_cc_o0` (paired) | `587.193` | `607.889` | `607.889` |
+| `T_link_t1` (`clang unit.o driver.o`) | `30.286` | `31.089` | `31.089` |
+| `T_exec_first` (fresh binary) | `0.773` | `0.888` | `0.888` |
+| `T_exec_warm` (immediate second run) | `0.622` | `0.672` | `0.672` |
+| `T_total_first` (paired sum) | `618.326` | `639.303` | `639.303` |
+| `T_total_warm` (paired sum) | `618.192` | `639.136` | `639.136` |
+
+### Governing Headroom Verdict (`linux-aarch64`)
+
+| Gate | `T_emit + T_cc` (ms) | `T_link_t1` (ms) | `T_total` (ms) | `headroom_ratio` | `link_ratio` | Direct Exec Eligible | Verdict | Reason |
+| :--- | ---: | ---: | ---: | ---: | ---: | :--- | :--- | :--- |
+| `checkpoint0_first_exec_gate` | `587.193` | `30.286` | `618.326` | `0.9497` | `0.0490` | `false` | **`go`** | `meets_oq5_phase0_headroom` |
+| `warm_exec_reference_gate` | `587.193` | `30.286` | `618.192` | `0.9499` | `0.0490` | `false` | **`go`** | `meets_oq5_phase0_headroom` |
+
+`T_cc_o0` takes `83.9%` of `T_total_first`, whereas runtime stays below `0.8 ms` at `-O0`, `-O1`, and `-O2`. `-O1` (`1199.842 ms`) and `-O2` (`1295.165 ms`) roughly double compile cost with zero runtime gain. `link_ratio` (`0.0490`) stays well below `0.25`, keeping direct executable emission deferred.
+
 ## Remaining Prerequisites
 
-1. Run `.github/workflows/oq5-bench.yml` (`ubuntu-24.04-arm`) and record the governing `Linux aarch64` Checkpoint 0 receipt in `adr/0012-oq5-backend-tier3.md`.
-2. Close gate `G8` (`SN-DEF-008`, full `.sn` self-hosting parity) before starting any `Backend Tier 3` codegen work.
+1. Close gate `G8` (`SN-DEF-008`, full `.sn` self-hosting parity) before starting any `Backend Tier 3` codegen work.
