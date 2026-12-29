@@ -173,7 +173,7 @@ mod studio {
                 .max()
                 .unwrap_or(0);
             let body = if out_mode == 2 {
-                let sidecar = cas::build_sidecar(&module_ir, 1);
+                let sidecar = cas::build_sidecar(&module_ir, src, 1);
                 cas::render_sidecar_yaml(&sidecar)
             } else {
                 match c11::emit_c11(&module_ir, "studio") {

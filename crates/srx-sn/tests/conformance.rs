@@ -166,7 +166,7 @@ fn cas_sidecar_stale_rollback_eviction_and_hash_free_jsonl() -> Result<(), Strin
     fs::write(&src_path, src).map_err(|e| e.to_string())?;
     let module =
         check_source(&src_path.display().to_string(), src).map_err(|e| format!("{e:?}"))?;
-    let sidecar = build_sidecar(&module, 3);
+    let sidecar = build_sidecar(&module, src, 3);
     let cache_dir = dir.join("cache");
     let saved = write_sidecar(&cache_dir, &sidecar, MAX_CACHE_BYTES)?;
     assert!(saved.is_file());
@@ -238,7 +238,7 @@ fn cas_sidecar_v2_roundtrip_and_v1_fail_closed() -> Result<(), String> {
     fs::write(&src_path, src).map_err(|e| e.to_string())?;
     let module =
         check_source(&src_path.display().to_string(), src).map_err(|e| format!("{e:?}"))?;
-    let sidecar = build_sidecar(&module, 7);
+    let sidecar = build_sidecar(&module, src, 7);
     assert_eq!(sidecar.schema_version, SIDECAR_SCHEMA_VERSION);
     assert_eq!(sidecar.hash_alg, "sha256");
 
@@ -281,7 +281,7 @@ fn cas_same_file_multi_function_splice_and_overlap_reject() -> Result<(), String
     fs::write(&src_path, src).map_err(|e| e.to_string())?;
     let module =
         check_source(&src_path.display().to_string(), src).map_err(|e| format!("{e:?}"))?;
-    let sidecar = build_sidecar(&module, 1);
+    let sidecar = build_sidecar(&module, src, 1);
     let cache_dir = dir.join("cache");
     let _ = write_sidecar(&cache_dir, &sidecar, MAX_CACHE_BYTES)?;
 
@@ -320,7 +320,7 @@ fn cas_same_file_multi_function_splice_and_overlap_reject() -> Result<(), String
     // Overlapping spans must be rejected with OverlapSpan.
     let fresh_mod =
         check_source(&src_path.display().to_string(), &updated).map_err(|e| format!("{e:?}"))?;
-    let fresh_sc = build_sidecar(&fresh_mod, 2);
+    let fresh_sc = build_sidecar(&fresh_mod, &updated, 2);
     let mut fresh_map = BTreeMap::new();
     fresh_map.insert(src_path.clone(), fresh_sc.clone());
     let overlap_ops = vec![
@@ -365,8 +365,8 @@ fn cas_multi_file_batch_patch_and_concurrent_edit_stale_exit() -> Result<(), Str
     fs::write(&b_path, b_src).map_err(|e| e.to_string())?;
     let a_mod = check_source(&a_path.display().to_string(), a_src).map_err(|e| format!("{e:?}"))?;
     let b_mod = check_source(&b_path.display().to_string(), b_src).map_err(|e| format!("{e:?}"))?;
-    let a_sc = build_sidecar(&a_mod, 4);
-    let b_sc = build_sidecar(&b_mod, 4);
+    let a_sc = build_sidecar(&a_mod, a_src, 4);
+    let b_sc = build_sidecar(&b_mod, b_src, 4);
     let cache_dir = dir.join("cache");
     let _ = write_sidecar(&cache_dir, &a_sc, MAX_CACHE_BYTES)?;
     let _ = write_sidecar(&cache_dir, &b_sc, MAX_CACHE_BYTES)?;

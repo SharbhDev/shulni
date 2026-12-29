@@ -199,13 +199,13 @@ mod open_flag_tests {
     }
 }
 
-/// Best-effort map from top-level function name to `@fn:k` handle for error reporting.
+/// Maps each top-level function name to its canonical `@fn:k` handle.
+///
+/// Uses the same source-order numbering as `cas-index` and `cas-patch`
+/// ([`cas::source_fn_handle`]); monomorphized instances share their generic source handle.
+/// Returns an empty map when `src` does not parse.
 pub fn fn_handles_from_source(file: &str, src: &str) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
-    if let Ok(ast) = frontend::parse_module(file, src) {
-        for (idx, f) in ast.functions.iter().enumerate() {
-            map.insert(f.name.clone(), format!("@fn:{idx}"));
-        }
-    }
-    map
+    frontend::parse_module(file, src)
+        .map(|ast| cas::source_fn_handles(&ast))
+        .unwrap_or_default()
 }

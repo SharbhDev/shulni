@@ -290,12 +290,19 @@ fn analyze_source(
         ..CompileConfig::default()
     };
     let mut diags = Vec::new();
-    let mut fn_handles = Vec::new();
+    // Canonical source-order `@fn:k` handles (`specs/sn.md` §6), identical on success and failure.
+    let fn_handles: Vec<String> = ast
+        .as_ref()
+        .map(|m| {
+            m.functions
+                .iter()
+                .enumerate()
+                .map(|(idx, f)| format!("{}:{}", crate::cas::source_fn_handle(idx), scrub(&f.name)))
+                .collect()
+        })
+        .unwrap_or_default();
     let ir = match check_source_with_config(path, text, &compile_cfg) {
         Ok(module_ir) => {
-            for (idx, f) in module_ir.functions.iter().enumerate() {
-                fn_handles.push(format!("@fn:{idx}:{}", scrub(&f.name)));
-            }
             for w in &module_ir.warnings {
                 diags.push(WorkerDiag::from_diag(w, "warning"));
             }
@@ -304,11 +311,6 @@ fn analyze_source(
         Err(errs) => {
             for d in &errs {
                 diags.push(WorkerDiag::from_diag(d, "error"));
-            }
-            if let Some(ref m) = ast {
-                for (idx, f) in m.functions.iter().enumerate() {
-                    fn_handles.push(format!("@fn:{idx}:{}", scrub(&f.name)));
-                }
             }
             None
         }

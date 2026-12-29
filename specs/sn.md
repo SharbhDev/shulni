@@ -220,6 +220,7 @@ functions:
 * **Comment-edit semantics:** Span-free canonical AST serialization preserves `body_hash` across comment or whitespace edits. Those edits still change `file_hash` and invalidate active leases.
 * **Atomicity, locking, and cap:** Serialize `apply_batch_patch` with `std::fs::File::lock()` on `<cache_dir>/.lock`. Merge same-file splices in descending byte order and reject overlapping spans. Write sibling temp files and commit with atomic `rename`. Enforce a recursive `<= 50 MiB` cap (`ir/` evicted before `leases/`). Fail closed with exit code `2` on missing, evicted, or `schema_version != 3` leases.
 * **Contract and extern locking (`--lock-contracts`):** Verify `extern_attrs_hash`, `contract_hash`, `inferred_effect_hash`, and `sig_hash` in memory under file lock. On drift, exit `2`, write `K-INV-12`-redacted `cas::format_diagnostic_jsonl` lines (`"h"`, `contract_change` or `capability_change`) to `stdout`, and write summary text to `stderr`.
+* **Handle numbering:** Leases use the canonical source-order `@fn:k` numbering in §6.
 * **Epoch-scoped lease check:** The harness maps `(prompt_epoch, "@fn:k")` to the full 5-tuple `(prompt_epoch, "@fn:k", expect_body_hash, expect_sig_hash, file_hash)`. Any mismatch fails closed with exit code `2` and emits a refreshed handle.
 * **Atomic `K <= 4` batch rule:** Signature, effect, or frame changes require a signature-only planning slice (`K <= 4` functions). Apply all body edits atomically; roll back all files if any edit fails. Reject batches with `K > 4` and ask for a split refactor.
 
@@ -272,6 +273,16 @@ Raw hashes never enter LLM-visible JSONL lines (prevents hash hallucination on `
 | `3` | CLI usage, internal, or I/O error. This includes invalid `SRX_SN_BACKEND` values and unavailable `SRX_SN_BACKEND=sn`. |
 
 **Planned, non-normative ([ADR-0009](../adr/0009-oracle-retirement.md), Proposed):** After oracle retirement, the proposal assigns `4` and `SRX_ERR_ORACLE_RETIRED` to requests for the retired Rust backend.
+
+### Canonical `@fn:k` Handle Numbering
+
+`srx-sn` assigns exactly one `@fn:k` numbering for each `.sn` file. `fn_handles_from_source`, `check --json`, `cas-index`, `cas-patch`, the MCP `shulni_cas_index` and `shulni_cas_patch` tools, and the worker overlay check all use it.
+
+* **Source order:** `k` is the zero-based index of the top-level `fn` declaration in source order, before monomorphization. Methods inside `impl` blocks and synthesized `dispatch__*` functions do not receive a handle.
+* **Generic functions:** All monomorphized instances of a generic function map to the handle of their one generic source declaration. The lease span covers that source declaration, so a patch edits every instance together.
+* **Lease hashes:** A non-generic lease copies the hashes of its single IR function. A generic lease hashes the sorted per-instance hashes. An uninstantiated generic lease hashes its source text, signature, and contract text.
+* **Contract lock:** `--lock-contracts` compares leases by handle. It also rejects any change to `impl` or dispatch IR functions as sibling drift. A patch that adds a new instantiation changes the generic lease, so the lock rejects it as sibling drift and keeps the protocol fail-closed.
+* **Package scope:** Package (`pkg-*`) handles index the merged module. Those handles do not address single-file `edit-CAS` leases.
 
 ### Standalone `sn-asset-gen` CLI and Exit Codes
 

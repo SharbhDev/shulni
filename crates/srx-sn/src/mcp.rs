@@ -1115,7 +1115,7 @@ fn call_tool(name: &str, args: &Json, default_cache_dir: &Path) -> Json {
                     return tool_text_result(&lines.join("\n"), true);
                 }
             };
-            let sidecar = cas::build_sidecar(&module, epoch);
+            let sidecar = cas::build_sidecar(&module, &src, epoch);
             if let Err(e) = cas::write_sidecar(&cache_dir, &sidecar, cas::MAX_CACHE_BYTES) {
                 return tool_text_result(&e, true);
             }

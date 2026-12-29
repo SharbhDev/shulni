@@ -2100,7 +2100,7 @@ fn cmd_cas_index(args: &[String]) -> Result<(), (u8, String)> {
             .map_err(|e| (3, format!("Failed reading '{}': {e}", path.display())))?;
         let module = check_source_with_config(&path.display().to_string(), &src, &config)
             .map_err(|_| (1, "Check failed before indexing.".to_owned()))?;
-        let sidecar = cas::build_sidecar(&module, epoch);
+        let sidecar = cas::build_sidecar(&module, &src, epoch);
         cas::write_sidecar(&cache_dir, &sidecar, cas::MAX_CACHE_BYTES).map_err(|e| (3, e))?;
     }
     Ok(())
@@ -3131,7 +3131,7 @@ fn cmd_inspect_wave(args: &[String]) -> Result<(), (u8, String)> {
         return Err((1, "inspect-wave source map scrub failed.".to_owned()));
     }
 
-    let sidecar = cas::build_sidecar(&module_ir, 1);
+    let sidecar = cas::build_sidecar(&module_ir, &source, 1);
     let sidecar_yaml = cas::render_sidecar_yaml(&sidecar);
     let source_sha256 = srx_sn::sha256::sha256_hex(source.as_bytes());
     let c11_sha256 = srx_sn::sha256::sha256_hex(artifacts.c_source.as_bytes());

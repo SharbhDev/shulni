@@ -4,7 +4,7 @@ use crate::CompileConfig;
 use crate::backend_common;
 use crate::frontend::{self, Diagnostic, FixKind, Span};
 use crate::inspect;
-use crate::ir::ModuleIr;
+use crate::ir::{FnIr, ModuleIr};
 use crate::sha256::sha256_hex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -275,27 +275,161 @@ pub fn lease_path_for(cache_dir: &Path, epoch: u64, target_path: &Path) -> PathB
     cache_dir.join("leases").join(format!("{epoch}_{key}.yaml"))
 }
 
-/// Builds a v3 `Sidecar` from checked `ModuleIr`.
-pub fn build_sidecar(module: &ModuleIr, epoch: u64) -> Sidecar {
-    let functions = module
-        .functions
+/// Returns the canonical `@fn:k` handle for top-level source declaration index `k`.
+///
+/// Canonical numbering (`specs/sn.md` §6): `k` is the index of the top-level `fn`
+/// declaration in source order, before monomorphization.
+pub fn source_fn_handle(idx: usize) -> String {
+    format!("@fn:{idx}")
+}
+
+/// Maps each top-level function name to its canonical `@fn:k` handle.
+pub fn source_fn_handles(ast: &frontend::Module) -> BTreeMap<String, String> {
+    ast.functions
         .iter()
         .enumerate()
-        .map(|(i, f)| FunctionLease {
-            handle: format!("@fn:{i}"),
-            name: f.name.clone(),
-            start_line: f.span.line,
-            end_line: f.span.end_line,
-            start_byte: f.span.start_byte,
-            end_byte: f.span.end_byte,
-            body_hash: f.body_hash.clone(),
-            sig_hash: f.sig_hash.clone(),
-            contract_hash: f.contract_hash.clone(),
-            dep_env_hash: f.dep_env_hash.clone(),
-            inferred_effect_hash: sha256_hex(&f.inferred_effects.0.to_le_bytes()),
-            inferred_frame_bytes: f.frame_layout.frame_bytes,
-        })
+        .map(|(idx, f)| (f.name.clone(), source_fn_handle(idx)))
+        .collect()
+}
+
+fn ir_effect_hash(f: &FnIr) -> String {
+    sha256_hex(&f.inferred_effects.0.to_le_bytes())
+}
+
+fn src_slice(src: &str, span: Span) -> &str {
+    src.get(span.start_byte..span.end_byte).unwrap_or("")
+}
+
+/// Joins per-instance hashes in instance-name order so that IR order cannot change the result.
+fn aggregate_hash(tag: &str, instances: &[&FnIr], field: impl Fn(&FnIr) -> String) -> String {
+    let mut parts: Vec<String> = instances
+        .iter()
+        .map(|f| format!("{}={}", f.name, field(f)))
         .collect();
+    parts.sort();
+    sha256_hex(format!("mono-{tag}|{}", parts.join("|")).as_bytes())
+}
+
+/// Builds one lease for a top-level source declaration and its post-mono IR instances.
+///
+/// A non-generic declaration has exactly one IR function with the same name; its lease
+/// copies the IR hashes. A generic declaration aggregates every monomorphized instance.
+/// An uninstantiated generic hashes its source text, so sibling drift stays visible.
+fn canonical_lease(
+    idx: usize,
+    decl: &frontend::FnDecl,
+    instances: &[&FnIr],
+    src: &str,
+) -> FunctionLease {
+    let (body_hash, sig_hash, contract_hash, dep_env_hash, inferred_effect_hash) = match instances {
+        [only] if only.name == decl.name => (
+            only.body_hash.clone(),
+            only.sig_hash.clone(),
+            only.contract_hash.clone(),
+            only.dep_env_hash.clone(),
+            ir_effect_hash(only),
+        ),
+        [] => {
+            let params: Vec<String> = decl
+                .params
+                .iter()
+                .map(|p| format!("{}:{}", p.name, p.ty))
+                .collect();
+            let tparams: Vec<&str> = decl.type_params.iter().map(|t| t.name.as_str()).collect();
+            let contracts: Vec<&str> = decl
+                .contracts
+                .iter()
+                .map(|c| src_slice(src, c.span))
+                .collect();
+            let sig = format!(
+                "uninstantiated|pub={}|name={}|tparams=[{}]|params=[{}]|ret={}|eff={:?}",
+                decl.is_pub,
+                decl.name,
+                tparams.join(","),
+                params.join(","),
+                decl.ret_ty,
+                decl.effects
+            );
+            let contract = format!(
+                "uninstantiated|attrs={}|contracts=[{}]",
+                decl.attrs.canonical_names().join(","),
+                contracts.join("|")
+            );
+            (
+                sha256_hex(format!("uninstantiated|{}", src_slice(src, decl.span)).as_bytes()),
+                sha256_hex(sig.as_bytes()),
+                sha256_hex(contract.as_bytes()),
+                sha256_hex(b"uninstantiated"),
+                sha256_hex(format!("uninstantiated|{:?}", decl.effects).as_bytes()),
+            )
+        }
+        many => (
+            aggregate_hash("body", many, |f| f.body_hash.clone()),
+            aggregate_hash("sig", many, |f| f.sig_hash.clone()),
+            aggregate_hash("contract", many, |f| f.contract_hash.clone()),
+            aggregate_hash("dep", many, |f| f.dep_env_hash.clone()),
+            aggregate_hash("effect", many, ir_effect_hash),
+        ),
+    };
+    FunctionLease {
+        handle: source_fn_handle(idx),
+        name: decl.name.clone(),
+        start_line: decl.span.line,
+        end_line: decl.span.end_line,
+        start_byte: decl.span.start_byte,
+        end_byte: decl.span.end_byte,
+        body_hash,
+        sig_hash,
+        contract_hash,
+        dep_env_hash,
+        inferred_effect_hash,
+        inferred_frame_bytes: instances
+            .iter()
+            .map(|f| f.frame_layout.frame_bytes)
+            .max()
+            .unwrap_or(0),
+    }
+}
+
+/// Canonical leases plus IR functions that map to no top-level declaration.
+struct CanonicalFns<'m> {
+    leases: Vec<FunctionLease>,
+    /// `impl` methods and synthesized `dispatch__*` functions (not addressable by `@fn:k`).
+    unmapped: Vec<&'m FnIr>,
+}
+
+/// Groups post-mono IR functions under their top-level source declaration by byte span.
+///
+/// Monomorphized instances keep the span of their generic source declaration.
+fn canonical_fns<'m>(module: &'m ModuleIr, src: &str) -> CanonicalFns<'m> {
+    let Ok(ast) = frontend::parse_module(&module.module_path, src) else {
+        return CanonicalFns {
+            leases: Vec::new(),
+            unmapped: module.functions.iter().collect(),
+        };
+    };
+    let mut by_span: BTreeMap<(usize, usize), Vec<&FnIr>> = BTreeMap::new();
+    for f in &module.functions {
+        by_span
+            .entry((f.span.start_byte, f.span.end_byte))
+            .or_default()
+            .push(f);
+    }
+    let mut leases = Vec::with_capacity(ast.functions.len());
+    for (idx, decl) in ast.functions.iter().enumerate() {
+        let key = (decl.span.start_byte, decl.span.end_byte);
+        let instances = by_span.remove(&key).unwrap_or_default();
+        leases.push(canonical_lease(idx, decl, &instances, src));
+    }
+    let unmapped = by_span.into_values().flatten().collect();
+    CanonicalFns { leases, unmapped }
+}
+
+/// Builds a v3 `Sidecar` from checked `ModuleIr` and the exact source text it came from.
+///
+/// Handles follow the canonical source-order numbering of [`source_fn_handle`].
+pub fn build_sidecar(module: &ModuleIr, src: &str, epoch: u64) -> Sidecar {
+    let functions = canonical_fns(module, src).leases;
     Sidecar {
         schema_version: SIDECAR_SCHEMA_VERSION,
         hash_alg: "sha256".to_owned(),
@@ -1087,7 +1221,33 @@ fn verify_locked_candidate_invariants(
         });
     }
 
-    if old_ir.functions.len() != new_ir.functions.len() {
+    let old_fns = canonical_fns(&old_ir, prev_str);
+    let new_fns = canonical_fns(&new_ir, candidate_src);
+    let residual = |fns: &[&FnIr]| -> Vec<(String, String, String)> {
+        let mut v: Vec<(String, String, String)> = fns
+            .iter()
+            .map(|f| (f.name.clone(), f.body_hash.clone(), f.sig_hash.clone()))
+            .collect();
+        v.sort();
+        v
+    };
+    if residual(&old_fns.unmapped) != residual(&new_fns.unmapped) {
+        violations.push(ContractLockViolation {
+            handle: "@file".to_owned(),
+            diag: Diagnostic {
+                code: crate::catalog::DIAG_CAS_SIBLING_DRIFT.to_owned(),
+                file: target_str.to_owned(),
+                span: Span::single(1, 1),
+                fn_name: String::new(),
+                message: "Contract lock rejected unintended change to impl or dispatch functions."
+                    .to_owned(),
+                fix_kind: FixKind::ContractChange,
+                delta: String::new(),
+            },
+        });
+    }
+
+    if old_fns.leases.len() != new_fns.leases.len() {
         violations.push(ContractLockViolation {
             handle: "@file".to_owned(),
             diag: Diagnostic {
@@ -1102,13 +1262,15 @@ fn verify_locked_candidate_invariants(
         });
     } else {
         let patched_handles: BTreeSet<&str> = ops.iter().map(|o| o.handle.as_str()).collect();
-        for (idx, (old_fn, new_fn)) in old_ir
-            .functions
-            .iter()
-            .zip(new_ir.functions.iter())
-            .enumerate()
-        {
-            let handle = format!("@fn:{idx}");
+        for (old_fn, new_fn) in old_fns.leases.iter().zip(new_fns.leases.iter()) {
+            let handle = old_fn.handle.clone();
+            let old_span = Span {
+                line: old_fn.start_line,
+                col: 1,
+                end_line: old_fn.end_line,
+                start_byte: old_fn.start_byte,
+                end_byte: old_fn.end_byte,
+            };
             if !patched_handles.contains(handle.as_str()) {
                 if new_fn.name != old_fn.name
                     || new_fn.body_hash != old_fn.body_hash
@@ -1119,7 +1281,7 @@ fn verify_locked_candidate_invariants(
                         diag: Diagnostic {
                             code: crate::catalog::DIAG_CAS_SIBLING_DRIFT.to_owned(),
                             file: target_str.to_owned(),
-                            span: old_fn.span,
+                            span: old_span,
                             fn_name: old_fn.name.clone(),
                             message: format!(
                                 "Contract lock rejected unintended change to sibling function '{}'.",
@@ -1146,7 +1308,7 @@ fn verify_locked_candidate_invariants(
                     diag: Diagnostic {
                         code: crate::catalog::DIAG_CONTRACT_LOCKED.to_owned(),
                         file: target_str.to_owned(),
-                        span: old_fn.span,
+                        span: old_span,
                         fn_name: old_fn.name.clone(),
                         message: format!(
                             "Contract lock rejected edit to '{}': attributes, requires, fallback, or ensures changed.",
@@ -1156,15 +1318,13 @@ fn verify_locked_candidate_invariants(
                         delta: String::new(),
                     },
                 });
-            } else if sha256_hex(&new_fn.inferred_effects.0.to_le_bytes())
-                != old_lease.inferred_effect_hash
-            {
+            } else if new_fn.inferred_effect_hash != old_lease.inferred_effect_hash {
                 violations.push(ContractLockViolation {
                     handle,
                     diag: Diagnostic {
                         code: crate::catalog::DIAG_CAS_EFFECT_LOCKED.to_owned(),
                         file: target_str.to_owned(),
-                        span: old_fn.span,
+                        span: old_span,
                         fn_name: old_fn.name.clone(),
                         message: format!(
                             "Contract lock rejected edit to '{}': inferred effects changed.",
@@ -1180,7 +1340,7 @@ fn verify_locked_candidate_invariants(
                     diag: Diagnostic {
                         code: crate::catalog::DIAG_CAS_SIGNATURE_LOCKED.to_owned(),
                         file: target_str.to_owned(),
-                        span: old_fn.span,
+                        span: old_span,
                         fn_name: old_fn.name.clone(),
                         message: format!(
                             "Contract lock rejected edit to '{}': function signature changed.",
