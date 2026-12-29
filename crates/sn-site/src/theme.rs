@@ -956,11 +956,10 @@ pub fn write_theme_and_assets(
     css.push_str(&emit_theme_css(theme));
     css.push('\n');
     css.push_str(BASE_CSS);
-    css.push('\n');
-    css.push_str(NX_CSS);
     let site_css = strip_css_comments_and_blank_lines(&css);
     emit_immutable_css(&assets_dir, "site", &site_css)?;
     emit_immutable_css(&assets_dir, "themes", &emit_community_themes_css())?;
+    emit_immutable_css(&assets_dir, "nx", NX_CSS)?;
     write_regular_atomic(&assets_dir.join("prefs.js"), PREFS_JS.as_bytes())?;
 
     let brand_src = repo_root.join("brand/assets");

@@ -310,6 +310,7 @@ fn page_shell_with_meta(
 <link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"{}\">\n\
 <link rel=\"stylesheet\" href=\"{}\">\n\
 <link rel=\"stylesheet\" href=\"{}\">\n\
+<link rel=\"stylesheet\" href=\"{}\">\n\
 {extra_head}</head>\n<body>\n\
 <a class=\"skip-link\" href=\"#content\">Skip to content</a>\n\
 <input class=\"theme-radio\" type=\"radio\" name=\"sn-mode\" id=\"sn-mode-light\">\
@@ -464,6 +465,7 @@ fn page_shell_with_meta(
         html_escape(&ctx.resolver.asset("apple-touch-icon.png")),
         html_escape(&ctx.resolver.asset("site.css")),
         html_escape(&ctx.resolver.asset("themes.css")),
+        html_escape(&ctx.resolver.asset("nx.css")),
         crate::theme::community_theme_radios(),
         html_escape(&ctx.resolver.href("/")),
         html_escape(&ctx.resolver.asset("brand/icon.jpg")),

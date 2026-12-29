@@ -204,6 +204,9 @@ fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, SiteE
 pub const INDEX_RAW_HARD_CAP: usize = 131_072;
 pub const PAGE_GZIP_HARD_CAP: usize = 153_600;
 pub const SITE_CSS_GZIP_HARD_CAP: usize = 32_768;
+pub const NX_CSS_GZIP_HARD_CAP: usize = 12_288;
+pub const EXPECTED_NX_CSS_SHA256: &str =
+    "1104b91ba98b2af55f69ebdbb8181480f865d9683bcb1638866111870ca37b1f";
 pub const PREFS_JS_GZIP_HARD_CAP: usize = 1_024;
 pub const GH_PAGES_MAX_BYTES: u64 = 25 * 1024 * 1024;
 pub const LLMS_FULL_MAX_BYTES: usize = 512 * 1024;
@@ -2036,6 +2039,7 @@ fn verify_top_level_css_assets(
     let mut seen_keyframes: HashSet<String> = HashSet::new();
     let mut arcade_css_count = 0usize;
     let mut flagship_css_count = 0usize;
+    let mut nx_css_count = 0usize;
     match fs::symlink_metadata(&assets_dir) {
         Ok(meta) => {
             if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
@@ -2107,6 +2111,20 @@ fn verify_top_level_css_assets(
                             "assets/{name} gzip size {gz_len} B exceeds {SITE_CSS_GZIP_HARD_CAP} B cap."
                         )));
                     }
+                    "nx" => {
+                        nx_css_count += 1;
+                        let full_sha = crate::sha256::sha256_hex(css.as_bytes());
+                        if full_sha != EXPECTED_NX_CSS_SHA256 {
+                            return Err(SiteError::SecurityViolation(format!(
+                                "assets/{name} SHA-256 mismatch: expected '{EXPECTED_NX_CSS_SHA256}', got '{full_sha}'."
+                            )));
+                        }
+                        if gz_len > NX_CSS_GZIP_HARD_CAP {
+                            return Err(SiteError::BudgetExceeded(format!(
+                                "assets/{name} gzip size {gz_len} B exceeds {NX_CSS_GZIP_HARD_CAP} B cap."
+                            )));
+                        }
+                    }
                     "flagship" => {
                         flagship_css_count += 1;
                         if gz_len > FLAGSHIP_CSS_GZIP_HARD_CAP {
@@ -2125,6 +2143,11 @@ fn verify_top_level_css_assets(
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(SiteError::Io(e)),
+    }
+    if nx_css_count != 1 {
+        return Err(SiteError::SecurityViolation(format!(
+            "Expected exactly 1 assets/nx.<sha12>.css, found {nx_css_count}."
+        )));
     }
     if allow_flagship && flagship_css_count != 1 {
         return Err(SiteError::SecurityViolation(format!(
@@ -2252,6 +2275,15 @@ mod p0_tests {
         let hash_a = crate::sha256_hex12(css_a);
         let ok_file = assets.join(format!("site.{hash_a}.css"));
         assert!(fs::write(&ok_file, css_a).is_ok());
+        // Missing locked nx.<sha12>.css must be rejected.
+        assert!(matches!(
+            verify_top_level_css_assets(&dir, false, false),
+            Err(SiteError::SecurityViolation(_))
+        ));
+        let nx_bytes = crate::theme::NX_CSS.as_bytes();
+        let nx_hash = crate::sha256_hex12(nx_bytes);
+        let nx_file = assets.join(format!("nx.{nx_hash}.css"));
+        assert!(fs::write(&nx_file, nx_bytes).is_ok());
         assert!(verify_top_level_css_assets(&dir, false, false).is_ok());
 
         // Unhashed CSS file must be rejected.
@@ -2262,6 +2294,15 @@ mod p0_tests {
             Err(SiteError::SecurityViolation(_))
         ));
         let _ = fs::remove_file(&unhashed);
+
+        // Unhashed nx.css must be rejected.
+        let unhashed_nx = assets.join("nx.css");
+        assert!(fs::write(&unhashed_nx, nx_bytes).is_ok());
+        assert!(matches!(
+            verify_top_level_css_assets(&dir, false, false),
+            Err(SiteError::SecurityViolation(_))
+        ));
+        let _ = fs::remove_file(&unhashed_nx);
 
         // Content-address mismatch must be rejected.
         let mismatch = assets.join("site.000000000000.css");
@@ -2640,11 +2681,23 @@ mod tests {
         fs::write(assets.join(&name_b), css_b).map_err(|e| e.to_string())?;
         assert!(verify_top_level_css_assets(&dir, false, false).is_err());
 
-        // Distinct @keyframes pass.
+        // Distinct @keyframes pass when locked nx.<sha12>.css is present.
         fs::remove_file(assets.join(&name_b)).map_err(|e| e.to_string())?;
         let css_c = "@keyframes other-spin { from { opacity: 1; } to { opacity: 0; } }\n";
         let name_c = format!("themes.{}.css", crate::sha256_hex12(css_c.as_bytes()));
         fs::write(assets.join(&name_c), css_c).map_err(|e| e.to_string())?;
+        // Missing locked nx.<sha12>.css fails.
+        assert!(verify_top_level_css_assets(&dir, false, false).is_err());
+        // Wrong-digest nx.<sha12>.css fails.
+        let bad_nx = b".nx-badge{color:red}\n";
+        let bad_nx_name = format!("nx.{}.css", crate::sha256_hex12(bad_nx));
+        fs::write(assets.join(&bad_nx_name), bad_nx).map_err(|e| e.to_string())?;
+        assert!(verify_top_level_css_assets(&dir, false, false).is_err());
+        fs::remove_file(assets.join(&bad_nx_name)).map_err(|e| e.to_string())?;
+        // Valid locked nx.<sha12>.css passes.
+        let nx_bytes = crate::theme::NX_CSS.as_bytes();
+        let nx_name = format!("nx.{}.css", crate::sha256_hex12(nx_bytes));
+        fs::write(assets.join(&nx_name), nx_bytes).map_err(|e| e.to_string())?;
         assert!(verify_top_level_css_assets(&dir, false, false).is_ok());
 
         let _ = fs::remove_dir_all(&dir);

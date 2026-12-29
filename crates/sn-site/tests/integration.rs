@@ -113,6 +113,13 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     )));
     assert!(manifest_raw.contains(&format!("\"path\": \"assets/{site_css_name}\"")));
     assert!(manifest_raw.contains(&format!("\"path\": \"assets/{themes_css_name}\"")));
+    let (nx_css_name, nx_css_body) = read_hashed_css(&out, "nx")?;
+    assert_eq!(nx_css_body, sn_site::theme::NX_CSS);
+    assert_eq!(
+        sn_site::sha256::sha256_hex(nx_css_body.as_bytes()),
+        sn_site::verify::EXPECTED_NX_CSS_SHA256
+    );
+    assert!(manifest_raw.contains(&format!("\"path\": \"assets/{nx_css_name}\"")));
     let css_paths: Vec<&str> = manifest
         .css_assets
         .iter()
@@ -121,6 +128,11 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     let mut sorted_css_paths = css_paths.clone();
     sorted_css_paths.sort();
     assert_eq!(css_paths, sorted_css_paths);
+    assert_eq!(
+        css_paths[0],
+        format!("assets/{nx_css_name}"),
+        "nx.<sha12>.css must sort before site and themes"
+    );
     assert_eq!(
         manifest.nx_css_sha256,
         sn_site::sha256::sha256_hex(sn_site::theme::NX_CSS.as_bytes())
@@ -1059,6 +1071,19 @@ fn standardized_nx_components_render_zero_js_on_shulni_site() -> Result<(), Stri
     .map_err(|e| e.to_string())?;
     let index = fs::read_to_string(out.join("index.html")).map_err(|e| e.to_string())?;
     let (_, css) = read_hashed_css(&out, "site")?;
+    let (themes_name, _) = read_hashed_css(&out, "themes")?;
+    let (nx_name, nx_css) = read_hashed_css(&out, "nx")?;
+    assert_eq!(nx_css, sn_site::theme::NX_CSS);
+    assert_eq!(
+        sn_site::sha256::sha256_hex(nx_css.as_bytes()),
+        sn_site::verify::EXPECTED_NX_CSS_SHA256
+    );
+    let themes_tag = format!("<link rel=\"stylesheet\" href=\"/assets/{themes_name}\">");
+    let nx_tag = format!("<link rel=\"stylesheet\" href=\"/assets/{nx_name}\">");
+    assert!(
+        index.contains(&format!("{themes_tag}\n{nx_tag}")),
+        "index.html must link nx.<sha12>.css immediately after themes.<sha12>.css"
+    );
     for cls in [
         "nx-stepper",
         "nx-compare",
@@ -1069,7 +1094,9 @@ fn standardized_nx_components_render_zero_js_on_shulni_site() -> Result<(), Stri
         assert!(index.contains(cls), "shulni index missing {cls}");
     }
     assert!(css.contains("--nx-accent"));
-    assert!(css.contains("nx-step-enter"));
+    assert!(!css.contains("nx-step-enter"));
+    assert!(nx_css.contains("--nx-accent"));
+    assert!(nx_css.contains("nx-step-enter"));
     assert!(
         sn_site::verify::verify_tier1_no_executable_scripts(
             std::path::Path::new("index.html"),

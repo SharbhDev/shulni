@@ -388,8 +388,8 @@ a:hover { color: var(--sn-link-hover); }
   color: var(--sn-ink); box-shadow: var(--sn-shadow-lg);
 }
 .mobile-nav { width: min(320px, calc(100vw - 24px)); margin: 72px 12px auto auto; }
-.pop-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.75rem; padding-bottom: 0.5rem; border-bottom: 1px solid var(--sn-border); }
-.pop-close { border: 1px solid var(--sn-border); background: var(--sn-panel); color: var(--sn-ink); border-radius: var(--sn-r-xs); padding: 0.25rem 0.55rem; font-size: 0.76rem; cursor: pointer; }
+.pop-head { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--sn-border); }
+.pop-close { border: 1px solid var(--sn-border); background: var(--sn-panel); color: var(--sn-ink); font-size: 0.76rem; cursor: pointer; }
 .mobile-nav-list { display: flex; flex-direction: column; gap: 0.25rem; }
 .mobile-nav-list a {
   display: flex; align-items: center; min-height: 44px; padding: 0 0.75rem;
@@ -435,7 +435,7 @@ strong { color: var(--sn-ink); }
 /* Pills, Buttons, Badges */
 .status-pill, .badge-pill {
   display: inline-flex; align-items: center; gap: 0.34rem; font-size: 0.72rem; font-weight: 700;
-  letter-spacing: 0.02em; padding: var(--sn-badge-pad); border-radius: var(--sn-r-pill);
+  letter-spacing: 0.02em;
   border: 1px solid var(--sn-border); background: var(--sn-elevated); color: var(--sn-prose);
   box-shadow: none; white-space: nowrap; text-decoration: none;
 }
@@ -448,14 +448,13 @@ strong { color: var(--sn-ink); }
 
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem;
-  min-height: 34px; padding: var(--sn-btn-pad);
-  border-radius: var(--sn-r-pill); font-weight: 600; font-size: var(--sn-btn-fs); line-height: 1.25; text-decoration: none;
+  min-height: 34px;
+  font-weight: 600; font-size: var(--sn-btn-fs); line-height: 1.25; text-decoration: none;
   border: 1px solid var(--sn-border); color: var(--sn-ink); background: var(--sn-panel);
   box-shadow: inset 0 1px 0 var(--sn-specular), 0 1px 2px rgba(0, 0, 0, 0.08);
   cursor: pointer; white-space: nowrap;
-  transition: transform 180ms var(--sn-ease), border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
 }
-.btn:hover { color: var(--sn-ink); border-color: var(--sn-border-strong); background: var(--sn-elevated); transform: translateY(-1px); }
+.btn:hover { color: var(--sn-ink); border-color: var(--sn-border-strong); background: var(--sn-elevated); }
 .btn-primary {
   background: var(--sn-accent); color: var(--sn-accent-ink);
   border-color: color-mix(in srgb, var(--sn-accent-hi) 42%, transparent);
@@ -466,7 +465,7 @@ strong { color: var(--sn-ink); }
   background: var(--sn-accent-hi); color: var(--sn-accent-ink);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 8px 20px -6px var(--sn-accent-glow);
 }
-.btn-row { display: flex; flex-wrap: wrap; gap: 0.7rem; margin: 1.15rem 0; align-items: center; }
+.btn-row { display: flex; flex-wrap: wrap; margin: 1.15rem 0; align-items: center; }
 .icon { width: 16px; height: 16px; flex-shrink: 0; vertical-align: -2px; }
 .arrow-glide { transition: transform 180ms var(--sn-ease); }
 .btn:hover .arrow-glide, .card-link:hover .arrow-glide { transform: translateX(4px); }
@@ -560,8 +559,7 @@ strong { color: var(--sn-ink); }
 }
 .stage-tab {
   display: inline-flex; align-items: center; justify-content: center; min-height: 28px;
-  font-size: 0.76rem; font-weight: 620; line-height: 1.25; padding: var(--sn-chip-pad);
-  border-radius: var(--sn-r-pill);
+  font-size: 0.76rem; font-weight: 620; line-height: 1.25;
   border: 1px solid var(--sn-border); background: var(--sn-panel); color: var(--sn-prose); cursor: pointer;
   transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease;
 }
@@ -1416,22 +1414,15 @@ main :is(.nx-bento-card, .nx-step-pane, .nx-island-stage) {
 main { padding-block: var(--sn-main-pad) var(--sn-section-gap); }
 .container, .footer-inner, .footer-cols { padding-inline: var(--sn-container-px); }
 .site-footer { padding-block: var(--sn-section-gap) var(--sn-sp-5); margin-top: 0; }
-.card, .card-link, .doc-article, .stage-card .nx-stepper, [popover] { padding: var(--sn-pad-card); }
+.doc-article, .stage-card .nx-stepper { padding: var(--sn-pad-card); }
 .stage-card { padding: 0.45rem 0.6rem; }
-.container .nx-section { margin-block: 0.5rem; }
-.container .nx-stepper, .container .nx-compare { gap: 0.45rem; }
-.container .nx-step-pane, .container .nx-cmp-row { padding-top: var(--nx-sp-2, 0.28rem); }
-.container .nx-cmp-rows { gap: 0.45rem; }
-.container .nx-acc-sum { padding: 0.4rem var(--nx-sp-3, 0.5rem); }
-.container .nx-acc-body { padding: 0 var(--nx-sp-3, 0.5rem) 0.42rem; }
-.container .nx-island-stage { padding: 0.45rem var(--nx-sp-3, 0.5rem); }
 .rail-cell, .pipe-wrap, .diagram-wrap, .code-frame pre, .alert, .mermaid-block, .doc-sidebar, .doc-toc, .eff-panel, .pipe-detail { padding: var(--sn-sp-3); }
 @container (max-width: 340px) {
   .card, .card-link { padding: var(--sn-pad-card-sm); }
 }
 .grid, .grid-2, .grid-3, .grid-4, .grid-5, .doc-pager, .doc-layout, .home-brand-showcase, .showcase-zones { gap: var(--sn-gap-grid); }
 .grid + .grid, .home-brand-showcase + .grid { margin-top: var(--sn-gap-grid); }
-.btn-row, .filter-bar, .hero-pills, .zone-swatches { gap: var(--sn-sp-2); }
+.filter-bar, .hero-pills, .zone-swatches { gap: var(--sn-sp-2); }
 .section-head { margin: var(--sn-section-gap) 0 var(--sn-sp-3); gap: var(--sn-sp-2) var(--sn-sp-3); }
 .section-head:first-child { margin-top: 0; }
 .section-head + * { margin-top: 0; }
@@ -1482,7 +1473,7 @@ th, td { padding: var(--sn-cell-pad); }
 .zone-swatch--magenta { background: #FF00FF; color: #0A0C10; border: 1px solid #0A0C10; }
 
 /* --- Wave 1 Zero-JS Effect-Row Stepper, Proof Popover & Interactive Pipeline --- */
-.btn-sm { padding: var(--sn-chip-pad); font-size: 0.76rem; }
+.btn-sm { font-size: 0.76rem; }
 .proof-popover {
   max-width: min(440px, 92vw); padding: 1.05rem 1.2rem; border-radius: var(--sn-r-md);
   border: 1px solid var(--sn-border-strong); background: var(--sn-panel);
