@@ -157,7 +157,7 @@ fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
         }
     }
     while let Some(&c) = chars.peek() {
-        if ('!'..='/').contains(&c) {
+        if (' '..='/').contains(&c) {
             let _ = chars.next();
         } else {
             break;
@@ -204,10 +204,10 @@ pub fn strip_terminal_escapes(raw: &str) -> String {
                     let _ = chars.next();
                     skip_string_control_sequence(&mut chars, false);
                 }
-                Some('(' | ')' | '*' | '+' | '#' | '%') => {
+                Some(' '..='/') => {
                     let _ = chars.next();
                     while let Some(&c) = chars.peek() {
-                        if ('!'..='/').contains(&c) {
+                        if (' '..='/').contains(&c) {
                             let _ = chars.next();
                         } else {
                             break;
@@ -248,7 +248,7 @@ pub fn strip_terminal_escapes(raw: &str) -> String {
 }
 
 fn is_windows_reserved_device_name(seg: &str) -> bool {
-    let stem = seg.split('.').next().unwrap_or(seg);
+    let stem = seg.split('.').next().unwrap_or(seg).trim_end_matches(' ');
     let upper = stem.to_ascii_uppercase();
     matches!(
         upper.as_str(),
@@ -256,6 +256,9 @@ fn is_windows_reserved_device_name(seg: &str) -> bool {
             | "PRN"
             | "AUX"
             | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
+            | "COM0"
             | "COM1"
             | "COM2"
             | "COM3"
@@ -265,6 +268,7 @@ fn is_windows_reserved_device_name(seg: &str) -> bool {
             | "COM7"
             | "COM8"
             | "COM9"
+            | "LPT0"
             | "LPT1"
             | "LPT2"
             | "LPT3"
@@ -444,10 +448,25 @@ fn contains_bearer_prefix(text: &str) -> bool {
     false
 }
 
+fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return false;
+    }
+    haystack
+        .as_bytes()
+        .windows(n.len())
+        .any(|w| w.eq_ignore_ascii_case(n))
+}
+
 fn contains_secret_prefix(text: &str) -> Option<&'static str> {
     for &prefix in SECRET_DIAGNOSTIC_PREFIXES {
         if prefix == "Bearer " {
             if contains_bearer_prefix(text) {
+                return Some(prefix);
+            }
+        } else if prefix == "-----BEGIN " {
+            if contains_ascii_case_insensitive(text, prefix) {
                 return Some(prefix);
             }
         } else if text.contains(prefix) {
@@ -665,6 +684,22 @@ pub fn write_regular_atomic(
         ));
     }
     drop(file);
+    if let Err(e) = check_safe_ancestors_nofollow(path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(Diagnostic::path_unsafe(&label, e));
+    }
+    let parent_still_ok = if is_system_root_symlink(parent) {
+        fs::metadata(parent).is_ok_and(|m| m.file_type().is_dir())
+    } else {
+        is_real_dir(parent)
+    };
+    if !parent_still_ok {
+        let _ = fs::remove_file(&tmp);
+        return Err(Diagnostic::path_unsafe(
+            &label,
+            "Parent directory must be a regular non-symlink directory.",
+        ));
+    }
     if let Ok(meta) = fs::symlink_metadata(path)
         && (meta.file_type().is_symlink() || !meta.file_type().is_file())
     {
@@ -896,6 +931,39 @@ mod tests {
             assert!(!clean.contains(leaked));
         }
         assert_eq!(strip_terminal_escapes("a\x1b\nb\x1b(\nc"), "a\nb\nc");
+    }
+
+    #[test]
+    fn space_intermediate_escapes_pem_case_and_extended_windows_devices_are_blocked() {
+        assert_eq!(strip_terminal_escapes("\x1b[2 qok\x1b G"), "ok");
+        for split in [
+            "SRX-PQC-\x1b[2 qSK1:secret_payload",
+            "gh\x1b Gp_secret_payload",
+            "-----begin private key-----\nabc",
+            "-----BeGiN OPENSSH PRIVATE KEY-----",
+        ] {
+            assert_eq!(
+                scan_k_inv_12(split.as_bytes(), "bad.bin")
+                    .err()
+                    .map(|d| d.code),
+                Some(DiagCode::AssetSecretLeak),
+                "expected secret leak for {split:?}"
+            );
+            assert_eq!(sanitize_stderr_text(split), "[REDACTED:K-INV-12]");
+        }
+        for bad in [
+            "assets/CONIN$.bin",
+            "assets/CONOUT$.txt",
+            "assets/COM0.bin",
+            "assets/LPT0.sn",
+            "assets/CON .bin",
+            "assets/nul  .txt",
+        ] {
+            assert!(
+                validate_safe_rel_path(bad).is_err(),
+                "expected reserved device rejection for {bad:?}"
+            );
+        }
     }
 
     #[test]
