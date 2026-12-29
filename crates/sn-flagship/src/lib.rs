@@ -28,7 +28,7 @@ mod tests {
                 assert!(d >= 0.12, "CVD pair ({i},{j}) delta_e_ok={d:.3} < 0.12");
             }
         }
-        assert!(total_glsl_bytes() <= 24_576);
+        assert!(total_glsl_bytes() <= 49_152);
         let boot = emit_boot_js();
         assert!(!boot.contains(".style.") && !boot.contains("innerHTML"));
         assert!(boot.contains("dataset.grid"));

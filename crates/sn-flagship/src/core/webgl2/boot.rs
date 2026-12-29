@@ -26,11 +26,10 @@ const gUp=(gid>=6&&gid<=11)||(gid>=13&&gid<=15)||gid===17||gid>=20,gDn=(gid>=5&&
 const cv=$("fs-canvas"),root=$("fs-root");
 if(!cv||!root)return;
 cv.tabIndex=0;
-const gl=cv.getContext("webgl2",{{antialias:false,alpha:false,powerPreference:"high-performance"}});
+const gl=cv.getContext("webgl2",{{antialias:false,alpha:false,powerPreference:"high-performance"}}),uL=(p,n)=>gl.getUniformLocation(p,n);
 if(!gl){{const s=$("fs-status");if(s)s.textContent="WebGL2 unavailable on this browser.";return;}}
 const hasF=!!gl.getExtension("EXT_color_buffer_float");
-const hasL=!!gl.getExtension("OES_texture_float_linear");
-const useRgbm=(hasF&&hasL)?0:1;
+const useRgbm=hasF?0:1;
 let ex=null,mem=null,act=0,opt=matchMedia("(prefers-reduced-motion:reduce)").matches?{OPT_REDUCED_MOTION}:0;
 let muted=false,ac=null,nBuf=null,raf=0,last=0,lost=false,running=false,starting=false,bakeMs=0,dprCap=Math.min(devicePixelRatio||1,2.0),shSz=2048;
 const noScr=e=>{{if((starting||running)&&!(D.activeElement&&/INPUT|TEXTAREA|SELECT/.test(D.activeElement.tagName))&&(e.code==="Space"||e.key===" "||e.key==="Spacebar"||e.key==="ArrowUp"||e.key==="ArrowDown"||e.key==="ArrowLeft"||e.key==="ArrowRight")){{e.preventDefault();if(e.type==="keypress")e.stopPropagation();}}}};
@@ -41,9 +40,9 @@ let fSamples=[],selCell=null,dragStart=null,shareLine="",lastPtr=[0,0],cellSwap=
 let progs=[],meshes=[],instBuf=null,fboSh=null,texSh=null,fboSc=null,texSc=null,depSc=null,fboCp=null,texCp=null,fboB0=null,texB0=null,fboB1=null,texB1=null;
 let texA=null,texN=null,texE=null,fullW=960,fullH=540,vA=0;
 function mkProg(vs,fs){{
-  const s=(t,src)=>{{const o=gl.createShader(t);gl.shaderSource(o,src);gl.compileShader(o);if(!gl.getShaderParameter(o,35713))console.error("GLSL",gl.getShaderInfoLog(o));return o;}};
+  const s=(t,src)=>{{const o=gl.createShader(t);gl.shaderSource(o,src);gl.compileShader(o);if(!gl.getShaderParameter(o,35713)){{console.error("GLSL",gl.getShaderInfoLog(o));const st=$("fs-status");if(st)st.textContent="WebGL2 shader error.";root.dataset.glError="shader";}}return o;}};
   const p=gl.createProgram();gl.attachShader(p,s(35633,vs));gl.attachShader(p,s(35632,fs));gl.linkProgram(p);
-  if(!gl.getProgramParameter(p,35714))console.error("LINK",gl.getProgramInfoLog(p));
+  if(!gl.getProgramParameter(p,35714)){{console.error("LINK",gl.getProgramInfoLog(p));const st=$("fs-status");if(st)st.textContent="WebGL2 shader error.";root.dataset.glError="shader";}}
   return p;
 }}
 function mkTex(w,h,ifmt,fmt,typ,lin){{
@@ -58,19 +57,20 @@ function mkFbo(t,dep){{
   if(dep)gl.framebufferTexture2D(36160,36096,3553,dep,0);return f;
 }}
 function allocTargets(){{
-  const w=fullW,h=fullH,fmt=useRgbm?32856:34842,typ=useRgbm?5121:5131;
+  const w=fullW,h=fullH,fmt=useRgbm?32856:35898,cfmt=useRgbm?6408:6407,typ=useRgbm?5121:35899;
   if(texSh)gl.deleteTexture(texSh);if(fboSh)gl.deleteFramebuffer(fboSh);
   texSh=mkTex(shSz,shSz,33190,6402,5125,false);fboSh=gl.createFramebuffer();
   gl.bindFramebuffer(36160,fboSh);gl.framebufferTexture2D(36160,36096,3553,texSh,0);
-  if(texSc)gl.deleteTexture(texSc);if(depSc)gl.deleteTexture(depSc);if(fboSc)gl.deleteFramebuffer(fboSc);
-  texSc=mkTex(w,h,fmt,6408,typ,true);depSc=mkTex(w,h,33190,6402,5125,false);fboSc=mkFbo(texSc,depSc);
+  if(texSc)gl.deleteTexture(texSc);if(depSc)gl.deleteRenderbuffer(depSc);if(fboSc)gl.deleteFramebuffer(fboSc);
+  texSc=mkTex(w,h,fmt,cfmt,typ,true);depSc=gl.createRenderbuffer();gl.bindRenderbuffer(36161,depSc);gl.renderbufferStorage(36161,35056,w,h);
+  fboSc=gl.createFramebuffer();gl.bindFramebuffer(36160,fboSc);gl.framebufferTexture2D(36160,36064,3553,texSc,0);gl.framebufferRenderbuffer(36160,33306,36161,depSc);
   const cw=Math.max(1,w>>1),ch=Math.max(1,h>>1),bw=Math.max(1,w>>2),bh=Math.max(1,h>>2);
   if(texCp)gl.deleteTexture(texCp);if(fboCp)gl.deleteFramebuffer(fboCp);
-  texCp=mkTex(cw,ch,fmt,6408,typ,true);fboCp=mkFbo(texCp,null);
+  texCp=mkTex(cw,ch,fmt,cfmt,typ,true);fboCp=mkFbo(texCp,null);
   if(texB0)gl.deleteTexture(texB0);if(fboB0)gl.deleteFramebuffer(fboB0);
   if(texB1)gl.deleteTexture(texB1);if(fboB1)gl.deleteFramebuffer(fboB1);
-  texB0=mkTex(bw,bh,fmt,6408,typ,true);fboB0=mkFbo(texB0,null);
-  texB1=mkTex(bw,bh,fmt,6408,typ,true);fboB1=mkFbo(texB1,null);
+  texB0=mkTex(bw,bh,fmt,cfmt,typ,true);fboB0=mkFbo(texB0,null);
+  texB1=mkTex(bw,bh,fmt,cfmt,typ,true);fboB1=mkFbo(texB1,null);
   gl.bindFramebuffer(36160,null);
 }}
 function bake(){{
@@ -79,7 +79,7 @@ function bake(){{
   texA=mk();texN=mk();texE=mkTex(512,256,32856,6408,5121,true);
   gl.texParameteri(3553,10242,10497);
   gl.useProgram(p);gl.bindVertexArray(vao);gl.bindFramebuffer(36160,f);gl.disable(2929);
-  const u=gl.getUniformLocation(p,"uMode");
+  const u=uL(p,"uMode");
   const run=(tex,w,h,m)=>{{gl.viewport(0,0,w,h);gl.framebufferTexture2D(36160,36064,3553,tex,0);gl.uniform1f(u,m);gl.drawArrays(4,0,3);}};
   run(texA,sz,sz,0);run(texN,sz,sz,1);run(texE,512,256,2);
   for(const t of[texA,texN,texE]){{gl.bindTexture(3553,t);gl.generateMipmap(3553);gl.texParameteri(3553,10241,9987);}}
@@ -166,36 +166,36 @@ function exec(ptr,len){{
     }}else if(op===4){{
       if(!need(64))return;
       const lvp=rM();inSh=true;cp=progs[1];gl.bindFramebuffer(36160,fboSh);gl.viewport(0,0,shSz,shSz);
-      gl.disable(3042);gl.depthMask(true);gl.enable(2929);gl.clear(256);gl.useProgram(cp);gl.uniformMatrix4fv(gl.getUniformLocation(cp,"uLvp"),false,lvp);
+      gl.disable(3042);gl.depthMask(true);gl.enable(2929);gl.clear(256);gl.useProgram(cp);gl.uniformMatrix4fv(uL(cp,"uLvp"),false,lvp);
     }}else if(op===5){{
       if(!need(384))return;
       inSh=false;
       const vp=rM(),ivp=rM(),lvp=rM(),ex_=rF(),ey_=rF(),ez_=rF(),lx=rF(),ly=rF(),lz=rF(),lr=rF(),lg=rF(),lb=rF(),fr=rF(),fg=rF(),fb=rF(),fd=rF(),pu=rF(),tm=rF(),sm=rF(),pp=rA(16),pc=rA(16);
       gl.bindFramebuffer(36160,fboSc);gl.viewport(0,0,fullW,fullH);gl.disable(3042);
-      gl.depthMask(true);gl.clearColor(fr,fg,fb,1);gl.clear(16640);
+      gl.depthMask(true);gl.clearColor(fr,fg,fb,1);gl.disable(2960);gl.colorMask(true,true,true,true);gl.clear(17664);
       const sk=progs[6];gl.disable(2929);gl.depthMask(false);gl.useProgram(sk);gl.bindVertexArray(vA);
-      gl.uniformMatrix4fv(gl.getUniformLocation(sk,"uInvVp"),false,ivp);
-      gl.uniform3f(gl.getUniformLocation(sk,"uEye"),ex_,ey_,ez_);
-      gl.uniform3f(gl.getUniformLocation(sk,"uLd"),lx,ly,lz);
-      gl.uniform3f(gl.getUniformLocation(sk,"uLc"),lr,lg,lb);
-      gl.uniform3f(gl.getUniformLocation(sk,"uFogC"),fr,fg,fb);
-      gl.uniform1f(gl.getUniformLocation(sk,"uTime"),tm);
-      gl.uniform1f(gl.getUniformLocation(sk,"uSkyMode"),sm);
+      gl.uniformMatrix4fv(uL(sk,"uInvVp"),false,ivp);
+      gl.uniform3f(uL(sk,"uEye"),ex_,ey_,ez_);
+      gl.uniform3f(uL(sk,"uLd"),lx,ly,lz);
+      gl.uniform3f(uL(sk,"uLc"),lr,lg,lb);
+      gl.uniform3f(uL(sk,"uFogC"),fr,fg,fb);
+      gl.uniform1f(uL(sk,"uTime"),tm);
+      gl.uniform1f(uL(sk,"uSkyMode"),sm);
       gl.drawArrays(4,0,3);
       gl.depthMask(true);gl.enable(2929);cp=progs[2];gl.useProgram(cp);
-      gl.uniformMatrix4fv(gl.getUniformLocation(cp,"uVp"),false,vp);
-      gl.uniformMatrix4fv(gl.getUniformLocation(cp,"uLvp"),false,lvp);
-      gl.uniform3f(gl.getUniformLocation(cp,"uEye"),ex_,ey_,ez_);
-      gl.uniform3f(gl.getUniformLocation(cp,"uLd"),lx,ly,lz);
-      gl.uniform3f(gl.getUniformLocation(cp,"uLc"),lr,lg,lb);
-      gl.uniform3f(gl.getUniformLocation(cp,"uFogC"),fr,fg,fb);
-      gl.uniform1f(gl.getUniformLocation(cp,"uFogD"),fd);
-      gl.uniform1f(gl.getUniformLocation(cp,"uPud"),pu);
-      gl.uniform1f(gl.getUniformLocation(cp,"uUseRgbm"),useRgbm);
-      gl.uniform1f(gl.getUniformLocation(cp,"uTime"),tm);
-      gl.uniform4fv(gl.getUniformLocation(cp,"uPtPos[0]"),pp);
-      gl.uniform4fv(gl.getUniformLocation(cp,"uPtCol[0]"),pc);
-      const bindT=(u,i,t)=>{{gl.activeTexture(33984+i);gl.bindTexture(3553,t);gl.uniform1i(gl.getUniformLocation(cp,u),i);}};
+      gl.uniformMatrix4fv(uL(cp,"uVp"),false,vp);
+      gl.uniformMatrix4fv(uL(cp,"uLvp"),false,lvp);
+      gl.uniform3f(uL(cp,"uEye"),ex_,ey_,ez_);
+      gl.uniform3f(uL(cp,"uLd"),lx,ly,lz);
+      gl.uniform3f(uL(cp,"uLc"),lr,lg,lb);
+      gl.uniform3f(uL(cp,"uFogC"),fr,fg,fb);
+      gl.uniform1f(uL(cp,"uFogD"),fd);
+      gl.uniform1f(uL(cp,"uPud"),pu);
+      gl.uniform1f(uL(cp,"uUseRgbm"),useRgbm);
+      gl.uniform1f(uL(cp,"uTime"),tm);
+      gl.uniform4fv(uL(cp,"uPtPos[0]"),pp);
+      gl.uniform4fv(uL(cp,"uPtCol[0]"),pc);
+      const bindT=(u,i,t)=>{{gl.activeTexture(33984+i);gl.bindTexture(3553,t);gl.uniform1i(uL(cp,u),i);}};
       bindT("uTexA",0,texA);bindT("uTexN",1,texN);bindT("uEnv",2,texE);bindT("uShadow",3,texSh);
     }}else if(op===6||op===8||op===11){{
       if(!need(5))return;
@@ -213,21 +213,28 @@ function exec(ptr,len){{
       gl.blitFramebuffer(0,0,fullW,fullH,0,0,Math.max(1,fullW>>1),Math.max(1,fullH>>1),16384,9729);
       gl.bindFramebuffer(36160,fboSc);gl.viewport(0,0,fullW,fullH);gl.disable(3042);gl.depthMask(true);gl.enable(2929);
       cp=progs[3];gl.useProgram(cp);
-      gl.uniformMatrix4fv(gl.getUniformLocation(cp,"uVp"),false,vp);
-      gl.uniform3f(gl.getUniformLocation(cp,"uEye"),ex_,ey_,ez_);
-      gl.uniform3f(gl.getUniformLocation(cp,"uLd"),lx,ly,lz);
-      gl.uniform3f(gl.getUniformLocation(cp,"uLc"),lr,lg,lb);
-      gl.uniform1f(gl.getUniformLocation(cp,"uUseRgbm"),useRgbm);
-      gl.uniform1f(gl.getUniformLocation(cp,"uTime"),tm);
-      gl.activeTexture(33984);gl.bindTexture(3553,texCp);gl.uniform1i(gl.getUniformLocation(cp,"uSceneCopy"),0);
-      gl.activeTexture(33985);gl.bindTexture(3553,texE);gl.uniform1i(gl.getUniformLocation(cp,"uEnv"),1);
+      gl.uniformMatrix4fv(uL(cp,"uVp"),false,vp);
+      gl.uniform3f(uL(cp,"uEye"),ex_,ey_,ez_);
+      gl.uniform3f(uL(cp,"uLd"),lx,ly,lz);
+      gl.uniform3f(uL(cp,"uLc"),lr,lg,lb);
+      gl.uniform1f(uL(cp,"uUseRgbm"),useRgbm);
+      gl.uniform1f(uL(cp,"uTime"),tm);
+      gl.activeTexture(33984);gl.bindTexture(3553,texCp);gl.uniform1i(uL(cp,"uSceneCopy"),0);
+      gl.activeTexture(33985);gl.bindTexture(3553,texE);gl.uniform1i(uL(cp,"uEnv"),1);
     }}else if(op===10){{
       if(!need(76))return;
       const vp=rM(),ex_=rF(),ey_=rF(),ez_=rF();
       cp=progs[7];gl.bindFramebuffer(36160,fboSc);gl.viewport(0,0,fullW,fullH);
       gl.enable(2929);gl.depthMask(false);gl.enable(3042);gl.blendFunc(1,1);
-      gl.useProgram(cp);gl.uniformMatrix4fv(gl.getUniformLocation(cp,"uVp"),false,vp);
-      gl.uniform3f(gl.getUniformLocation(cp,"uEye"),ex_,ey_,ez_);
+      gl.useProgram(cp);gl.uniformMatrix4fv(uL(cp,"uVp"),false,vp);
+      gl.uniform3f(uL(cp,"uEye"),ex_,ey_,ez_);
+    }}else if(op===12){{
+      if(!need(1))return;
+      const m=u8[o++];
+      if(m===1){{gl.disable(2960);gl.colorMask(true,true,true,true);gl.depthMask(true);gl.clear(256);if(!useRgbm){{gl.enable(3042);gl.blendFunc(770,771);}}}}
+      else if(m===2){{gl.disable(3042);gl.enable(2960);gl.stencilFunc(519,1,255);gl.stencilOp(7680,7680,7681);gl.colorMask(false,false,false,false);gl.depthMask(false);}}
+      else if(m===3){{gl.disable(3042);gl.enable(2960);gl.stencilFunc(514,1,255);gl.stencilOp(7680,7680,7680);gl.colorMask(true,true,true,true);gl.depthMask(true);}}
+      else{{gl.disable(3042);gl.disable(2960);gl.colorMask(true,true,true,true);gl.depthMask(true);}}
     }}else if(op===9){{
       if(!need(24))return;
       const bt=rF(),bs=rF(),xp=rF(),vg=rF(),fl=rF(),ch=rF();
@@ -235,19 +242,19 @@ function exec(ptr,len){{
       const bw=Math.max(1,fullW>>2),bh=Math.max(1,fullH>>2),bp=progs[4];
       gl.useProgram(bp);gl.viewport(0,0,bw,bh);gl.bindFramebuffer(36160,fboB0);
       gl.activeTexture(33984);gl.bindTexture(3553,texSc);
-      gl.uniform1i(gl.getUniformLocation(bp,"uSrc"),0);gl.uniform1f(gl.getUniformLocation(bp,"uThresh"),bt);gl.drawArrays(4,0,3);
-      gl.uniform1f(gl.getUniformLocation(bp,"uThresh"),0);
+      gl.uniform1i(uL(bp,"uSrc"),0);gl.uniform1f(uL(bp,"uThresh"),bt);gl.drawArrays(4,0,3);
+      gl.uniform1f(uL(bp,"uThresh"),0);
       for(let k=0;k<4;k++){{
         const sx=k<2?(0.75+k*0.85)/bw:(1.5+k*1.75)/bw,sy=k<2?(0.75+k*0.85)/bh:(0.50+k*0.20)/bh;
-        gl.uniform2f(gl.getUniformLocation(bp,"uStep"),sx,sy);
+        gl.uniform2f(uL(bp,"uStep"),sx,sy);
         gl.bindFramebuffer(36160,(k&1)?fboB0:fboB1);gl.bindTexture(3553,(k&1)?texB1:texB0);gl.drawArrays(4,0,3);
       }}
       const fp=progs[5];gl.useProgram(fp);gl.bindFramebuffer(36160,null);gl.viewport(0,0,fullW,fullH);
-      gl.activeTexture(33984);gl.bindTexture(3553,texSc);gl.uniform1i(gl.getUniformLocation(fp,"uScene"),0);
-      gl.activeTexture(33985);gl.bindTexture(3553,texB0);gl.uniform1i(gl.getUniformLocation(fp,"uBloom"),1);
-      gl.uniform1f(gl.getUniformLocation(fp,"uExp"),xp);gl.uniform1f(gl.getUniformLocation(fp,"uBloomS"),bs);
-      gl.uniform1f(gl.getUniformLocation(fp,"uVig"),vg);gl.uniform1f(gl.getUniformLocation(fp,"uFlash"),fl);
-      gl.uniform1f(gl.getUniformLocation(fp,"uChroma"),ch);
+      gl.activeTexture(33984);gl.bindTexture(3553,texSc);gl.uniform1i(uL(fp,"uScene"),0);
+      gl.activeTexture(33985);gl.bindTexture(3553,texB0);gl.uniform1i(uL(fp,"uBloom"),1);
+      gl.uniform1f(uL(fp,"uExp"),xp);gl.uniform1f(uL(fp,"uBloomS"),bs);
+      gl.uniform1f(uL(fp,"uVig"),vg);gl.uniform1f(uL(fp,"uFlash"),fl);
+      gl.uniform1f(uL(fp,"uChroma"),ch);
       gl.drawArrays(4,0,3);
     }}else break;
   }}
@@ -259,7 +266,7 @@ function exec(ptr,len){{
     const tx=(i,v)=>{{const e=$(i);if(e)e.textContent=v;}};
     tx("fs-score",h.score);tx("fs-ma-l",h.mlA);tx("fs-ma",h.mA);tx("fs-mb-l",h.mlB);tx("fs-mb",h.mB);tx("fs-status",h.status);
     tx("fs-tel-draws",drw);tx("fs-tel-bake",bakeMs+"ms");tx("fs-tel-dpr",dprCap.toFixed(2));
-    tx("fs-tel-sh",shSz+"px");tx("fs-tel-fmt",useRgbm?"RGBM RGBA8":"RGBA16F");
+    tx("fs-tel-sh",shSz+"px");tx("fs-tel-fmt",useRgbm?"RGBM RGBA8":"R11G11B10F");
     root.classList.toggle("fs-over",(flg&{HDR_FLAG_GAME_OVER})!==0);
     root.classList.toggle("fs-win",(flg&{HDR_FLAG_VICTORY})!==0);
     root.classList.toggle("fs-board",(flg&{HDR_FLAG_BOARD_ACTIVE})!==0);
@@ -272,7 +279,7 @@ function stepFrame(ts){{
   fSamples.push(dt);if(fSamples.length>60){{
     fSamples.sort((a,b)=>a-b);const p90=fSamples[53];fSamples.length=0;
     const t=$("fs-tel-p90");if(t)t.textContent=p90.toFixed(1)+"ms";
-    if(p90>17.5&&dprCap>1.0){{dprCap=Math.max(1.0,dprCap-0.25);shSz=1024;fit();}}
+    if(p90>16.4&&dprCap>1.0){{dprCap=Math.max(1.0,dprCap-0.25);shSz=1024;fit();}}
   }}
   pollPad();
   const ip=ex.flagship_input_ptr()>>>0;
@@ -286,6 +293,7 @@ function stepFrame(ts){{
   ex.flagship_tick(Math.round(dt*1000));
   const len=ex.flagship_render();
   if(len>0&&len<0xffff0000)exec(ex.flagship_cmd_ptr(),len);
+  else if(len>=0xffff0000){{const st=$("fs-status");if(st)st.textContent="Engine overflow ("+len+")";}}
   act=0;stageReq=0;opt&=~{OPT_RESTART};if(gid===4)cellSwap[1]=0;
   raf=requestAnimationFrame(stepFrame);
 }}

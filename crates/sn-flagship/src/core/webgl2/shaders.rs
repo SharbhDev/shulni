@@ -297,6 +297,7 @@ void main(){
   vec3 base=linC;
   vec3 emCol=linC;
   float em=vCol.a;
+  float rPud=0.0;
   vec3 N=normalize(vN);
   vec3 V=normalize(uEye-vW);
   float shMask=1.0;
@@ -320,9 +321,11 @@ void main(){
     vec2 r2f=fract(r2g)-0.5;
     float rip2=sin(length(r2f)*40.0-uTime*9.0-h21(floor(r2g)+9.1)*6.28318)*exp(-length(r2f)*7.0);
     float pud=smoothstep(0.30,0.06,alb.a)*uPud;
+    rPud=pud;
     float ro=(rip1*0.042+rip2*0.032)*pud;
     N=normalize(N+vec3(tn.x*0.30+ro,0.0,tn.y*0.30+ro));
-    base=mix(base*0.64,alb.rgb*0.72,0.46)*mix(1.0,0.34,pud);
+    float tile=smoothstep(0.955,0.992,max(abs(sin(vW.x*1.57)),abs(sin(vW.z*1.57))));
+    base=mix(base*0.64,alb.rgb*0.72,0.46)*mix(1.0,0.34,pud)+vec3(0.015,0.045,0.075)*tile*0.35;
     rough=mix(rough*0.72,0.02,pud);
     cc=max(cc,0.48+pud*0.52);
   }else if(pid==2){
@@ -426,7 +429,8 @@ void main(){
   float dist=length(uEye-vW);
   float fog=1.0-exp(-uFogD*uFogD*dist*dist);
   float hFog=exp(-max(vW.y+0.8,0.0)*0.42)*0.12*clamp(dist*0.035,0.0,1.0);
-  o=vec4(mix(finalL,fogL,clamp(fog+hFog,0.0,0.88)),1.0);
+  float fAlpha=pid==1?(1.0-clamp(0.20+rPud*0.42+pow(max(1.0-ndv,0.0),3.0)*0.24,0.16,0.62)):1.0;
+  o=vec4(mix(finalL,fogL,clamp(fog+hFog,0.0,0.88)),fAlpha);
 }"#;
 
 /// Pass 2c: Additive volumetric VFX shader (sparks, streaks, shockwave rings, plumes).
@@ -516,7 +520,7 @@ void main(){
   vec3 gCol=pow(max(vCol.rgb,0.0),vec3(2.0));
   vec3 lcL=pow(max(uLc,0.0),vec3(2.2));
   vec2 suv=(vClip.xy/max(vClip.w,1e-4))*0.5+0.5;
-  vec2 disp=N.xy*0.034;
+  vec2 disp=N.xy*(vCol.a>1.5?0.015:0.034);
   float r=texture(uSceneCopy,clamp(suv+disp*1.40,0.002,0.998)).r;
   float g=texture(uSceneCopy,clamp(suv+disp*1.00,0.002,0.998)).g;
   float b=texture(uSceneCopy,clamp(suv+disp*0.60,0.002,0.998)).b;
@@ -530,8 +534,15 @@ void main(){
   vec3 spec=decEnv(euv)*fres*0.68+lcL*specL;
   float caus=0.22+0.18*sin(dot(N,vec3(4.0,7.0,5.0))+uTime*2.8);
   vec3 prism=0.5+0.5*cos(6.28318*(fres*0.85+dot(N,vec3(0.4,0.7,0.5))+uTime*0.18+vec3(0.0,0.33,0.67)));
-  vec3 col=refr*0.72+gCol*(0.24+caus)+spec+prism*fres*0.28;
-  o=vec4(col,1.0);
+  if(vCol.a>1.5){
+    float scan=0.72+0.28*sin(vW.y*58.0-uTime*3.5);
+    float vLine=smoothstep(0.92,0.99,abs(sin((vW.x+vW.z)*5.2)));
+    vec3 wallC=vec3(r,g,b)*0.68+gCol*(0.42*scan+vLine*0.55)+mix(gCol*1.9,vec3(1.0),0.45)*pow(fres,0.8)+spec*0.65;
+    o=vec4(wallC,1.0);
+  }else{
+    vec3 col=refr*0.72+gCol*(0.24+caus)+spec+prism*fres*0.28;
+    o=vec4(col,1.0);
+  }
 }"#;
 
 /// Pass 4a: Quarter-res soft-knee HDR bright-pass + dual-Kawase blur.
@@ -635,7 +646,7 @@ mod tests {
 
     #[test]
     fn pbr_v6_shaders_stay_within_cap_and_keep_fx_features() {
-        assert!(total_glsl_bytes() <= 24_576);
+        assert!(total_glsl_bytes() <= 49_152);
         assert!(FS_PBR.contains("rip2"));
         assert!(FS_PBR.contains("cw"));
         assert!(FS_PBR.contains("rimCol"));

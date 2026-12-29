@@ -5,7 +5,7 @@ use crate::core::sim::{
     DigMutator, DriftMutator, GolfMutator, HockeyMutator, HopMutator, InvadeMutator, JoustMutator,
     LanderMutator, Match3Mutator, MazeMutator, MeteorMutator, MissileMutator, PinballMutator,
     PoolMutator, RollMutator, RunnerMutator, StackMutator, StarMutator, TankMutator, TowerMutator,
-    ViperMutator, VortexMutator, WorldPack,
+    ViperMutator, VortexMutator, WorldOptics, WorldPack,
 };
 
 /// Clean-room Shulni biome definitions for `forge` and `crucible`.
@@ -421,5 +421,25 @@ impl WorldPack for ShulniWorld {
 
     fn runner_easter_egg_label(self) -> &'static str {
         "SN-04"
+    }
+
+    fn optics(self, cvd_safe: bool) -> WorldOptics {
+        if cvd_safe {
+            WorldOptics {
+                primary: [0.90, 0.62, 0.00],
+                secondary: [0.34, 0.71, 0.91],
+                hazard: [0.80, 0.47, 0.65],
+                iso: [0.96, 0.96, 0.98],
+                rain: [0.88, 0.74, 0.48],
+            }
+        } else {
+            WorldOptics {
+                primary: [1.0, 0.22, 0.14],
+                secondary: [1.0, 0.58, 0.12],
+                hazard: [0.20, 0.90, 1.0],
+                iso: [1.0, 0.84, 0.64],
+                rain: [0.96, 0.38, 0.28],
+            }
+        }
     }
 }

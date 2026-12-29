@@ -7,7 +7,7 @@ use crate::core::protocol::{
 };
 use crate::core::scene::{
     HudSnapshot, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame, ShockRing, Spark,
-    emit_sparks, neon_palette, pack_header_flags, push_ring, step_rings, step_sparks,
+    emit_sparks, pack_header_flags, push_ring, step_rings, step_sparks,
 };
 use crate::core::sim::{FlagshipGame, VortexMutator, WorldPack};
 
@@ -231,11 +231,16 @@ impl<W: WorldPack> VortexGame<W> {
         self.wave_left -= 1;
     }
 
+    fn palette(&self) -> [[f32; 3]; 4] {
+        let o = self.world.optics(self.cvd_safe);
+        [o.primary, o.secondary, o.hazard, o.iso]
+    }
+
     fn trigger_mutator(&mut self, audio: &mut Vec<u8>) {
         if self.mut_cd > 0.0 || self.mut_t > 0.0 {
             return;
         }
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         let pos = lane_center_pos(self.lane, 0.0, self.stage);
         match self.world.vortex_mutator() {
             VortexMutator::CedarZapper => {
@@ -296,7 +301,7 @@ impl<W: WorldPack> VortexGame<W> {
     }
 
     fn lose_life(&mut self, audio: &mut Vec<u8>) {
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         let pos = lane_center_pos(self.lane, 0.0, self.stage);
         emit_sparks(
             &mut self.sparks,
@@ -392,7 +397,7 @@ impl<W: WorldPack> FlagshipGame for VortexGame<W> {
         }
 
         // Advance bolts and resolve hits.
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         let mut bi = 0;
         let mut splits = Vec::new();
         while bi < self.bolts.len() {
@@ -508,7 +513,7 @@ impl<W: WorldPack> FlagshipGame for VortexGame<W> {
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
-        let pal = neon_palette(self.cvd_safe);
+        let pal = self.palette();
         frame.clear();
         frame.setup_top(self.time_s, 1.0, [0.0, 1.35, 9.8], [0.0, 0.0, -7.5], 0.78);
         frame.set_env(

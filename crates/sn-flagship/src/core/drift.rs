@@ -545,7 +545,8 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
-        let accent = self.world.runner_courier_visor();
+        let opt = self.world.optics(self.cvd_safe);
+        let accent = opt.primary;
         let rail_rgb = self.world.runner_rail_color();
         let pal = self.world.match3_gem_palette(self.cvd_safe);
 
@@ -570,7 +571,7 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
             0.011,
             self.world.runner_light(),
             [-0.36, 0.86, 0.36],
-            0.65,
+            0.82,
         );
         frame.ortho_light(
             [-20.0, 20.0, -20.0, 20.0, 0.5, 42.0],
@@ -578,6 +579,7 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
             [self.x, 0.0, self.z],
         );
         frame.set_fx(self.reduced_motion, self.flash_t * 0.26, true);
+        frame.mirror_floor_y = Some(-0.06);
         frame.post_fx.chroma_aberration = if self.boost_t > 0.0 { 0.32 } else { 0.0 };
         frame.push_light(
             [
@@ -610,9 +612,9 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
         let road_w = TRACK_HALF_W * 2.0 + 0.16;
         for (i, seg) in self.segs.iter().enumerate() {
             let slab_col = if i == 0 {
-                [0.24, 0.28, 0.36]
+                [0.075, 0.095, 0.14]
             } else {
-                [0.11, 0.14, 0.20]
+                [0.028, 0.036, 0.054]
             };
             let slab_y = -0.06 - ((i % 2) as f32) * 0.004;
             frame.mat_trrs(
@@ -726,7 +728,7 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
             let bcol = if k % 2 == 0 { accent } else { pal[k % 6] };
             frame.mat_trrs(
                 MeshId::BevelCube,
-                [mx, h * 0.5 - 0.4, mz],
+                [mx, h * 0.5 - 0.06, mz],
                 [FRAC_PI_4, 0.0, 0.0],
                 [2.6, h, 2.6],
                 [0.09, 0.12, 0.18],
@@ -934,6 +936,12 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
             [0.95 * car_s; 3],
             pal[4],
             0.88,
+        );
+        frame.emit_rain(
+            [self.x, 0.0, self.z],
+            self.time_s,
+            opt.rain,
+            self.reduced_motion,
         );
         frame.emit_rings(&self.rings, 0.45, 0.45, 2.8);
         frame.emit_v3(&self.particles, 0.08, 0.30, 1.45);

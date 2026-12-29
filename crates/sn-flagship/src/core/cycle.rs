@@ -140,21 +140,8 @@ impl<W: WorldPack> CycleGame<W> {
     }
 
     fn unit_palette(&self) -> [[f32; 3]; 4] {
-        if self.cvd_safe {
-            [
-                [0.34, 0.71, 0.91],
-                [0.90, 0.62, 0.00],
-                [0.00, 0.62, 0.45],
-                [0.80, 0.47, 0.65],
-            ]
-        } else {
-            [
-                [0.22, 0.92, 1.0],
-                [1.0, 0.10, 0.15],
-                [1.0, 0.48, 0.06],
-                [0.82, 0.95, 1.0],
-            ]
-        }
+        let opt = self.world.optics(self.cvd_safe);
+        [opt.primary, opt.hazard, opt.secondary, opt.iso]
     }
 
     fn spawn_sparks(&mut self, x: i32, z: i32, rgb: [f32; 3], n: usize) {
@@ -478,22 +465,28 @@ impl<W: WorldPack> FlagshipGame for CycleGame<W> {
             [0.0; 3],
         );
         frame.set_fx(self.reduced_motion, self.flash_t, true);
+        frame.mirror_floor_y = Some(-0.06);
         frame.push_light(
-            [px, 1.2, pz],
-            9.0,
+            [px, 0.65, pz],
+            11.5,
             pal[0],
-            if self.turbo { 2.6 } else { 2.0 },
+            if self.turbo { 2.8 } else { 2.2 },
         );
-        for rv in self.units[1..].iter().filter(|u| u.alive).take(2) {
+        for (idx, rv) in self.units[1..]
+            .iter()
+            .enumerate()
+            .filter(|(_, u)| u.alive)
+            .take(3)
+        {
             let (rx, rz) = Self::world_xz(rv.x as f32, rv.z as f32);
-            frame.push_light([rx, 1.1, rz], 7.5, pal[1], 1.75);
+            frame.push_light([rx, 0.65, rz], 10.0, pal[idx + 1], 1.85);
         }
 
         let span = (GRID as f32) * CELL;
         frame.mat_trs(
             MeshId::Slab,
             [0.0, -0.06, 0.0],
-            [span / 9.6, 1.0, span / 8.4],
+            [(span + 0.56) / 9.6, 1.0, (span + 0.56) / 8.4],
             [0.020, 0.026, 0.040],
             0.0,
             MAT_ASPHALT_WET,
@@ -552,86 +545,91 @@ impl<W: WorldPack> FlagshipGame for CycleGame<W> {
                 );
             }
         }
-        // Sculpted paper-thin TRON: Legacy / Ares light-walls.
+        // Run-merged 3-layer translucent refracting glass light-walls (TRON: Legacy / Ares).
+        let emit_wall =
+            |frame: &mut SceneFrame, cx: f32, cz: f32, gx: f32, gz: f32, col: [f32; 3]| {
+                frame.mat_trs(
+                    MeshId::BevelCube,
+                    [cx, -0.02, cz],
+                    [gx + 0.04, 0.08, gz + 0.04],
+                    [0.020, 0.026, 0.040],
+                    0.0,
+                    MAT_CARBON,
+                );
+                frame.mat_trs(
+                    MeshId::BevelCube,
+                    [cx, 0.62, cz],
+                    [gx, 0.06, gz],
+                    col,
+                    1.35,
+                    MAT_ENERGY,
+                );
+                frame.gem_trrs(
+                    MeshId::BevelCube,
+                    [cx, 0.30, cz],
+                    [0.0; 3],
+                    [gx, 0.56, gz],
+                    col,
+                    2.0,
+                );
+            };
+        for z in 0..GRID {
+            let mut x = 0;
+            while x < GRID {
+                let owner = self.grid[z * GRID + x];
+                if owner == 0 {
+                    x += 1;
+                    continue;
+                }
+                let x0 = x;
+                while x + 1 < GRID && self.grid[z * GRID + x + 1] == owner {
+                    x += 1;
+                }
+                if x > x0 {
+                    let (wx0, wz) = Self::world_xz(x0 as f32, z as f32);
+                    let (wx1, _) = Self::world_xz(x as f32, z as f32);
+                    let cx = (wx0 + wx1) * 0.5;
+                    let gx = ((x - x0 + 1) as f32) * CELL;
+                    emit_wall(frame, cx, wz, gx, 0.14, pal[(owner - 1) as usize]);
+                }
+                x += 1;
+            }
+        }
+        for x in 0..GRID {
+            let mut z = 0;
+            while z < GRID {
+                let owner = self.grid[z * GRID + x];
+                if owner == 0 {
+                    z += 1;
+                    continue;
+                }
+                let z0 = z;
+                while z + 1 < GRID && self.grid[(z + 1) * GRID + x] == owner {
+                    z += 1;
+                }
+                if z > z0 {
+                    let (wx, wz0) = Self::world_xz(x as f32, z0 as f32);
+                    let (_, wz1) = Self::world_xz(x as f32, z as f32);
+                    let cz = (wz0 + wz1) * 0.5;
+                    let gz = ((z - z0 + 1) as f32) * CELL;
+                    emit_wall(frame, wx, cz, 0.14, gz, pal[(owner - 1) as usize]);
+                }
+                z += 1;
+            }
+        }
         for z in 0..GRID {
             for x in 0..GRID {
                 let owner = self.grid[z * GRID + x];
                 if owner == 0 {
                     continue;
                 }
-                let (wx, wz) = Self::world_xz(x as f32, z as f32);
-                let col = pal[(owner - 1) as usize];
-                let lx = x > 0 && self.grid[z * GRID + x - 1] == owner;
-                let rx_n = x + 1 < GRID && self.grid[z * GRID + x + 1] == owner;
-                let uz = z > 0 && self.grid[(z - 1) * GRID + x] == owner;
-                let dz = z + 1 < GRID && self.grid[(z + 1) * GRID + x] == owner;
-                if (lx || rx_n) && !(uz || dz) {
-                    frame.mat_trs(
-                        MeshId::BevelCube,
-                        [wx, 0.26, wz],
-                        [CELL * 1.02, 0.60, 0.14],
-                        col,
-                        1.05,
-                        MAT_ENERGY,
-                    );
-                } else if (uz || dz) && !(lx || rx_n) {
-                    frame.mat_trs(
-                        MeshId::BevelCube,
-                        [wx, 0.26, wz],
-                        [0.14, 0.60, CELL * 1.02],
-                        col,
-                        1.05,
-                        MAT_ENERGY,
-                    );
-                } else {
-                    frame.mat_trs(
-                        MeshId::BevelCube,
-                        [wx, 0.27, wz],
-                        [0.20, 0.62, 0.20],
-                        col,
-                        1.15,
-                        MAT_ENERGY,
-                    );
-                    if lx {
-                        frame.mat_trs(
-                            MeshId::BevelCube,
-                            [wx - CELL * 0.26, 0.26, wz],
-                            [CELL * 0.52, 0.60, 0.14],
-                            col,
-                            1.05,
-                            MAT_ENERGY,
-                        );
-                    }
-                    if rx_n {
-                        frame.mat_trs(
-                            MeshId::BevelCube,
-                            [wx + CELL * 0.26, 0.26, wz],
-                            [CELL * 0.52, 0.60, 0.14],
-                            col,
-                            1.05,
-                            MAT_ENERGY,
-                        );
-                    }
-                    if uz {
-                        frame.mat_trs(
-                            MeshId::BevelCube,
-                            [wx, 0.26, wz - CELL * 0.26],
-                            [0.14, 0.60, CELL * 0.52],
-                            col,
-                            1.05,
-                            MAT_ENERGY,
-                        );
-                    }
-                    if dz {
-                        frame.mat_trs(
-                            MeshId::BevelCube,
-                            [wx, 0.26, wz + CELL * 0.26],
-                            [0.14, 0.60, CELL * 0.52],
-                            col,
-                            1.05,
-                            MAT_ENERGY,
-                        );
-                    }
+                let has_h = (x > 0 && self.grid[z * GRID + x - 1] == owner)
+                    || (x + 1 < GRID && self.grid[z * GRID + x + 1] == owner);
+                let has_v = (z > 0 && self.grid[(z - 1) * GRID + x] == owner)
+                    || (z + 1 < GRID && self.grid[(z + 1) * GRID + x] == owner);
+                if !has_h && !has_v {
+                    let (wx, wz) = Self::world_xz(x as f32, z as f32);
+                    emit_wall(frame, wx, wz, 0.18, 0.18, pal[(owner - 1) as usize]);
                 }
             }
         }
@@ -719,6 +717,12 @@ impl<W: WorldPack> FlagshipGame for CycleGame<W> {
                 );
             }
         }
+        frame.emit_rain(
+            [px, 0.0, pz],
+            self.time_s,
+            self.world.optics(self.cvd_safe).rain,
+            self.reduced_motion,
+        );
         frame.emit_streaks(&self.sparks, 0.09, 0.42, 1.5);
         frame.emit_rings(&self.rings, 0.46, 0.42, 2.2);
     }

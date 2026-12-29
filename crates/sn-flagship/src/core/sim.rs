@@ -411,6 +411,37 @@ pub trait WorldPack: Copy {
     fn defend_caption_start(self) -> &'static str;
     fn joust_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
+
+    /// Per-world cinema optics palette (`Sharbh` Legacy cyan, `Shulni` Ares crimson, `Prangri` ISO silver).
+    fn optics(self, cvd_safe: bool) -> WorldOptics {
+        if cvd_safe {
+            WorldOptics {
+                primary: [0.0, 0.62, 0.88],
+                secondary: [0.95, 0.62, 0.05],
+                hazard: [0.85, 0.35, 0.65],
+                iso: [0.10, 0.72, 0.55],
+                rain: [0.55, 0.76, 0.90],
+            }
+        } else {
+            WorldOptics {
+                primary: [0.18, 0.92, 1.0],
+                secondary: [1.0, 0.48, 0.06],
+                hazard: [1.0, 0.12, 0.16],
+                iso: [0.80, 0.95, 1.0],
+                rain: [0.42, 0.76, 0.96],
+            }
+        }
+    }
+}
+
+/// Declarative per-world TRON cinema palette injected via `WorldPack::optics`.
+#[derive(Debug, Clone, Copy)]
+pub struct WorldOptics {
+    pub primary: [f32; 3],
+    pub secondary: [f32; 3],
+    pub hazard: [f32; 3],
+    pub iso: [f32; 3],
+    pub rain: [f32; 3],
 }
 
 /// Engine-neutral simulation contract implemented by Endless Runner and Match-3.

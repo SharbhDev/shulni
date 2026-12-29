@@ -436,12 +436,60 @@ impl<W: WorldPack> FlagshipEngine<W> {
                 push_f32(&mut self.cmd_buf, v);
             }
         }
-        for (mid, batch) in buckets.iter().enumerate() {
-            if batch.is_empty() {
-                continue;
+        let slab_id = MeshId::Slab as usize;
+        if let Some(fy) = self.frame.mirror_floor_y
+            && !buckets[slab_id].is_empty()
+        {
+            let refl = Mat4::translation(0.0, 2.0 * fy, 0.0).mul(Mat4::scale(1.0, -1.0, 1.0));
+            let mut mirror_buckets: [Vec<[f32; 24]>; MESH_COUNT] =
+                core::array::from_fn(|_| Vec::new());
+            for inst in &self.frame.instances {
+                if inst.mesh == MeshId::Slab || inst.mat[3] > 9.5 {
+                    continue;
+                }
+                let mut packed = inst.pack_96();
+                let m = refl.mul(Mat4(inst.model)).0;
+                packed[0..16].copy_from_slice(&m);
+                packed[16] *= 0.85;
+                packed[17] *= 0.85;
+                packed[18] *= 0.85;
+                packed[19] *= 0.80;
+                mirror_buckets[inst.mesh as usize].push(packed);
             }
-            self.push_instanced_96(CmdOp::DrawInstanced, mid as u8, batch);
+            self.cmd_buf.push(CmdOp::SetBlend as u8);
+            self.cmd_buf.push(2u8);
+            self.push_instanced_96(CmdOp::DrawInstanced, slab_id as u8, &buckets[slab_id]);
             draws += 1;
+            self.cmd_buf.push(CmdOp::SetBlend as u8);
+            self.cmd_buf.push(3u8);
+            for (mid, batch) in mirror_buckets.iter().enumerate() {
+                if batch.is_empty() || draws >= 34 {
+                    continue;
+                }
+                self.push_instanced_96(CmdOp::DrawInstanced, mid as u8, batch);
+                draws += 1;
+            }
+            self.cmd_buf.push(CmdOp::SetBlend as u8);
+            self.cmd_buf.push(1u8);
+            self.push_instanced_96(CmdOp::DrawInstanced, slab_id as u8, &buckets[slab_id]);
+            draws += 1;
+            self.cmd_buf.push(CmdOp::SetBlend as u8);
+            self.cmd_buf.push(0u8);
+            for (mid, batch) in buckets.iter().enumerate() {
+                if batch.is_empty() || mid == slab_id {
+                    continue;
+                }
+                self.push_instanced_96(CmdOp::DrawInstanced, mid as u8, batch);
+                draws += 1;
+            }
+        } else {
+            for (mid, batch) in buckets.iter().enumerate() {
+                if batch.is_empty() {
+                    continue;
+                }
+                self.push_instanced_96(CmdOp::DrawInstanced, mid as u8, batch);
+                draws += 1;
+            }
         }
 
         // Pass 3: Refractive Gems & Optical Canopies.

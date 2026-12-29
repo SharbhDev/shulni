@@ -227,6 +227,7 @@ pub struct SceneFrame {
     pub fog_color: [f32; 3],
     pub fog_density: f32,
     pub puddle_strength: f32,
+    pub mirror_floor_y: Option<f32>,
     pub light_vp: Mat4,
     pub point_lights: [[f32; 4]; 4],
     pub point_colors: [[f32; 4]; 4],
@@ -247,6 +248,7 @@ impl Default for SceneFrame {
             fog_color: [0.05, 0.08, 0.14],
             fog_density: 0.018,
             puddle_strength: 0.72,
+            mirror_floor_y: None,
             light_vp: Mat4::identity(),
             point_lights: [[0.0; 4]; 4],
             point_colors: [[0.0; 4]; 4],
@@ -261,6 +263,7 @@ impl Default for SceneFrame {
 impl SceneFrame {
     pub fn clear(&mut self) {
         self.sky_mode = 0.0;
+        self.mirror_floor_y = None;
         self.point_lights = [[0.0; 4]; 4];
         self.point_colors = [[0.0; 4]; 4];
         self.post_fx.chroma_aberration = 0.0;
@@ -432,6 +435,28 @@ impl SceneFrame {
         for s in sparks {
             let sc = scale * (s.2 * inv).clamp(0.25, 1.0);
             self.streak_v3(s.0, s.1, sc, s.3, em);
+        }
+    }
+
+    /// Emit deterministic slanted 3D rain streaks around `center`, keeping the central sightline clear.
+    pub fn emit_rain(&mut self, center: [f32; 3], time_s: f32, rgb: [f32; 3], reduced: bool) {
+        if reduced {
+            return;
+        }
+        for i in 0..36u32 {
+            let fi = i as f32;
+            let ang = fi * 2.399_963;
+            let rad = 4.6 + ((fi * 1.73).sin() * 0.5 + 0.5) * 9.4;
+            let (s, c) = ang.sin_cos();
+            let fall = (time_s * 12.5 + fi * 1.37).rem_euclid(11.0);
+            let y = 11.4 - fall;
+            self.streak_v3(
+                [center[0] + c * rad, y, center[2] + s * rad],
+                [-0.8, -11.5, 0.2],
+                0.022,
+                rgb,
+                0.42,
+            );
         }
     }
 

@@ -185,6 +185,7 @@ pub enum CmdOp {
     EndComposite = 9,
     BeginVfx = 10,
     DrawVfx = 11,
+    SetBlend = 12,
 }
 
 /// Zero-asset WebAudio synthesis cue IDs.

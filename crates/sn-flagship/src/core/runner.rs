@@ -908,9 +908,10 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
             0.014,
             self.world.runner_light(),
             [-0.42, 0.82, 0.36],
-            self.world.runner_puddle_strength(),
+            self.world.runner_puddle_strength().max(0.82),
         );
         frame.set_fx(self.reduced_motion, self.flash_t, false);
+        frame.mirror_floor_y = Some(0.0);
         frame.post_fx.chroma_aberration = if self.board_t > 0.0 {
             0.28
         } else {
@@ -953,7 +954,7 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
                 MeshId::Slab,
                 [0.0, 0.0, z],
                 [1.0; 3],
-                [0.18, 0.21, 0.25],
+                [0.032, 0.042, 0.060],
                 0.0,
                 MAT_ASPHALT_WET,
             );
@@ -1279,26 +1280,12 @@ impl<W: WorldPack> FlagshipGame for RunnerGame<W> {
                 }
             }
         }
-        if !self.reduced_motion {
-            let rain_col = match self.world.runner_mutator() {
-                RunnerMutator::FoundryThermal => [1.0, 0.56, 0.18],
-                RunnerMutator::ShatterSkyway => [0.55, 0.88, 1.0],
-                RunnerMutator::SwitchTracks => [0.60, 0.78, 1.0],
-            };
-            for k in 0..10 {
-                let fk = k as f32;
-                let rx = (fk * 3.7 + self.time_s * 0.6).sin() * 5.2;
-                let rz = 4.0 - ((self.distance * 1.8 + fk * 4.3) % 36.0);
-                let ry = 1.0 + (fk * 2.1 + self.time_s * 2.4).cos().abs() * 3.8;
-                frame.particles.push(ParticleDraw::streak(
-                    Vec3::new(rx, ry, rz),
-                    Vec3::new(0.0, -2.5, self.speed * 0.6),
-                    0.06,
-                    rain_col,
-                    0.75,
-                ));
-            }
-        }
+        frame.emit_rain(
+            [0.0, 0.0, -6.0],
+            self.time_s,
+            self.world.optics(false).rain,
+            self.reduced_motion,
+        );
         frame.emit_rings(&self.rings, 0.42, 0.35, 2.4);
         frame.emit_v3_mul(&self.sparks, 0.42, 1.8);
     }

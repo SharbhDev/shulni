@@ -207,21 +207,8 @@ impl<W: WorldPack> CrossGame<W> {
     }
 
     fn palette(&self) -> [[f32; 3]; 4] {
-        if self.cvd_safe {
-            [
-                [0.0, 0.62, 0.88],
-                [0.95, 0.62, 0.05],
-                [0.85, 0.35, 0.65],
-                [0.10, 0.72, 0.55],
-            ]
-        } else {
-            [
-                [0.22, 0.92, 1.0],
-                [1.0, 0.48, 0.06],
-                [1.0, 0.10, 0.15],
-                [0.76, 0.95, 1.0],
-            ]
-        }
+        let opt = self.world.optics(self.cvd_safe);
+        [opt.primary, opt.secondary, opt.hazard, opt.iso]
     }
 
     fn spawn_sparks(&mut self, pos: [f32; 3], rgb: [f32; 3], n: usize) {
@@ -499,6 +486,7 @@ impl<W: WorldPack> FlagshipGame for CrossGame<W> {
             [0.0, 0.0, pz - 3.0],
         );
         frame.set_fx(self.reduced_motion, self.flash_t, false);
+        frame.mirror_floor_y = Some(-0.10);
         frame.push_light([self.px, 1.4, pz], 8.5, pal[0], 2.0);
         frame.push_light([0.0, 1.8, Self::row_z(ROWS - 1)], 10.0, pal[3], 2.0);
 
@@ -759,6 +747,12 @@ impl<W: WorldPack> FlagshipGame for CrossGame<W> {
                 MAT_ENERGY,
             );
         }
+        frame.emit_rain(
+            [self.px, 0.0, pz],
+            self.time_s,
+            self.world.optics(self.cvd_safe).rain,
+            self.reduced_motion,
+        );
         frame.emit_streaks(&self.sparks, 0.09, 0.42, 1.5);
         frame.emit_rings(&self.rings, 0.42, 0.40, 1.90);
     }
