@@ -238,6 +238,15 @@ pub fn write_favicons(out_dir: &Path) -> Result<(), SiteError> {
     Ok(())
 }
 
+fn read_optional_repo_favicon(path: &Path) -> Result<Option<Vec<u8>>, SiteError> {
+    match crate::read_regular_capped(path, FAVICON_HARD_CAP as u64) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(SiteError::Io(err)) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(SiteError::BudgetExceeded(_)) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
 /// Copies 3D Foundry favicons from `repo_root/brand/assets/` when valid and capped; else falls back to procedural favicons.
 pub fn write_favicons_from_repo(repo_root: &Path, out_dir: &Path) -> Result<(), SiteError> {
     let brand_dir = repo_root.join("brand/assets");
@@ -246,32 +255,31 @@ pub fn write_favicons_from_repo(repo_root: &Path, out_dir: &Path) -> Result<(), 
     let touch_src = brand_dir.join("apple-touch-icon.png");
     let png_magic: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10];
     let ico_magic: [u8; 6] = [0x00, 0x00, 0x01, 0x00, 0x01, 0x00];
-    if ico_src.is_file() && png32_src.is_file() && touch_src.is_file() {
-        let ico = std::fs::read(&ico_src)?;
-        let png32 = std::fs::read(&png32_src)?;
-        let touch = std::fs::read(&touch_src)?;
-        let sizes_ok = !ico.is_empty()
-            && ico.len() <= FAVICON_HARD_CAP
-            && !png32.is_empty()
-            && png32.len() <= FAVICON_HARD_CAP
-            && !touch.is_empty()
-            && touch.len() <= FAVICON_HARD_CAP;
-        let magic_ok = ico.len() >= 30
-            && ico[..6] == ico_magic
-            && ico[22..30] == png_magic
-            && png32.starts_with(&png_magic)
-            && touch.starts_with(&png_magic);
-        if sizes_ok && magic_ok {
-            let assets_dir = out_dir.join("assets");
-            crate::manifest::ensure_real_dir(&assets_dir)?;
-            crate::manifest::write_regular_atomic(&out_dir.join("favicon.ico"), &ico)?;
-            crate::manifest::write_regular_atomic(&assets_dir.join("favicon-32x32.png"), &png32)?;
-            crate::manifest::write_regular_atomic(
-                &assets_dir.join("apple-touch-icon.png"),
-                &touch,
-            )?;
-            return Ok(());
-        }
+    let (Some(ico), Some(png32), Some(touch)) = (
+        read_optional_repo_favicon(&ico_src)?,
+        read_optional_repo_favicon(&png32_src)?,
+        read_optional_repo_favicon(&touch_src)?,
+    ) else {
+        return write_favicons(out_dir);
+    };
+    let sizes_ok = !ico.is_empty()
+        && ico.len() <= FAVICON_HARD_CAP
+        && !png32.is_empty()
+        && png32.len() <= FAVICON_HARD_CAP
+        && !touch.is_empty()
+        && touch.len() <= FAVICON_HARD_CAP;
+    let magic_ok = ico.len() >= 30
+        && ico[..6] == ico_magic
+        && ico[22..30] == png_magic
+        && png32.starts_with(&png_magic)
+        && touch.starts_with(&png_magic);
+    if sizes_ok && magic_ok {
+        let assets_dir = out_dir.join("assets");
+        crate::manifest::ensure_real_dir(&assets_dir)?;
+        crate::manifest::write_regular_atomic(&out_dir.join("favicon.ico"), &ico)?;
+        crate::manifest::write_regular_atomic(&assets_dir.join("favicon-32x32.png"), &png32)?;
+        crate::manifest::write_regular_atomic(&assets_dir.join("apple-touch-icon.png"), &touch)?;
+        return Ok(());
     }
     write_favicons(out_dir)
 }
@@ -367,5 +375,46 @@ mod tests {
         }
         let _ = fs::remove_dir_all(&out_a);
         let _ = fs::remove_dir_all(&out_b);
+    }
+
+    #[test]
+    fn favicons_from_repo_rejects_symlinks_and_falls_back_on_oversize_or_missing()
+    -> Result<(), SiteError> {
+        let base = std::env::temp_dir().join(format!("sn-fav-repo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let out = base.join("out");
+
+        write_favicons_from_repo(&base, &out)?;
+        assert!(out.join("favicon.ico").is_file());
+
+        let brand = base.join("brand/assets");
+        fs::create_dir_all(&brand)?;
+        let oversized = vec![0u8; FAVICON_HARD_CAP + 1];
+        fs::write(brand.join("favicon.ico"), oversized)?;
+        let out_over = base.join("out_over");
+        write_favicons_from_repo(&base, &out_over)?;
+        assert!(out_over.join("favicon.ico").is_file());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            let outside = base.join("outside.ico");
+            fs::write(&outside, b"secret")?;
+            let _ = fs::remove_file(brand.join("favicon.ico"));
+            symlink(&outside, brand.join("favicon.ico"))?;
+            assert!(write_favicons_from_repo(&base, &base.join("out_sym_file")).is_err());
+
+            let sym_repo = base.join("sym_repo");
+            let sym_brand = sym_repo.join("brand");
+            fs::create_dir_all(&sym_brand)?;
+            let real_assets = base.join("real_assets");
+            fs::create_dir_all(&real_assets)?;
+            symlink(&real_assets, sym_brand.join("assets"))?;
+            assert!(write_favicons_from_repo(&sym_repo, &base.join("out_sym_dir")).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&base);
+        Ok(())
     }
 }

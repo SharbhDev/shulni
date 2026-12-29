@@ -47,7 +47,7 @@ const FLAGSHIP_CSS: &str = include_str!("../assets/flagship.css");
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -193,10 +193,15 @@ pub(crate) const fn is_bidi_or_invisible(ch: char) -> bool {
         ch,
         '\u{00AD}'
             | '\u{034F}'
+            | '\u{0600}'..='\u{0605}'
             | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
             | '\u{115F}'..='\u{1160}'
             | '\u{17B4}'..='\u{17B5}'
-            | '\u{180E}'
+            | '\u{180B}'..='\u{180E}'
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{202E}'
             | '\u{2060}'..='\u{206F}'
@@ -205,6 +210,8 @@ pub(crate) const fn is_bidi_or_invisible(ch: char) -> bool {
             | '\u{FEFF}'
             | '\u{FFA0}'
             | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
             | '\u{E0000}'..='\u{E007F}'
             | '\u{E0100}'..='\u{E01EF}'
     )
@@ -347,10 +354,61 @@ pub(crate) fn write_regular_atomic(path: &Path, bytes: &[u8]) -> Result<(), Site
     })
 }
 
-pub(crate) fn ensure_real_dir(dir: &Path) -> Result<(), SiteError> {
+fn verify_existing_real_dir(dir: &Path) -> Result<(), SiteError> {
     reject_symlink_ancestors(dir)?;
-    fs::create_dir_all(dir)?;
-    reject_symlink_dir(dir)
+    if is_system_root_symlink(dir) {
+        let meta = fs::metadata(dir)?;
+        if !meta.file_type().is_dir() {
+            return Err(SiteError::SecurityViolation(format!(
+                "directory '{}' must be a regular directory",
+                dir.display()
+            )));
+        }
+        return Ok(());
+    }
+    let meta = fs::symlink_metadata(dir)?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        return Err(SiteError::SecurityViolation(format!(
+            "directory '{}' must be a regular non-symlink directory",
+            dir.display()
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn ensure_real_dir(dir: &Path) -> Result<(), SiteError> {
+    if dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let mut to_create: Vec<PathBuf> = Vec::new();
+    let mut cur = dir;
+    loop {
+        match fs::symlink_metadata(cur) {
+            Ok(_) => {
+                verify_existing_real_dir(cur)?;
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                to_create.push(cur.to_path_buf());
+                match cur.parent() {
+                    Some(parent) if !parent.as_os_str().is_empty() && parent != cur => {
+                        cur = parent;
+                    }
+                    _ => break,
+                }
+            }
+            Err(err) => return Err(SiteError::Io(err)),
+        }
+    }
+    for sub in to_create.into_iter().rev() {
+        match fs::create_dir(&sub) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(SiteError::Io(err)),
+        }
+        verify_existing_real_dir(&sub)?;
+    }
+    verify_existing_real_dir(dir)
 }
 
 #[derive(Debug, Clone)]
@@ -913,18 +971,28 @@ mod hardening_tests {
         assert!(compute_asset_versions(&assets).is_err());
 
         let real_root = dir.join("real_root");
-        let _ = fs::create_dir_all(&real_root);
+        let existing_sub = real_root.join("existing_sub");
+        let _ = fs::create_dir_all(&existing_sub);
+        assert!(write_regular_atomic(&existing_sub.join("file.txt"), b"secret").is_ok());
         let dir_link = dir.join("dir_link");
         let _ = symlink(&real_root, &dir_link);
         let nested = dir_link.join("nested").join("deep");
         assert!(ensure_real_dir(&nested).is_err());
         assert!(!real_root.join("nested").exists());
+        assert!(ensure_real_dir(&dir_link.join("existing_sub")).is_err());
+        assert!(ensure_real_dir(&dir_link.join("existing_sub").join("new_sub")).is_err());
+        assert!(!existing_sub.join("new_sub").exists());
+        assert!(read_regular_capped(&dir_link.join("existing_sub").join("file.txt"), 64).is_err());
         assert!(write_regular_atomic(&nested.join("out.txt"), b"nope").is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn bidi_or_invisible_rejects_variation_selectors() {
+        assert!(is_bidi_or_invisible('\u{0600}'));
+        assert!(is_bidi_or_invisible('\u{180B}'));
+        assert!(is_bidi_or_invisible('\u{1BCA0}'));
+        assert!(is_bidi_or_invisible('\u{1D173}'));
         assert!(is_bidi_or_invisible('\u{FE00}'));
         assert!(is_bidi_or_invisible('\u{FE0F}'));
         assert!(is_bidi_or_invisible('\u{E0100}'));
