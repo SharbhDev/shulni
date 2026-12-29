@@ -21,6 +21,7 @@ enum CliAction<'a> {
     Compiler(&'a [String]),
     SiteCheck,
     SiteSync(&'a [String]),
+    Version(&'a [String]),
     Release(&'a [String]),
     SnDiff(&'a [String]),
     Verify(&'a [String]),
@@ -274,6 +275,7 @@ fn parse_cli_args(args: &[String]) -> Result<CliAction<'_>, String> {
             )),
             None => Err("Missing site subcommand (expected `check` or `sync`).".to_owned()),
         },
+        "version" => Ok(CliAction::Version(rest)),
         "release" => Ok(CliAction::Release(rest)),
         "sn-diff" => Ok(CliAction::SnDiff(rest)),
         "verify" => Ok(CliAction::Verify(rest)),
@@ -373,6 +375,8 @@ fn print_usage() {
     println!(
         "  release <subcmd>        Build, smoke-test, assemble, and verify Shulni release bundles"
     );
+    println!("  version <sync|check>    Sync or validate release version fields");
+    println!("  release prepare <version> [--dry-run]");
     println!("  sn-diff [flags]         Run stateless host C11 + UBSan differential equivalence");
     println!(
         "  verify <subcmd>         Run Verify Lane V1 static checks (check, pkg-check, stdlib)"
@@ -384,7 +388,7 @@ fn print_usage() {
         "  bench <subcmd> [flags]  Run pure-Rust verify, bpe, fixtures, g0, sram, or c11-devloop benchmarks"
     );
     println!("  install-hooks           Configure git core.hooksPath .githooks");
-    println!("  hook pre-commit         Run docs, plan, agents, gates, and fmt checks");
+    println!("  hook pre-commit         Run version, docs, plan, agents, gates, and fmt checks");
     println!("  hook commit-msg <file>  Verify DCO 1.1 Signed-off-by trailer");
     println!("  hook pre-tool           Best-effort UX hygiene hook check");
 }
@@ -447,6 +451,7 @@ fn run() -> Result<(), String> {
         CliAction::Compiler(sub) => sn_xtask::compiler::run(&root, sub),
         CliAction::SiteCheck => sn_xtask::site::check(&root),
         CliAction::SiteSync(sub) => sn_xtask::site::sync(&root, sub),
+        CliAction::Version(sub) => sn_xtask::version::run(&root, sub),
         CliAction::Release(sub) => sn_xtask::release::run(&root, sub),
         CliAction::SnDiff(sub) => sn_xtask::sn_diff::run(&root, sub),
         CliAction::Verify(sub) => sn_xtask::verify::run(&root, sub),

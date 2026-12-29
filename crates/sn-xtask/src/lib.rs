@@ -28,6 +28,7 @@ pub mod site;
 pub mod sn_diff;
 pub mod studio_wasm;
 pub mod verify;
+pub mod version;
 
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};

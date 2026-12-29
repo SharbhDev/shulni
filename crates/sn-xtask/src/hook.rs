@@ -218,6 +218,7 @@ pub fn pre_commit(repo_root: &Path) -> Result<(), String> {
     let staged = git_staged_files(repo_root);
     let plan = select_pre_commit_checks(&staged);
 
+    crate::version::check(repo_root)?;
     if plan.docs {
         crate::docs::check(repo_root)?;
     }

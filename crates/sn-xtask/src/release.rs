@@ -311,6 +311,7 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
         return Err("Missing release subcommand.".to_owned());
     };
     match sub {
+        "prepare" => crate::version::prepare(repo_root, &args[1..]),
         "dist" => cmd_dist(repo_root, &args[1..]),
         "smoke" => cmd_smoke(&args[1..]),
         "assemble" => cmd_assemble(repo_root, &args[1..]),
@@ -327,7 +328,8 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
 }
 
 fn print_usage() {
-    println!("Usage: cargo xtask release <dist|smoke|assemble|verify> [args]");
+    println!("Usage: cargo xtask release <prepare|dist|smoke|assemble|verify> [args]");
+    println!("  prepare <version> [--dry-run]");
     println!(
         "  dist --triple <t> [--profile dist|release] [--out <dir>] [--srx-sn-bin <path>] [--dry-run]"
     );

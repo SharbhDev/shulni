@@ -160,11 +160,33 @@ pub struct WorkspaceCrateInfo {
 
 pub fn sync(repo_root: &Path) -> Result<(), String> {
     let version = read_version(repo_root)?;
+    let changes = sync_changes(repo_root, &version)?;
+    for (path, next) in &changes {
+        write_atomic_nofollow(path, next.as_bytes())
+            .map_err(|e| format!("Failed writing '{}': {e}", path.display()))?;
+    }
+    println!(
+        "OK: docs sync completed ({} file(s) updated, VERSION={version}).",
+        changes.len()
+    );
+    Ok(())
+}
+
+pub(crate) fn sync_changes(
+    repo_root: &Path,
+    version: &str,
+) -> Result<Vec<(PathBuf, String)>, String> {
+    if !SYNC_TARGETS
+        .iter()
+        .any(|rel| is_real_file(&repo_root.join(rel)))
+    {
+        return Ok(Vec::new());
+    }
     let messaging = load_messaging(repo_root)?;
     let (ws_license, crates) = load_workspace_crates(repo_root)?;
     let license_summary = format_license_summary(&ws_license, &crates);
 
-    let mut updated = 0usize;
+    let mut changes = Vec::new();
     for rel in SYNC_TARGETS {
         let path = repo_root.join(rel);
         if !is_real_file(&path) {
@@ -174,23 +196,17 @@ pub fn sync(repo_root: &Path) -> Result<(), String> {
             .map_err(|e| format!("Failed reading '{rel}': {e}"))?;
         let next = apply_sync_blocks(
             &current,
-            &version,
+            version,
             &messaging,
             &ws_license,
             &license_summary,
             &crates,
         )?;
         if next != current {
-            write_atomic_nofollow(&path, next.as_bytes())
-                .map_err(|e| format!("Failed writing '{rel}': {e}"))?;
-            updated += 1;
+            changes.push((path, next));
         }
     }
-    println!(
-        "OK: docs sync completed ({updated} file(s) updated, {} workspace crates, VERSION={version}).",
-        crates.len()
-    );
-    Ok(())
+    Ok(changes)
 }
 
 pub fn check(repo_root: &Path) -> Result<(), String> {

@@ -175,7 +175,7 @@ pub fn fold(repo_root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn collect_fragments(dir: &Path) -> Result<Vec<std::path::PathBuf>, String> {
+pub(crate) fn collect_fragments(dir: &Path) -> Result<Vec<std::path::PathBuf>, String> {
     let mut files = collect_files_with_ext(dir, "md")?;
     files.retain(|p| p.file_name().and_then(|n| n.to_str()) != Some("README.md"));
     Ok(files)
