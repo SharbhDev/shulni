@@ -478,7 +478,14 @@ impl<const CAP: usize> SnDtnSpoolRing<CAP> {
             return Err(CryptoError::VerificationFailed);
         }
         let _ = self.evict_expired(now_ns);
-        if self.is_tombstoned(&slot.bundle_id) || self.has_seen(&slot.bundle_id) {
+        if self.is_tombstoned(&slot.bundle_id)
+            || self.has_seen(&slot.bundle_id)
+            || self
+                .slots
+                .iter()
+                .flatten()
+                .any(|entry| entry.bundle_id == slot.bundle_id)
+        {
             return Ok(false);
         }
         if CAP == 0 {
@@ -1982,5 +1989,47 @@ mod dtn_hardening_tests {
         assert_eq!(ring.next_missing_for_peer(&empty_have, -1), None);
         assert!(ring.next_prioritized_for_forward(10).is_some());
         assert!(ring.next_missing_for_peer(&empty_have, 10).is_some());
+    }
+
+    #[test]
+    fn spool_ring_rejects_duplicate_active_bundle_after_seen_ring_wrap() {
+        let mut ring: SnDtnSpoolRing<4> = SnDtnSpoolRing::new();
+        let pinned_id = [0x99u8; 32];
+        let pinned = SnDtnSpoolSlot {
+            bundle_id: pinned_id,
+            payload_len: 128,
+            hop_count: 0,
+            max_hops: SN_DTN_MAX_HOPS,
+            expires_ns: 1_000_000,
+            local_origin: true,
+        };
+        assert_eq!(ring.insert(pinned, 10), Ok(true));
+        assert!(ring.has_seen(&pinned_id));
+
+        // Rotate seen_ids past SN_DTN_RING_MAX_SEEN using short-lived relayed bundles.
+        for i in 0..(SN_DTN_RING_MAX_SEEN + 8) {
+            let now = 20 + (i as i64) * 10;
+            let mut relay_id = [0u8; 32];
+            relay_id[0] = ((i + 1) & 0xFF) as u8;
+            relay_id[1] = (((i + 1) >> 8) & 0xFF) as u8;
+            relay_id[31] = 0x55;
+            let relay = SnDtnSpoolSlot {
+                bundle_id: relay_id,
+                payload_len: 256,
+                hop_count: 1,
+                max_hops: SN_DTN_MAX_HOPS,
+                expires_ns: now + 5,
+                local_origin: false,
+            };
+            assert_eq!(ring.insert(relay, now), Ok(true));
+        }
+        assert!(!ring.has_seen(&pinned_id));
+
+        // Evict expired relays; pinned remains active and duplicate insert must be suppressed.
+        let after_now = 20 + ((SN_DTN_RING_MAX_SEEN + 8) as i64) * 10 + 100;
+        let _ = ring.evict_expired(after_now);
+        assert_eq!(ring.len(), 1);
+        assert_eq!(ring.insert(pinned, after_now), Ok(false));
+        assert_eq!(ring.len(), 1);
     }
 }
