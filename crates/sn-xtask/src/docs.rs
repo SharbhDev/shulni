@@ -757,11 +757,24 @@ fn check_sovereignty_guards(repo_root: &Path, errors: &mut Vec<String>) {
                         errors
                             .push("REUSE.toml must not contain a bare '**' catch-all.".to_owned());
                     }
-                    for req in ["\"crates/sn-base/**\"", "\"stdlib/sn-base/**\""] {
-                        if !stripped.contains(req) {
-                            errors.push(format!(
-                                "REUSE.toml missing required LLVM-exception path {req}."
-                            ));
+                    if !stripped.contains("\"stdlib/sn-base/**\"") {
+                        errors.push(
+                            "REUSE.toml missing required LLVM-exception path \"stdlib/sn-base/**\"."
+                                .to_owned(),
+                        );
+                    }
+                    if repo_root.join("crates/sn-base").exists()
+                        && !stripped.contains("\"crates/sn-base/**\"")
+                    {
+                        errors.push(
+                            "REUSE.toml missing required LLVM-exception path \"crates/sn-base/**\"."
+                                .to_owned(),
+                        );
+                    }
+                    for dir in ["tools", "compiler"] {
+                        let needle = format!("\"{dir}/**\"");
+                        if repo_root.join(dir).is_dir() && !stripped.contains(&needle) {
+                            errors.push(format!("REUSE.toml missing coverage entry {needle}."));
                         }
                     }
                     Some(stripped)
@@ -809,6 +822,12 @@ fn check_sovereignty_guards(repo_root: &Path, errors: &mut Vec<String>) {
     }
     let stdlib_sn_base = repo_root.join("stdlib/sn-base/sn.toml");
     check_manifest_license(&stdlib_sn_base, "stdlib/sn-base/sn.toml", true, errors);
+    for rel in ["tools/sn-verify/sn.toml", "compiler/srx-sn/sn.toml"] {
+        let path = repo_root.join(rel);
+        if fs::symlink_metadata(&path).is_ok() {
+            check_manifest_license(&path, rel, false, errors);
+        }
+    }
 }
 
 fn check_manifest_license(
@@ -1692,6 +1711,86 @@ trinity:
         let mut errs = Vec::new();
         check_sovereignty_guards(&dir, &mut errs);
         assert!(errs.is_empty(), "expected clean guards, got {errs:?}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sovereignty_guards_support_post_retirement_and_canonical_sn_dirs() {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sn-xtask-sov-retire-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(fs::create_dir_all(dir.join(".github")).is_ok());
+        assert!(fs::create_dir_all(dir.join("stdlib/sn-base")).is_ok());
+        assert!(fs::create_dir_all(dir.join("tools/sn-verify")).is_ok());
+        assert!(fs::create_dir_all(dir.join("compiler/srx-sn")).is_ok());
+        assert!(
+            fs::write(
+                dir.join(".github/CODEOWNERS"),
+                "/LICENSE @sarvex\n/NOTICE @sarvex\n/DCO @sarvex\n/TRADEMARKS.md @sarvex\n/REUSE.toml @sarvex\n/.srx/allowed_signers @sarvex\n/.github/workflows/ @sarvex\n* @sarvex\n"
+            )
+            .is_ok()
+        );
+        assert!(
+            fs::write(
+                dir.join("stdlib/sn-base/sn.toml"),
+                "[package]\nname = \"sn_base\"\nlicense = \"Apache-2.0 WITH LLVM-exception\"\n"
+            )
+            .is_ok()
+        );
+        assert!(
+            fs::write(
+                dir.join("tools/sn-verify/sn.toml"),
+                "[package]\nname = \"sn_verify\"\nlicense = \"Apache-2.0\"\n"
+            )
+            .is_ok()
+        );
+        assert!(
+            fs::write(
+                dir.join("compiler/srx-sn/sn.toml"),
+                "[package]\nname = \"srx_sn_compiler\"\nlicense = \"Apache-2.0\"\n"
+            )
+            .is_ok()
+        );
+        assert!(fs::write(dir.join("REUSE.toml"), "path = [\"stdlib/sn-base/**\"]\n").is_ok());
+        let mut missing_errs = Vec::new();
+        check_sovereignty_guards(&dir, &mut missing_errs);
+        assert!(missing_errs.iter().any(|e| e.contains("\"tools/**\"")));
+        assert!(missing_errs.iter().any(|e| e.contains("\"compiler/**\"")));
+        assert!(!missing_errs.iter().any(|e| e.contains("crates/sn-base/**")));
+
+        assert!(
+            fs::write(
+                dir.join("REUSE.toml"),
+                "path = [\"stdlib/sn-base/**\", \"tools/**\", \"compiler/**\"]\n"
+            )
+            .is_ok()
+        );
+        let mut clean_errs = Vec::new();
+        check_sovereignty_guards(&dir, &mut clean_errs);
+        assert!(
+            clean_errs.is_empty(),
+            "expected clean guards, got {clean_errs:?}"
+        );
+
+        assert!(
+            fs::write(
+                dir.join("tools/sn-verify/sn.toml"),
+                "[package]\nname = \"sn_verify\"\nlicense = \"MIT\"\n"
+            )
+            .is_ok()
+        );
+        let mut lic_errs = Vec::new();
+        check_sovereignty_guards(&dir, &mut lic_errs);
+        assert!(
+            lic_errs
+                .iter()
+                .any(|e| e.contains("tools/sn-verify/sn.toml"))
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

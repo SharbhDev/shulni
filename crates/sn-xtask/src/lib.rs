@@ -16,6 +16,7 @@ pub mod gates;
 pub mod hook;
 pub mod learn;
 pub mod learn_core;
+pub mod oracle_soak;
 pub mod plan;
 pub mod refcheck;
 pub mod refcheck_core;

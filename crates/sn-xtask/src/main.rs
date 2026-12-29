@@ -17,6 +17,7 @@ enum CliAction<'a> {
     GatesCheck,
     GatesCheckBootstrapReceipts { dir: String, min_os: usize },
     GatesCheckSeedGuard(&'a [String]),
+    GatesCheckOracleSoak,
     Compiler(&'a [String]),
     SiteCheck,
     SiteSync(&'a [String]),
@@ -250,6 +251,10 @@ fn parse_cli_args(args: &[String]) -> Result<CliAction<'_>, String> {
             }
             Some("check-bootstrap-receipts") => parse_gates_bootstrap_receipts(&rest[1..]),
             Some("check-seed-guard") => Ok(CliAction::GatesCheckSeedGuard(&rest[1..])),
+            Some("check-oracle-soak") => {
+                reject_extra_args("gates check-oracle-soak", &rest[1..])?;
+                Ok(CliAction::GatesCheckOracleSoak)
+            }
             Some(other) => Err(format!(
                 "Unknown gates subcommand: '{}'.",
                 sanitize_err_token(other)
@@ -345,8 +350,12 @@ fn print_usage() {
     println!(
         "                          Reject PRs modifying both stage0_min.c and compiler/srx-sn/"
     );
-    println!("  compiler build [--cc <cc>] [--out <dir>]");
-    println!("                          Build stage0_min.c with ISO C23 and emit stage2a.c");
+    println!("  gates check-oracle-soak");
+    println!(
+        "                          Enforce zero non-rollback legacy backend overrides and Cargo decoupling"
+    );
+    println!("  compiler build [--cc <cc>] [--c-std <c11|c23>] [--out <dir>]");
+    println!("                          Build stage0_min.c with ISO C11/C23 and emit stage2a.c");
     println!(
         "  compiler ddc [--cc-a <cc>] [--cc-b <cc>] [--c-std <c11|c23>] [--out <dir>] [--receipt <path>] [--require-distinct]"
     );
@@ -427,6 +436,11 @@ fn run() -> Result<(), String> {
         }
         CliAction::GatesCheckSeedGuard(sub) => {
             let msg = sn_xtask::gates::run_seed_guard(&root, sub)?;
+            println!("{msg}");
+            Ok(())
+        }
+        CliAction::GatesCheckOracleSoak => {
+            let msg = sn_xtask::oracle_soak::check_oracle_soak(&root)?;
             println!("{msg}");
             Ok(())
         }
@@ -635,6 +649,11 @@ mod tests {
         );
         let cb = s(&["compiler", "build", "--cc", "clang"]);
         assert_eq!(parse_cli_args(&cb), Ok(CliAction::Compiler(&cb[1..])));
+        assert_eq!(
+            parse_cli_args(&s(&["gates", "check-oracle-soak"])),
+            Ok(CliAction::GatesCheckOracleSoak)
+        );
+        assert!(parse_cli_args(&s(&["gates", "check-oracle-soak", "extra"])).is_err());
     }
 
     #[test]

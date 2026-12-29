@@ -79,6 +79,7 @@ jobs:
           cargo xtask plan check
           cargo xtask agents check
           cargo xtask gates check
+          cargo xtask gates check-oracle-soak
 
       - name: Run clippy
         run: cargo clippy --workspace --all-targets -- -D warnings

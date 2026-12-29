@@ -1,4 +1,4 @@
-//! Pure-Rust convenience wrapper for offline ISO C23 `stage0_min.c` bootstrap builds (`ADR-0009`).
+//! Pure-Rust convenience wrapper for offline ISO C11/C23 `stage0_min.c` bootstrap builds (`ADR-0009`, `ADR-0011`).
 
 use crate::cc_driver::{CStd, CcDriver, CcToolchain, CompileOpts};
 use std::fs;
@@ -18,6 +18,7 @@ pub enum CompilerAction {
     Help,
     Build {
         cc: String,
+        c_std: CStd,
         out_dir: PathBuf,
     },
     Ddc {
@@ -48,9 +49,9 @@ fn validate_token(flag: &str, raw: &str) -> Result<String, String> {
 }
 
 pub fn print_usage() {
-    println!("Usage: cargo xtask compiler build [--cc <cc>] [--out <dir>]");
+    println!("Usage: cargo xtask compiler build [--cc <cc>] [--c-std <c11|c23>] [--out <dir>]");
     println!(
-        "  Compile bootstrap/stage0/stage0_min.c with ISO C23 and emit stage2a.c (ADR-0009 Phase 2)."
+        "  Compile bootstrap/stage0/stage0_min.c with ISO C11/C23 and emit stage2a.c (ADR-0009 Phase 2, ADR-0011)."
     );
     println!(
         "       cargo xtask compiler ddc [--cc-a <cc>] [--cc-b <cc>] [--c-std <c11|c23>] [--out <dir>] [--receipt <path>] [--require-distinct]"
@@ -138,12 +139,12 @@ fn parse_studio_wasm_args(args: &[String]) -> Result<CompilerAction, String> {
     })
 }
 
-fn parse_c_std_ddc(raw: &str) -> Result<CStd, String> {
+fn parse_c_std_flag(subcmd: &str, raw: &str) -> Result<CStd, String> {
     let val = validate_token("--c-std", raw)?;
     let parsed = CStd::parse(Some(&val))?;
     if !matches!(parsed, CStd::C11 | CStd::C23) {
         return Err(format!(
-            "Invalid --c-std '{}' for `compiler ddc` (expected 'c11' or 'c23').",
+            "Invalid --c-std '{}' for `compiler {subcmd}` (expected 'c11' or 'c23').",
             sanitize_arg_for_err(&val)
         ));
     }
@@ -180,7 +181,7 @@ fn parse_ddc_args(args: &[String]) -> Result<CompilerAction, String> {
             if c_std.is_some() {
                 return Err("Duplicate --c-std flag for `compiler ddc`.".to_owned());
             }
-            c_std = Some(parse_c_std_ddc(val)?);
+            c_std = Some(parse_c_std_flag("ddc", val)?);
             i += 1;
             continue;
         }
@@ -228,7 +229,7 @@ fn parse_ddc_args(args: &[String]) -> Result<CompilerAction, String> {
                 let Some(val) = args.get(i + 1) else {
                     return Err("Missing value for --c-std.".to_owned());
                 };
-                c_std = Some(parse_c_std_ddc(val)?);
+                c_std = Some(parse_c_std_flag("ddc", val)?);
                 i += 2;
             }
             "--out" => {
@@ -308,6 +309,7 @@ pub fn parse_args(args: &[String]) -> Result<CompilerAction, String> {
     }
 
     let mut cc: Option<String> = None;
+    let mut c_std: Option<CStd> = None;
     let mut out_dir: Option<PathBuf> = None;
     let mut i = 1usize;
     while i < args.len() {
@@ -317,6 +319,14 @@ pub fn parse_args(args: &[String]) -> Result<CompilerAction, String> {
                 return Err("Duplicate --cc flag for `compiler build`.".to_owned());
             }
             cc = Some(validate_token("--cc", val)?);
+            i += 1;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--c-std=") {
+            if c_std.is_some() {
+                return Err("Duplicate --c-std flag for `compiler build`.".to_owned());
+            }
+            c_std = Some(parse_c_std_flag("build", val)?);
             i += 1;
             continue;
         }
@@ -337,6 +347,16 @@ pub fn parse_args(args: &[String]) -> Result<CompilerAction, String> {
                     return Err("Missing value for --cc.".to_owned());
                 };
                 cc = Some(validate_token("--cc", val)?);
+                i += 2;
+            }
+            "--c-std" => {
+                if c_std.is_some() {
+                    return Err("Duplicate --c-std flag for `compiler build`.".to_owned());
+                }
+                let Some(val) = args.get(i + 1) else {
+                    return Err("Missing value for --c-std.".to_owned());
+                };
+                c_std = Some(parse_c_std_flag("build", val)?);
                 i += 2;
             }
             "--out" => {
@@ -366,6 +386,7 @@ pub fn parse_args(args: &[String]) -> Result<CompilerAction, String> {
 
     Ok(CompilerAction::Build {
         cc: cc.unwrap_or_else(|| "cc".to_owned()),
+        c_std: c_std.unwrap_or(CStd::C11),
         out_dir: out_dir.unwrap_or_else(|| PathBuf::from("target/bootstrap")),
     })
 }
@@ -864,7 +885,7 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
             out_dir,
             budget_bytes,
         } => crate::studio_wasm::run_studio_wasm(repo_root, &out_dir, budget_bytes),
-        CompilerAction::Build { cc, out_dir } => {
+        CompilerAction::Build { cc, c_std, out_dir } => {
             let seed = repo_root.join("bootstrap/stage0/stage0_min.c");
             let entry = repo_root.join("compiler/srx-sn/src/main.sn");
             if !is_regular_non_symlink(&seed) {
@@ -888,45 +909,35 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
             fs::create_dir_all(&out_abs)
                 .map_err(|e| format!("Failed creating '{}': {e}", out_abs.display()))?;
 
-            let stage1_bin = out_abs.join(if cfg!(windows) {
-                "stage1_min.exe"
-            } else {
-                "stage1_min"
-            });
+            let stage1_bin = out_abs.join(exe_name("stage1_min"));
             let stage2a_c = out_abs.join("stage2a.c");
             reject_symlink_output_target(&stage1_bin)?;
             reject_symlink_output_target(&stage2a_c)?;
 
-            let cc_status = Command::new(&cc)
-                .args(["-std=c23", "-O2", "-o"])
-                .arg(&stage1_bin)
-                .arg(&seed)
-                .status()
-                .map_err(|e| format!("Failed spawning '{cc}': {e}"))?;
-            if !cc_status.success() {
-                return Err(format!(
-                    "Compiling '{}' failed with exit {:?}.",
-                    seed.display(),
-                    cc_status.code()
-                ));
-            }
+            let tc = CcToolchain::from_parts(cc, c_std)?;
+            let mut compile_cmd = tc.build_command(
+                &[],
+                &[&seed],
+                &stage1_bin,
+                &CompileOpts {
+                    opt: "-O2",
+                    ..CompileOpts::default()
+                },
+            )?;
+            run_checked_cmd(&mut compile_cmd, "compile stage0_min.c")?;
 
-            let emit_status = Command::new(&stage1_bin)
-                .arg("emit-c23")
-                .arg(&entry)
-                .arg("-o")
-                .arg(&stage2a_c)
-                .status()
-                .map_err(|e| format!("Failed spawning '{}': {e}", stage1_bin.display()))?;
-            if !emit_status.success() {
-                return Err(format!(
-                    "stage1_min emit-c23 failed with exit {:?}.",
-                    emit_status.code()
-                ));
-            }
+            let emit_cmd = if c_std == CStd::C23 {
+                "emit-c23"
+            } else {
+                "emit-c11"
+            };
+            let mut emit = Command::new(&stage1_bin);
+            emit.arg(emit_cmd).arg(&entry).arg("-o").arg(&stage2a_c);
+            run_checked_cmd(&mut emit, &format!("stage1_min {emit_cmd}"))?;
             println!(
-                "Built '{}' and emitted '{}'.",
+                "Built '{}' ({}) and emitted '{}'.",
                 stage1_bin.display(),
+                c_std.as_str(),
                 stage2a_c.display()
             );
             Ok(())
@@ -945,31 +956,45 @@ mod tests {
 
     #[test]
     fn parses_compiler_build_args_and_rejects_bad_flags() {
+        use crate::cc_driver::CStd;
         assert_eq!(parse_args(&strs(&["--help"])), Ok(CompilerAction::Help));
         assert_eq!(
             parse_args(&strs(&["build"])),
             Ok(CompilerAction::Build {
                 cc: "cc".to_owned(),
+                c_std: CStd::C11,
                 out_dir: PathBuf::from("target/bootstrap"),
             })
         );
         assert_eq!(
-            parse_args(&strs(&["build", "--cc", "clang", "--out", "out_dir"])),
+            parse_args(&strs(&[
+                "build", "--cc", "clang", "--c-std", "c23", "--out", "out_dir"
+            ])),
             Ok(CompilerAction::Build {
                 cc: "clang".to_owned(),
+                c_std: CStd::C23,
                 out_dir: PathBuf::from("out_dir"),
             })
         );
         assert_eq!(
-            parse_args(&strs(&["build", "--cc=gcc-15", "--out=bdir"])),
+            parse_args(&strs(&[
+                "build",
+                "--cc=gcc-15",
+                "--c-std=c11",
+                "--out=bdir"
+            ])),
             Ok(CompilerAction::Build {
                 cc: "gcc-15".to_owned(),
+                c_std: CStd::C11,
                 out_dir: PathBuf::from("bdir"),
             })
         );
         assert!(parse_args(&[]).is_err());
         assert!(parse_args(&strs(&["unknown"])).is_err());
         assert!(parse_args(&strs(&["build", "--cc"])).is_err());
+        assert!(parse_args(&strs(&["build", "--c-std"])).is_err());
+        assert!(parse_args(&strs(&["build", "--c-std=c++23"])).is_err());
+        assert!(parse_args(&strs(&["build", "--c-std=c11", "--c-std", "c23"])).is_err());
         assert!(parse_args(&strs(&["build", "--cc", "bad\u{202E}"])).is_err());
         assert!(parse_args(&strs(&["build", "--cc", "   "])).is_err());
         assert!(parse_args(&strs(&["build", "--out", "   "])).is_err());
@@ -980,6 +1005,72 @@ mod tests {
         assert!(parse_args(&strs(&["build", "--out", &oversized])).is_err());
         assert!(parse_args(&strs(&["build", "--cc=gcc", "--cc", "clang"])).is_err());
         assert!(parse_args(&strs(&["build", "--out", "-bad"])).is_err());
+    }
+
+    #[test]
+    fn compiler_build_offline_mock_seed_emits_stage2a() -> Result<(), String> {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let Some(tc) = crate::cc_driver::CcToolchain::detect()? else {
+            return Ok(());
+        };
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sn-xtask-compiler-offline-{}-{nanos}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let seed_dir = dir.join("bootstrap/stage0");
+        let entry_dir = dir.join("compiler/srx-sn/src");
+        let out_dir = dir.join("out");
+        fs::create_dir_all(&seed_dir).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&entry_dir).map_err(|e| e.to_string())?;
+        let mock_seed = concat!(
+            "#include <stdio.h>\n",
+            "#include <string.h>\n",
+            "int main(int argc, char **argv) {\n",
+            "    FILE *fp;\n",
+            "    if (argc != 5) return 1;\n",
+            "    if (strcmp(argv[1], \"emit-c11\") != 0) return 2;\n",
+            "    if (strcmp(argv[3], \"-o\") != 0) return 3;\n",
+            "    fp = fopen(argv[4], \"wb\");\n",
+            "    if (!fp) return 4;\n",
+            "    if (fputs(\"/* mock stage2a */\\nint main(void) { return 0; }\\n\", fp) == EOF) {\n",
+            "        fclose(fp);\n",
+            "        return 5;\n",
+            "    }\n",
+            "    return fclose(fp) == 0 ? 0 : 6;\n",
+            "}\n",
+        );
+        fs::write(seed_dir.join("stage0_min.c"), mock_seed.as_bytes())
+            .map_err(|e| e.to_string())?;
+        fs::write(entry_dir.join("main.sn"), b"fn main() -> U64 { 0 }\n")
+            .map_err(|e| e.to_string())?;
+
+        let out_str = out_dir.display().to_string();
+        run(
+            &dir,
+            &strs(&[
+                "build", "--cc", &tc.bin, "--c-std", "c11", "--out", &out_str,
+            ]),
+        )?;
+
+        let stage1_bin = out_dir.join(super::exe_name("stage1_min"));
+        let stage2a_c = out_dir.join("stage2a.c");
+        assert!(super::is_regular_non_symlink(&stage1_bin));
+        assert!(super::is_regular_non_symlink(&stage2a_c));
+        let content = fs::read_to_string(&stage2a_c).map_err(|e| e.to_string())?;
+        assert!(
+            content.contains("/* mock stage2a */"),
+            "unexpected stage2a.c content: {content}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 
     #[cfg(unix)]
