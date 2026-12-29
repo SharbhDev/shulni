@@ -105,8 +105,12 @@ pub(crate) fn validate_safe_depot_dir_name(raw: &str) -> Result<(), String> {
         || raw.contains(':')
         || raw == "."
         || raw == ".."
+        || raw.starts_with('-')
+        || raw.starts_with('.')
+        || raw.starts_with(' ')
         || raw.ends_with(' ')
         || raw.ends_with('.')
+        || raw.eq_ignore_ascii_case(DEPOT_INDEX_FILE)
         || is_windows_reserved_device_name(raw)
     {
         return Err(format!(
@@ -206,6 +210,55 @@ fn strip_toml_comment(line: &str) -> &str {
     line
 }
 
+fn split_top_level_commas(inner: &str) -> Result<Vec<&str>, String> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    let mut brace_depth = 0usize;
+
+    for (idx, ch) in inner.char_indices() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_double = true,
+            '\'' => in_single = true,
+            '{' => brace_depth += 1,
+            '}' => {
+                if brace_depth == 0 {
+                    return Err("Unbalanced '}' in inline dependency table.".to_owned());
+                }
+                brace_depth -= 1;
+            }
+            ',' if brace_depth == 0 => {
+                parts.push(&inner[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    if in_double || in_single || escaped || brace_depth != 0 {
+        return Err("Unbalanced quotes or braces in inline dependency table.".to_owned());
+    }
+    parts.push(&inner[start..]);
+    Ok(parts)
+}
+
 /// Parses `[package].name`, optional `[package].entry`, and `[dependencies]` from `sn.toml`.
 pub fn parse_manifest(raw: &str) -> Result<LocalManifest, String> {
     if raw.len() > MAX_MANIFEST_BYTES {
@@ -301,27 +354,35 @@ pub fn parse_manifest(raw: &str) -> Result<LocalManifest, String> {
                         "Dependency name contains control or invisible characters at line {line_no}."
                     ));
                 }
-                let dep_path =
-                    if let Some(inner) = val.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-                        let mut found_path: Option<String> = None;
-                        for part in inner.split(',') {
-                            let p = part.trim();
-                            if p.is_empty() {
-                                continue;
-                            }
-                            let Some((pk, pv)) = p.split_once('=') else {
-                                return Err(format!(
-                                    "Malformed dependency table for '{key}' at line {line_no}."
-                                ));
-                            };
-                            if pk.trim() == "path" {
-                                found_path = Some(unquote_toml_value(pv)?);
-                            }
+                let dep_path = if let Some(inner) =
+                    val.strip_prefix('{').and_then(|s| s.strip_suffix('}'))
+                {
+                    let mut found_path: Option<String> = None;
+                    for part in split_top_level_commas(inner)
+                        .map_err(|msg| format!("{msg} For dependency '{key}' at line {line_no}."))?
+                    {
+                        let p = part.trim();
+                        if p.is_empty() {
+                            continue;
                         }
-                        found_path.unwrap_or_default()
-                    } else {
-                        unquote_toml_value(val)?
-                    };
+                        let Some((pk, pv)) = p.split_once('=') else {
+                            return Err(format!(
+                                "Malformed dependency table for '{key}' at line {line_no}."
+                            ));
+                        };
+                        if pk.trim() == "path" {
+                            if found_path.is_some() {
+                                return Err(format!(
+                                    "Duplicate path key for dependency '{key}' at line {line_no}."
+                                ));
+                            }
+                            found_path = Some(unquote_toml_value(pv)?);
+                        }
+                    }
+                    found_path.unwrap_or_default()
+                } else {
+                    unquote_toml_value(val)?
+                };
                 if dep_path.len() > MAX_MANIFEST_STR_BYTES {
                     return Err(format!(
                         "Dependency path for '{key}' exceeds {MAX_MANIFEST_STR_BYTES} byte cap."
@@ -399,7 +460,9 @@ fn unquote_depot_yaml(raw: &str) -> Result<String, String> {
 }
 
 fn is_valid_pinned_sha256(hex: &str) -> bool {
-    hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    hex.len() == 64
+        && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && hex.bytes().any(|b| b != b'0')
 }
 
 fn finalize_depot_entry(
@@ -496,7 +559,10 @@ pub fn parse_depot_index(raw: &str) -> Result<DepotIndex, String> {
             }
             seen_schema = true;
             let v = rest.trim();
-            if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+            if v.is_empty()
+                || (v.len() > 1 && v.starts_with('0'))
+                || !v.bytes().all(|b| b.is_ascii_digit())
+            {
                 return Err("Invalid schema_version in sn.depot.yaml.".to_owned());
             }
             schema_version = v
@@ -947,6 +1013,55 @@ mod tests {
             assert!(
                 parse_depot_index(&bad_depot).is_err(),
                 "expected depot rejection for {bad_depot:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn manifest_inline_tables_handle_quoted_commas_and_reject_dups_or_unbalanced() {
+        let ok = "[package]\nname = \"app\"\n[dependencies]\ndep = { path = \"../a,b\" }\n";
+        let m = parse_manifest(ok);
+        assert!(m.is_ok(), "unexpected error: {m:?}");
+        if let Ok(m) = m {
+            assert_eq!(
+                m.dependencies.get("dep").map(|d| d.path.as_str()),
+                Some("../a,b")
+            );
+        }
+
+        for bad in [
+            "[package]\nname = \"app\"\n[dependencies]\ndep = { path = \"../a\", path = \"../b\" }\n",
+            "[package]\nname = \"app\"\n[dependencies]\ndep = { path = \"../a }\n",
+            "[package]\nname = \"app\"\n[dependencies]\ndep = { path = \"../a\", extra = { k = 1 }\n",
+        ] {
+            assert!(
+                parse_manifest(bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn depot_index_rejects_zero_sha_leading_zero_schema_and_unsafe_dir_names() {
+        let sha = "a".repeat(64);
+        let zero_sha = "0".repeat(64);
+        let zero_digest = format!(
+            "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"dep\"\n    version: \"0.1.0\"\n    dir_name: \"dep\"\n    sha256: \"{zero_sha}\"\n    mcu_ready: true\n"
+        );
+        assert!(parse_depot_index(&zero_digest).is_err());
+
+        let leading_zero = format!(
+            "schema_version: 01\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"dep\"\n    version: \"0.1.0\"\n    dir_name: \"dep\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+        );
+        assert!(parse_depot_index(&leading_zero).is_err());
+
+        for bad_dir in ["sn.depot.yaml", "SN.DEPOT.YAML", "-rf", ".hidden", " lead"] {
+            let y = format!(
+                "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"dep\"\n    version: \"0.1.0\"\n    dir_name: \"{bad_dir}\"\n    sha256: \"{sha}\"\n    mcu_ready: true\n"
+            );
+            assert!(
+                parse_depot_index(&y).is_err(),
+                "expected rejection for dir_name={bad_dir:?}"
             );
         }
     }
