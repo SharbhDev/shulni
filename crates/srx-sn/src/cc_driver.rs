@@ -10,20 +10,69 @@ use std::process::Command;
 const MAX_CC_ARG_BYTES: usize = 4_096;
 
 fn has_control_or_invisible(s: &str) -> bool {
-    s.chars().any(|c| {
-        c.is_control()
-            || crate::backend_common::is_bidi_or_invisible(c)
-            || matches!(
-                c,
-                '\u{115F}'..='\u{1160}'
-                    | '\u{17B4}'..='\u{17B5}'
-                    | '\u{180E}'
-                    | '\u{206A}'..='\u{206F}'
-                    | '\u{3164}'
-                    | '\u{FFA0}'
-                    | '\u{FFF9}'..='\u{FFFB}'
-            )
-    })
+    s.chars()
+        .any(|c| c.is_control() || crate::backend_common::is_bidi_or_invisible(c))
+}
+
+fn has_control_or_invisible_allow_tab(s: &str) -> bool {
+    s.chars()
+        .any(|c| (c.is_control() && c != '\t') || crate::backend_common::is_bidi_or_invisible(c))
+}
+
+fn scrub_and_bound_error_token(raw: &str, max_chars: usize) -> String {
+    let mut scan_end = raw.len().min(MAX_CC_ARG_BYTES);
+    while scan_end > 0 && !raw.is_char_boundary(scan_end) {
+        scan_end -= 1;
+    }
+    let scrubbed = crate::inspect::scrub_and_strip_terminal_escapes(&raw[..scan_end]);
+    scrubbed.chars().take(max_chars).collect()
+}
+
+fn validate_cc_path(path: &Path, label: &str) -> Result<(), String> {
+    if path.as_os_str().is_empty() || path.as_os_str().len() > MAX_CC_ARG_BYTES {
+        return Err(format!("Invalid {label}: empty or exceeds max length."));
+    }
+    let Some(s) = path.to_str() else {
+        return Err(format!("Invalid {label}: path must be valid UTF-8."));
+    };
+    if s.trim().is_empty() || has_control_or_invisible(s) {
+        return Err(format!(
+            "Invalid {label}: whitespace-only or contains control or invisible chars."
+        ));
+    }
+    Ok(())
+}
+
+fn validate_source_path(path: &Path) -> Result<(), String> {
+    validate_cc_path(path, "source path")?;
+    let Some(s) = path.to_str() else {
+        return Err("Invalid source path: path must be valid UTF-8.".to_owned());
+    };
+    if s.starts_with('-') || s.starts_with('@') {
+        return Err(
+            "Invalid source path: positional source must not start with '-' or '@'.".to_owned(),
+        );
+    }
+    Ok(())
+}
+
+fn format_msvc_obj_dir_flag(parent: &Path) -> String {
+    let p = parent.display().to_string();
+    if p.ends_with('/') || p.ends_with('\\') {
+        format!("/Fo:{p}")
+    } else {
+        format!("/Fo:{p}/")
+    }
+}
+
+fn candidate_bins(is_windows: bool, c_std: CStd) -> &'static [&'static str] {
+    match (is_windows, c_std) {
+        (true, CStd::C23) => &["clang-cl.exe", "clang", "gcc"],
+        (true, CStd::Cpp23) => &["cl.exe", "clang-cl.exe", "clang++", "g++"],
+        (true, CStd::C11) => &["cl.exe", "clang-cl.exe", "clang", "gcc"],
+        (false, CStd::Cpp23) => &["clang++", "c++", "g++", "clang", "cc", "gcc"],
+        (false, _) => &["clang", "cc", "gcc"],
+    }
 }
 
 /// Supported C compiler CLI dialects.
@@ -61,10 +110,7 @@ impl CStd {
         let Some(raw) = raw else {
             return Ok(Self::C11);
         };
-        if raw
-            .chars()
-            .any(|c| (c.is_control() && c != '\t') || crate::backend_common::is_bidi_or_invisible(c) || matches!(c, '\u{115F}'..='\u{1160}' | '\u{17B4}'..='\u{17B5}' | '\u{180E}' | '\u{206A}'..='\u{206F}' | '\u{3164}' | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}'))
-        {
+        if has_control_or_invisible_allow_tab(raw) {
             return Err(
                 "Invalid SRX_SN_C_STD: contains control or invisible characters.".to_owned(),
             );
@@ -74,7 +120,8 @@ impl CStd {
             "c23" => Ok(Self::C23),
             "c++23" | "cpp23" => Ok(Self::Cpp23),
             other => Err(format!(
-                "Invalid SRX_SN_C_STD='{other}'; expected 'c11', 'c23', or 'c++23'."
+                "Invalid SRX_SN_C_STD='{}'; expected 'c11', 'c23', or 'c++23'.",
+                scrub_and_bound_error_token(other, 64)
             )),
         }
     }
@@ -183,7 +230,7 @@ pub fn validate_driver_std(driver: CcDriver, c_std: CStd) -> Result<(), String> 
 
 /// Searches `PATH` for `name` (or returns `Some(path)` if `name` exists on disk).
 pub fn find_in_path(name: &str) -> Option<PathBuf> {
-    if name.is_empty() || name.len() > MAX_CC_ARG_BYTES || has_control_or_invisible(name) {
+    if name.trim().is_empty() || name.len() > MAX_CC_ARG_BYTES || has_control_or_invisible(name) {
         return None;
     }
     let p = Path::new(name);
@@ -204,9 +251,10 @@ impl CcToolchain {
     /// Builds a validated toolchain from an explicit binary and C standard.
     pub fn from_parts(bin: impl Into<String>, c_std: CStd) -> Result<Self, String> {
         let bin = bin.into();
-        if bin.is_empty()
+        if bin.trim().is_empty()
             || bin.len() > MAX_CC_ARG_BYTES
             || bin.starts_with('-')
+            || bin.starts_with('@')
             || has_control_or_invisible(&bin)
         {
             return Err("Invalid C compiler binary path.".to_owned());
@@ -221,7 +269,7 @@ impl CcToolchain {
         let c_std = CStd::from_env()?;
         match env::var("SRX_SN_CC") {
             Ok(explicit) => {
-                if has_control_or_invisible(&explicit) {
+                if has_control_or_invisible_allow_tab(&explicit) {
                     return Err(
                         "Invalid SRX_SN_CC: contains control or invisible characters.".to_owned(),
                     );
@@ -236,23 +284,17 @@ impl CcToolchain {
                 return Err("Invalid non-UTF-8 SRX_SN_CC.".to_owned());
             }
         }
-        let candidates: &[&str] = match (cfg!(windows), c_std) {
-            (true, CStd::Cpp23) => &["cl.exe", "clang-cl.exe", "clang++", "g++"],
-            (true, _) => &["cl.exe", "clang-cl.exe", "clang", "gcc"],
-            (false, CStd::Cpp23) => &["clang++", "c++", "g++", "clang", "cc", "gcc"],
-            (false, _) => &["clang", "cc", "gcc"],
-        };
-        for cand in candidates {
-            let probe = if matches!(detect_driver(cand), CcDriver::MsvcCl | CcDriver::ClangCl) {
+        for cand in candidate_bins(cfg!(windows), c_std) {
+            let driver = detect_driver(cand);
+            if validate_driver_std(driver, c_std).is_err() {
+                continue;
+            }
+            let probe = if matches!(driver, CcDriver::MsvcCl | CcDriver::ClangCl) {
                 Command::new(cand).arg("/?").output()
             } else {
                 Command::new(cand).arg("--version").output()
             };
-            if probe.is_ok_and(|o| {
-                o.status.success() || matches!(detect_driver(cand), CcDriver::MsvcCl)
-            }) {
-                let driver = detect_driver(cand);
-                validate_driver_std(driver, c_std)?;
+            if probe.is_ok_and(|o| o.status.success() || matches!(driver, CcDriver::MsvcCl)) {
                 return Ok(Some(Self {
                     bin: (*cand).to_owned(),
                     driver,
@@ -299,28 +341,45 @@ impl CcToolchain {
         opts: &CompileOpts<'_>,
     ) -> Result<Command, String> {
         validate_driver_std(self.driver, self.c_std)?;
-        if has_control_or_invisible(opts.opt) {
+        if opts.opt.len() > MAX_CC_ARG_BYTES
+            || opts.opt.starts_with('@')
+            || has_control_or_invisible(opts.opt)
+        {
             return Err(
-                "Invalid optimization flag: contains control or invisible chars.".to_owned(),
+                "Invalid optimization flag: oversized, response-file, or contains control/invisible chars."
+                    .to_owned(),
             );
         }
         for flag in opts.extra_flags {
-            if has_control_or_invisible(flag) {
+            if flag.len() > MAX_CC_ARG_BYTES
+                || flag.starts_with('@')
+                || has_control_or_invisible(flag)
+            {
                 return Err(
-                    "Invalid extra compiler flag: contains control or invisible chars.".to_owned(),
+                    "Invalid extra compiler flag: oversized, response-file, or contains control/invisible chars."
+                        .to_owned(),
                 );
             }
         }
         for def in opts.defines {
             if def.is_empty()
+                || def.len() > MAX_CC_ARG_BYTES
                 || def.starts_with('-')
                 || def.starts_with('/')
+                || def.starts_with('@')
                 || def.chars().any(char::is_whitespace)
                 || has_control_or_invisible(def)
             {
                 return Err("Invalid preprocessor define.".to_owned());
             }
         }
+        for inc in include_dirs {
+            validate_cc_path(inc, "include directory")?;
+        }
+        for src in sources {
+            validate_source_path(src)?;
+        }
+        validate_cc_path(output, "output path")?;
         let mut cmd = Command::new(&self.bin);
         match self.driver {
             CcDriver::GnuClang => {
@@ -401,6 +460,9 @@ impl CcToolchain {
                         cmd.arg(src);
                     }
                 }
+                if in_cpp_mode {
+                    cmd.args(["-x", "none"]);
+                }
                 cmd.arg("-o").arg(output);
             }
             CcDriver::ClangCl => {
@@ -467,7 +529,7 @@ impl CcToolchain {
                     cmd.arg(format!("/Fo:{}", output.display()));
                 } else {
                     if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
-                        cmd.arg(format!("/Fo:{}/", parent.display()));
+                        cmd.arg(format_msvc_obj_dir_flag(parent));
                     }
                     cmd.arg(format!("/Fe:{}", output.display()));
                 }
@@ -479,6 +541,9 @@ impl CcToolchain {
                 }
             }
             CcDriver::MsvcCl => {
+                if opts.san != SanMode::None {
+                    return Err("Sanitizers are not supported with MSVC cl.exe".to_owned());
+                }
                 if self.c_std == CStd::Cpp23 {
                     cmd.args([
                         "/nologo",
@@ -534,7 +599,7 @@ impl CcToolchain {
                     cmd.arg(format!("/Fo:{}", output.display()));
                 } else {
                     if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
-                        cmd.arg(format!("/Fo:{}/", parent.display()));
+                        cmd.arg(format_msvc_obj_dir_flag(parent));
                     }
                     cmd.arg(format!("/Fe:{}", output.display()));
                 }
@@ -763,6 +828,159 @@ mod tests {
         ] {
             assert!(tc.build_command(&[inc], &[src], out, &opts).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn cc_driver_scrubs_errors_guards_paths_sanitizers_and_closes_cpp_mode() -> Result<(), String> {
+        let err_sk = match CStd::parse(Some("SRX-PQC-SK1:cc_secret")) {
+            Ok(v) => panic!("expected error, got {v:?}"),
+            Err(e) => e,
+        };
+        assert!(err_sk.contains("[REDACTED:K-INV-12]"), "{err_sk}");
+        assert!(!err_sk.contains("cc_secret"), "{err_sk}");
+
+        let err_bearer = match CStd::parse(Some("Bearer tok_secret_value")) {
+            Ok(v) => panic!("expected error, got {v:?}"),
+            Err(e) => e,
+        };
+        assert!(err_bearer.contains("[REDACTED:K-INV-12]"), "{err_bearer}");
+        assert!(!err_bearer.contains("tok_secret_value"), "{err_bearer}");
+
+        let long_std = "x".repeat(500);
+        let err_long = match CStd::parse(Some(&long_std)) {
+            Ok(v) => panic!("expected error, got {v:?}"),
+            Err(e) => e,
+        };
+        assert!(err_long.len() < 160, "error too long: {}", err_long.len());
+
+        for bad_bin in ["   ", "@resp.txt"] {
+            assert!(
+                CcToolchain::from_parts(bad_bin, CStd::C11).is_err(),
+                "bin={bad_bin:?}"
+            );
+        }
+
+        let too_long = "a".repeat(MAX_CC_ARG_BYTES + 1);
+        let tc = CcToolchain::from_parts("clang", CStd::C11)?;
+        let out = Path::new("out");
+        for opts in [
+            CompileOpts {
+                opt: &too_long,
+                ..CompileOpts::default()
+            },
+            CompileOpts {
+                opt: "@opt.rsp",
+                ..CompileOpts::default()
+            },
+            CompileOpts {
+                extra_flags: &[&too_long],
+                ..CompileOpts::default()
+            },
+            CompileOpts {
+                extra_flags: &["@flags.rsp"],
+                ..CompileOpts::default()
+            },
+            CompileOpts {
+                defines: &[&too_long],
+                ..CompileOpts::default()
+            },
+            CompileOpts {
+                defines: &["@defs.rsp"],
+                ..CompileOpts::default()
+            },
+        ] {
+            assert!(tc.build_command(&[], &[], out, &opts).is_err());
+        }
+
+        for bad_inc in [
+            Path::new(""),
+            Path::new("   "),
+            Path::new("inc\u{202E}"),
+            Path::new(&too_long),
+        ] {
+            assert!(
+                tc.build_command(&[bad_inc], &[], out, &CompileOpts::default())
+                    .is_err()
+            );
+        }
+        for bad_src in [
+            Path::new(""),
+            Path::new("   "),
+            Path::new("-x"),
+            Path::new("@srcs.rsp"),
+            Path::new("mod.c\n"),
+            Path::new(&too_long),
+        ] {
+            assert!(
+                tc.build_command(&[], &[bad_src], out, &CompileOpts::default())
+                    .is_err()
+            );
+        }
+        for bad_out in [
+            Path::new(""),
+            Path::new("   "),
+            Path::new("out\x1b"),
+            Path::new(&too_long),
+        ] {
+            assert!(
+                tc.build_command(&[], &[], bad_out, &CompileOpts::default())
+                    .is_err()
+            );
+        }
+
+        #[cfg(unix)]
+        {
+            use std::ffi::OsStr;
+            use std::os::unix::ffi::OsStrExt;
+            let bad_path = Path::new(OsStr::from_bytes(b"bad\xff.c"));
+            assert!(
+                tc.build_command(&[], &[bad_path], out, &CompileOpts::default())
+                    .is_err()
+            );
+        }
+
+        let msvc = CcToolchain::from_parts("cl.exe", CStd::C11)?;
+        assert!(
+            msvc.build_command(
+                &[],
+                &[],
+                out,
+                &CompileOpts {
+                    san: SanMode::Ubsan,
+                    ..CompileOpts::default()
+                }
+            )
+            .is_err()
+        );
+
+        assert!(!candidate_bins(true, CStd::C23).contains(&"cl.exe"));
+        assert_eq!(
+            candidate_bins(true, CStd::C23).first(),
+            Some(&"clang-cl.exe")
+        );
+        assert!(candidate_bins(true, CStd::C11).contains(&"cl.exe"));
+        assert!(candidate_bins(true, CStd::Cpp23).contains(&"cl.exe"));
+
+        let gnu_cpp = CcToolchain::from_parts("clang++", CStd::Cpp23)?;
+        let cpp_args: Vec<_> = gnu_cpp
+            .build_command(&[], &[Path::new("mod.c")], out, &CompileOpts::default())?
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let o_pos = cpp_args
+            .iter()
+            .position(|a| a == "-o")
+            .ok_or_else(|| "missing -o flag".to_owned())?;
+        assert!(o_pos >= 5);
+        assert_eq!(
+            &cpp_args[o_pos - 5..o_pos],
+            &["-x", "c++", "mod.c", "-x", "none"]
+        );
+
+        assert_eq!(format_msvc_obj_dir_flag(Path::new("build")), "/Fo:build/");
+        assert_eq!(format_msvc_obj_dir_flag(Path::new("/")), "/Fo:/");
+        assert_eq!(format_msvc_obj_dir_flag(Path::new("C:\\")), "/Fo:C:\\");
         Ok(())
     }
 }

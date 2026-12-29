@@ -170,12 +170,45 @@ fn validate_cc_path(path: &Path, label: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_source_path(path: &Path) -> Result<(), String> {
+    validate_cc_path(path, "source path")?;
+    let Some(s) = path.to_str() else {
+        return Err("Invalid source path: path must be valid UTF-8.".to_owned());
+    };
+    if s.starts_with('-') || s.starts_with('@') {
+        return Err(
+            "Invalid source path: positional source must not start with '-' or '@'.".to_owned(),
+        );
+    }
+    Ok(())
+}
+
+fn format_msvc_obj_dir_flag(parent: &Path) -> String {
+    let p = parent.display().to_string();
+    if p.ends_with('/') || p.ends_with('\\') {
+        format!("/Fo:{p}")
+    } else {
+        format!("/Fo:{p}/")
+    }
+}
+
+fn candidate_bins(is_windows: bool, c_std: CStd) -> &'static [&'static str] {
+    match (is_windows, c_std) {
+        (true, CStd::C23) => &["clang-cl.exe", "clang", "gcc"],
+        (true, CStd::Cpp23) => &["cl.exe", "clang-cl.exe", "clang++", "g++"],
+        (true, CStd::C11) => &["cl.exe", "clang-cl.exe", "clang", "gcc"],
+        (false, CStd::Cpp23) => &["clang++", "c++", "g++", "clang", "cc", "gcc"],
+        (false, _) => &["clang", "cc", "gcc"],
+    }
+}
+
 impl CcToolchain {
     pub fn from_parts(bin: impl Into<String>, c_std: CStd) -> Result<Self, String> {
         let bin = bin.into();
         if bin.trim().is_empty()
             || bin.len() > MAX_CC_ARG_BYTES
             || bin.starts_with('-')
+            || bin.starts_with('@')
             || bin.chars().any(crate::is_control_or_invisible)
         {
             return Err("Invalid C compiler binary path.".to_owned());
@@ -204,23 +237,17 @@ impl CcToolchain {
                 return Err("Invalid non-UTF-8 SRX_SN_CC.".to_owned());
             }
         }
-        let candidates: &[&str] = match (cfg!(windows), c_std) {
-            (true, CStd::Cpp23) => &["cl.exe", "clang-cl.exe", "clang++", "g++"],
-            (true, _) => &["cl.exe", "clang-cl.exe", "clang", "gcc"],
-            (false, CStd::Cpp23) => &["clang++", "c++", "g++", "clang", "cc", "gcc"],
-            (false, _) => &["clang", "cc", "gcc"],
-        };
-        for cand in candidates {
-            let probe = if matches!(detect_driver(cand), CcDriver::MsvcCl | CcDriver::ClangCl) {
+        for cand in candidate_bins(cfg!(windows), c_std) {
+            let driver = detect_driver(cand);
+            if validate_driver_std(driver, c_std).is_err() {
+                continue;
+            }
+            let probe = if matches!(driver, CcDriver::MsvcCl | CcDriver::ClangCl) {
                 Command::new(cand).arg("/?").output()
             } else {
                 Command::new(cand).arg("--version").output()
             };
-            if probe.is_ok_and(|o| {
-                o.status.success() || matches!(detect_driver(cand), CcDriver::MsvcCl)
-            }) {
-                let driver = detect_driver(cand);
-                validate_driver_std(driver, c_std)?;
+            if probe.is_ok_and(|o| o.status.success() || matches!(driver, CcDriver::MsvcCl)) {
                 return Ok(Some(Self {
                     bin: (*cand).to_owned(),
                     driver,
@@ -254,17 +281,22 @@ impl CcToolchain {
         opts: &CompileOpts<'_>,
     ) -> Result<Command, String> {
         validate_driver_std(self.driver, self.c_std)?;
-        if opts.opt.len() > MAX_CC_ARG_BYTES || opts.opt.chars().any(crate::is_control_or_invisible)
+        if opts.opt.len() > MAX_CC_ARG_BYTES
+            || opts.opt.starts_with('@')
+            || opts.opt.chars().any(crate::is_control_or_invisible)
         {
             return Err(
-                "Invalid optimization flag: oversized or contains control or invisible chars."
+                "Invalid optimization flag: oversized, response-file, or contains control or invisible chars."
                     .to_owned(),
             );
         }
         for flag in opts.extra_flags {
-            if flag.len() > MAX_CC_ARG_BYTES || flag.chars().any(crate::is_control_or_invisible) {
+            if flag.len() > MAX_CC_ARG_BYTES
+                || flag.starts_with('@')
+                || flag.chars().any(crate::is_control_or_invisible)
+            {
                 return Err(
-                    "Invalid extra compiler flag: oversized or contains control or invisible chars."
+                    "Invalid extra compiler flag: oversized, response-file, or contains control or invisible chars."
                         .to_owned(),
                 );
             }
@@ -274,6 +306,7 @@ impl CcToolchain {
                 || def.len() > MAX_CC_ARG_BYTES
                 || def.starts_with('-')
                 || def.starts_with('/')
+                || def.starts_with('@')
                 || def.chars().any(char::is_whitespace)
                 || def.chars().any(crate::is_control_or_invisible)
             {
@@ -284,7 +317,7 @@ impl CcToolchain {
             validate_cc_path(inc, "include directory")?;
         }
         for src in sources {
-            validate_cc_path(src, "source path")?;
+            validate_source_path(src)?;
         }
         validate_cc_path(output, "output path")?;
         let mut cmd = Command::new(&self.bin);
@@ -367,6 +400,9 @@ impl CcToolchain {
                         cmd.arg(src);
                     }
                 }
+                if in_cpp_mode {
+                    cmd.args(["-x", "none"]);
+                }
                 cmd.arg("-o").arg(output);
             }
             CcDriver::ClangCl => {
@@ -433,7 +469,7 @@ impl CcToolchain {
                     cmd.arg(format!("/Fo:{}", output.display()));
                 } else {
                     if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
-                        cmd.arg(format!("/Fo:{}/", parent.display()));
+                        cmd.arg(format_msvc_obj_dir_flag(parent));
                     }
                     cmd.arg(format!("/Fe:{}", output.display()));
                 }
@@ -503,7 +539,7 @@ impl CcToolchain {
                     cmd.arg(format!("/Fo:{}", output.display()));
                 } else {
                     if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
-                        cmd.arg(format!("/Fo:{}/", parent.display()));
+                        cmd.arg(format_msvc_obj_dir_flag(parent));
                     }
                     cmd.arg(format!("/Fe:{}", output.display()));
                 }
@@ -772,5 +808,63 @@ mod tests {
                     .is_err()
             );
         }
+    }
+
+    #[test]
+    fn cc_driver_guards_response_files_c23_candidates_cpp_mode_and_fo_sep() -> Result<(), String> {
+        assert!(CcToolchain::from_parts("@resp.txt", CStd::C11).is_err());
+        let gnu = CcToolchain::from_parts("clang", CStd::C11)?;
+        let out = Path::new("out");
+        for opts in [
+            CompileOpts {
+                opt: "@opt.rsp",
+                ..CompileOpts::default()
+            },
+            CompileOpts {
+                extra_flags: &["@flags.rsp"],
+                ..CompileOpts::default()
+            },
+            CompileOpts {
+                defines: &["@defs.rsp"],
+                ..CompileOpts::default()
+            },
+        ] {
+            assert!(gnu.build_command(&[], &[], out, &opts).is_err());
+        }
+        for bad_src in [Path::new("-x"), Path::new("@srcs.rsp")] {
+            assert!(
+                gnu.build_command(&[], &[bad_src], out, &CompileOpts::default())
+                    .is_err()
+            );
+        }
+
+        assert!(!candidate_bins(true, CStd::C23).contains(&"cl.exe"));
+        assert_eq!(
+            candidate_bins(true, CStd::C23).first(),
+            Some(&"clang-cl.exe")
+        );
+        assert!(candidate_bins(true, CStd::C11).contains(&"cl.exe"));
+        assert!(candidate_bins(true, CStd::Cpp23).contains(&"cl.exe"));
+
+        let gnu_cpp = CcToolchain::from_parts("clang++", CStd::Cpp23)?;
+        let cpp_args: Vec<_> = gnu_cpp
+            .build_command(&[], &[Path::new("mod.c")], out, &CompileOpts::default())?
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let o_pos = cpp_args
+            .iter()
+            .position(|a| a == "-o")
+            .ok_or_else(|| "missing -o flag".to_owned())?;
+        assert!(o_pos >= 5);
+        assert_eq!(
+            &cpp_args[o_pos - 5..o_pos],
+            &["-x", "c++", "mod.c", "-x", "none"]
+        );
+
+        assert_eq!(format_msvc_obj_dir_flag(Path::new("build")), "/Fo:build/");
+        assert_eq!(format_msvc_obj_dir_flag(Path::new("/")), "/Fo:/");
+        assert_eq!(format_msvc_obj_dir_flag(Path::new("C:\\")), "/Fo:C:\\");
+        Ok(())
     }
 }
