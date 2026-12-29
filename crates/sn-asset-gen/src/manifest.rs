@@ -118,7 +118,10 @@ pub fn validate_ident(ident: &str, label: &str, path: &str) -> Result<(), Diagno
             format!("{label} '{ident}' must match [a-z][a-z0-9_]*. "),
         ));
     }
-    if let Some(tok) = find_forbidden_crypto_token(ident) {
+    let pascal = to_pascal_case(ident);
+    if let Some(tok) =
+        find_forbidden_crypto_token(ident).or_else(|| find_forbidden_crypto_token(&pascal))
+    {
         return Err(Diagnostic::secret_leak(
             path,
             format!("{label} '{ident}' matches forbidden crypto token '{tok}'."),
@@ -175,6 +178,10 @@ fn parse_toml_string(raw: &str) -> Result<String, String> {
                 Some(other) => return Err(format!("Unsupported string escape '\\{other}'.")),
                 None => return Err("Trailing backslash in string literal.".to_owned()),
             }
+        } else if ch == '"' {
+            return Err("Unescaped quote inside basic string literal.".to_owned());
+        } else if ch.is_control() && ch != '\t' {
+            return Err("Raw control character forbidden in basic string literal.".to_owned());
         } else {
             out.push(ch);
         }
@@ -448,10 +455,13 @@ pub fn parse_manifest(src: &str, path_label: &str) -> Result<AssetsManifest, Dia
         }
         let out = expect_str(&table, "out", path_label)?;
         validate_safe_rel_path(&out).map_err(|e| Diagnostic::path_unsafe(path_label, e))?;
-        if !out.starts_with("src/gen/") || !out.ends_with(".sn") {
+        let out_file = out.rsplit('/').next().unwrap_or("");
+        if !out.starts_with("src/gen/") || !out.ends_with(".sn") || out_file.starts_with('.') {
             return Err(Diagnostic::invalid_spec(
                 path_label,
-                format!("Asset out '{out}' must reside under src/gen/ with '.sn' extension."),
+                format!(
+                    "Asset out '{out}' must reside under src/gen/ with a non-hidden '.sn' filename."
+                ),
             ));
         }
         if src == out {
@@ -460,10 +470,10 @@ pub fn parse_manifest(src: &str, path_label: &str) -> Result<AssetsManifest, Dia
                 "Asset src and out must differ.",
             ));
         }
-        if !seen_outs.insert(out.clone()) {
+        if !seen_outs.insert(out.to_ascii_lowercase()) {
             return Err(Diagnostic::invalid_spec(
                 path_label,
-                format!("Duplicate asset out path '{out}'."),
+                format!("Duplicate or case-colliding asset out path '{out}'."),
             ));
         }
         let max_u64 = expect_uint(&table, "max_rodata_bytes", path_label)?;
@@ -595,6 +605,38 @@ max_rodata_bytes = 1024
         let dup_out = SAMPLE.replace("src/gen/routes.sn", "src/gen/boot_lut.sn");
         assert_eq!(
             parse_manifest(&dup_out, "m").err().map(|d| d.code),
+            Some(DiagCode::AssetInvalidSpec)
+        );
+    }
+
+    #[test]
+    fn rejects_unescaped_quotes_controls_pascal_crypto_tokens_dot_sn_and_case_out_collisions() {
+        let multi_quote = SAMPLE.replace("\"boot_lut\"", "\"boot\" \"lut\"");
+        assert_eq!(
+            parse_manifest(&multi_quote, "m").err().map(|d| d.code),
+            Some(DiagCode::AssetInvalidSpec)
+        );
+        let raw_ctrl = SAMPLE.replace("\"boot_lut\"", "\"boot\x07lut\"");
+        assert_eq!(
+            parse_manifest(&raw_ctrl, "m").err().map(|d| d.code),
+            Some(DiagCode::AssetInvalidSpec)
+        );
+        for name in ["host_os_slab", "mcu_static_vault"] {
+            let m = SAMPLE.replace("\"boot_lut\"", &format!("\"{name}\""));
+            assert_eq!(
+                parse_manifest(&m, "m").err().map(|d| d.code),
+                Some(DiagCode::AssetSecretLeak),
+                "expected secret leak for {name}"
+            );
+        }
+        let dot_sn = SAMPLE.replace("src/gen/boot_lut.sn", "src/gen/.sn");
+        assert_eq!(
+            parse_manifest(&dot_sn, "m").err().map(|d| d.code),
+            Some(DiagCode::AssetInvalidSpec)
+        );
+        let case_dup = SAMPLE.replace("src/gen/routes.sn", "src/gen/Boot_Lut.sn");
+        assert_eq!(
+            parse_manifest(&case_dup, "m").err().map(|d| d.code),
             Some(DiagCode::AssetInvalidSpec)
         );
     }
