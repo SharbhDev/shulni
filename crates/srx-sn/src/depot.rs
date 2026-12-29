@@ -2,7 +2,7 @@
 //! crypto-exclusion wall, and `RP2350` offline image budgets (`Shulni ADR-0006`).
 
 use core::fmt;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::Read as _;
@@ -433,6 +433,17 @@ pub fn parse_c11_toolchain_pins(yaml_text: &str) -> Vec<(String, String)> {
     pins
 }
 
+fn collapse_c11_line_splices(input: &str) -> String {
+    let mut cur = input.to_owned();
+    loop {
+        let next = cur.replace("\\\n", "").replace("??/\n", "");
+        if next.len() == cur.len() {
+            return next;
+        }
+        cur = next;
+    }
+}
+
 /// Enforces the `Backend Tier 1` ISO C11 crypto-exclusion wall (`Shulni ADR-0006`).
 pub fn verify_tier1_c11_crypto_exclusion(source: &str) -> Result<(), DepotPolicyError> {
     let lower = source.to_ascii_lowercase();
@@ -442,11 +453,13 @@ pub fn verify_tier1_c11_crypto_exclusion(source: &str) -> Result<(), DepotPolicy
         .collect::<String>()
         .to_ascii_lowercase();
     let sanitized_lower = sanitize_lane_b_diff(source).to_ascii_lowercase();
+    let spliced_lower = collapse_c11_line_splices(&sanitized_lower);
     for marker in TIER1_CRYPTO_WALL_MARKERS {
         let marker_lower = marker.to_ascii_lowercase();
         if lower.contains(&marker_lower)
             || stripped_lower.contains(&marker_lower)
             || sanitized_lower.contains(&marker_lower)
+            || spliced_lower.contains(&marker_lower)
         {
             return Err(DepotPolicyError::CryptoExclusionViolation(
                 (*marker).to_owned(),
@@ -998,6 +1011,7 @@ pub(crate) fn validate_safe_rel_path(rel: &str) -> Result<(), String> {
 
 fn finalize_depot_entry(
     packages: &mut BTreeMap<String, DepotPkgEntry>,
+    seen_dir_names: &mut BTreeSet<String>,
     entry: DepotPkgEntry,
 ) -> Result<(), String> {
     if entry.name.is_empty() || entry.version.is_empty() {
@@ -1020,6 +1034,12 @@ fn finalize_depot_entry(
             entry.dir_name
         ));
     }
+    if entry.dir_name.eq_ignore_ascii_case(DEPOT_INDEX_FILE) {
+        return Err(format!(
+            "Depot dir_name collides with {DEPOT_INDEX_FILE}: '{}'.",
+            entry.dir_name
+        ));
+    }
     if entry.dir_name.starts_with('-')
         || entry.dir_name.starts_with('.')
         || entry.dir_name.ends_with('.')
@@ -1027,6 +1047,12 @@ fn finalize_depot_entry(
     {
         return Err(format!(
             "Unsafe depot dir_name rejected: '{}'.",
+            entry.dir_name
+        ));
+    }
+    if !seen_dir_names.insert(entry.dir_name.to_ascii_lowercase()) {
+        return Err(format!(
+            "Duplicate or case-colliding depot dir_name '{}' in sn.depot.yaml.",
             entry.dir_name
         ));
     }
@@ -1055,6 +1081,7 @@ pub fn parse_depot_index(yaml: &str) -> Result<DepotIndex, String> {
     let mut root_version = String::new();
     let mut seen_root_version = false;
     let mut packages = BTreeMap::new();
+    let mut seen_dir_names = BTreeSet::new();
     let mut cur: Option<DepotPkgEntry> = None;
     let mut seen_version = false;
     let mut seen_dir_name = false;
@@ -1107,7 +1134,7 @@ pub fn parse_depot_index(yaml: &str) -> Result<DepotIndex, String> {
         }
         if let Some(rest) = trimmed.strip_prefix("- name:") {
             if let Some(prev) = cur.take() {
-                finalize_depot_entry(&mut packages, prev)?;
+                finalize_depot_entry(&mut packages, &mut seen_dir_names, prev)?;
             }
             seen_version = false;
             seen_dir_name = false;
@@ -1173,7 +1200,7 @@ pub fn parse_depot_index(yaml: &str) -> Result<DepotIndex, String> {
         }
     }
     if let Some(prev) = cur.take() {
-        finalize_depot_entry(&mut packages, prev)?;
+        finalize_depot_entry(&mut packages, &mut seen_dir_names, prev)?;
     }
     if schema_version != 1 {
         return Err(format!(
@@ -2656,6 +2683,10 @@ mod tests {
             "srx_pqc\x1b[0m_sign",
             "ed25519\x1b(B_sign",
             "chacha20\r_poly1305",
+            "mlkem\\\n768",
+            "xwing\\\r\n_decap",
+            "srx_pqc_??/\nsign",
+            "ed25519_\\\\\n\nsign",
         ] {
             assert!(
                 matches!(
@@ -2725,6 +2756,24 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&pkg_dir);
         Ok(())
+    }
+
+    #[test]
+    fn parse_depot_index_rejects_index_reserved_and_duplicate_dir_names() {
+        let pin = crate::sha256::sha256_hex(b"valid-pin");
+        for bad_dir in ["sn.depot.yaml", "SN.DEPOT.YAML", "CON", "nul", "LPT1.pkg"] {
+            let y = format!(
+                "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"{bad_dir}\"\n    sha256: \"{pin}\"\n    mcu_ready: true\n"
+            );
+            assert!(
+                parse_depot_index(&y).is_err(),
+                "expected rejection for dir_name={bad_dir:?}"
+            );
+        }
+        let dup_dir = format!(
+            "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"shared\"\n    sha256: \"{pin}\"\n    mcu_ready: true\n  - name: \"b\"\n    version: \"0.1.0\"\n    dir_name: \"SHARED\"\n    sha256: \"{pin}\"\n    mcu_ready: true\n"
+        );
+        assert!(parse_depot_index(&dup_dir).is_err());
     }
 
     #[test]
