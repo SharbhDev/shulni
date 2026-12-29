@@ -17,6 +17,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const MAX_G2_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_HTTP_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_G2_SEEDS: usize = 64;
+const MAX_G2_DIAG_BYTES: usize = 2_048;
+const MAX_HTTP_HEADERS: usize = 128;
+const MAX_HTTP_CHUNKS: usize = 4_096;
+
+fn sanitize_g2_diag(raw: &str) -> String {
+    crate::scrub_terminal_text(raw.trim(), MAX_G2_DIAG_BYTES, true)
+}
 
 fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {
@@ -839,7 +846,7 @@ fn run_srx_sn_capture(bin: &Path, args: &[&str]) -> Result<String, String> {
         return Err(format!(
             "srx-sn {:?} failed: {}",
             args,
-            String::from_utf8_lossy(&out.stderr)
+            sanitize_g2_diag(&String::from_utf8_lossy(&out.stderr))
         ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -1159,7 +1166,7 @@ fn check_rust_compiler(
             return (false, format!("spawn rustc failed: {e}"));
         }
     };
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+    let stderr = sanitize_g2_diag(&String::from_utf8_lossy(&out.stderr));
     let _ = fs::remove_file(&file);
     let _ = fs::remove_file(&rmeta);
     if task.verifier == "sn_inv_01_reject" {
@@ -1216,8 +1223,8 @@ fn check_blood_compiler(
             return (false, format!("spawn blood failed: {e}"));
         }
     };
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    let stderr = sanitize_g2_diag(&String::from_utf8_lossy(&out.stderr));
+    let stdout = sanitize_g2_diag(&String::from_utf8_lossy(&out.stdout));
     let _ = fs::remove_dir_all(&pkg_dir);
     if task.verifier == "sn_inv_01_reject" {
         let ok = !out.status.success();
@@ -1320,11 +1327,17 @@ fn check_sn_compiler(
             Err(e) => return (false, format!("spawn srx-sn failed: {e}")),
         }
     };
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-    let diag = if !stderr.is_empty() { stderr } else { stdout };
+    let raw_stderr = String::from_utf8_lossy(&out.stderr);
+    let raw_stdout = String::from_utf8_lossy(&out.stdout);
+    let raw_diag = if !raw_stderr.trim().is_empty() {
+        raw_stderr.as_ref()
+    } else {
+        raw_stdout.as_ref()
+    };
+    let has_sn_inv_01 = raw_diag.contains("SN_INV_01");
+    let diag = sanitize_g2_diag(raw_diag);
     if task.verifier == "sn_inv_01_reject" {
-        let ok = !out.status.success() && diag.contains("SN_INV_01");
+        let ok = !out.status.success() && has_sn_inv_01;
         let detail = if ok {
             "rejected with SN_INV_01 as expected".to_owned()
         } else if out.status.success() {
@@ -1344,7 +1357,10 @@ fn parse_llama_chat_response(body: &str) -> Result<(String, u64, u64), String> {
     if let Some(err) = json_extract_string(body, "message")
         && body.contains("\"error\"")
     {
-        return Err(format!("llama-server error: {err}"));
+        return Err(format!(
+            "llama-server error: {}",
+            crate::scrub_terminal_text(&err, 512, true)
+        ));
     }
     let reply = json_extract_string(body, "content").unwrap_or_default();
     let p_tok = json_extract_u64(body, "prompt_tokens").unwrap_or(0);
@@ -2135,21 +2151,39 @@ fn parse_http_response(raw: &[u8]) -> Result<String, String> {
     let after_ver = status_line
         .strip_prefix("HTTP/1.1 ")
         .or_else(|| status_line.strip_prefix("HTTP/1.0 "))
-        .ok_or_else(|| format!("Malformed HTTP status line '{status_line}'."))?;
+        .ok_or_else(|| {
+            format!(
+                "Malformed HTTP status line '{}'.",
+                crate::scrub_terminal_text(status_line, 64, false)
+            )
+        })?;
     let status_digits = after_ver.split(' ').next().unwrap_or("");
     if status_digits.len() != 3 || !status_digits.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!("Malformed HTTP status code in '{status_line}'."));
+        return Err(format!(
+            "Malformed HTTP status code in '{}'.",
+            crate::scrub_terminal_text(status_line, 64, false)
+        ));
     }
-    let status = status_digits
-        .parse::<u16>()
-        .map_err(|e| format!("Bad HTTP status code '{status_digits}': {e}"))?;
+    let status = status_digits.parse::<u16>().map_err(|e| {
+        format!(
+            "Bad HTTP status code '{}': {e}",
+            crate::scrub_terminal_text(status_digits, 64, false)
+        )
+    })?;
     if !(200..=299).contains(&status) {
         return Err(format!("HTTP error status {status}."));
     }
 
     let mut is_chunked = false;
     let mut content_length: Option<usize> = None;
+    let mut header_count = 0usize;
     for raw_line in lines {
+        header_count += 1;
+        if header_count > MAX_HTTP_HEADERS {
+            return Err(format!(
+                "HTTP response exceeds {MAX_HTTP_HEADERS} header limit."
+            ));
+        }
         let line = raw_line.trim_end_matches('\r');
         let Some((name, val)) = line.split_once(':') else {
             continue;
@@ -2157,16 +2191,29 @@ fn parse_http_response(raw: &[u8]) -> Result<String, String> {
         let lower_name = name.trim().to_ascii_lowercase();
         let trimmed_val = val.trim();
         if lower_name == "transfer-encoding" {
-            if trimmed_val.to_ascii_lowercase().contains("chunked") {
-                is_chunked = true;
+            if is_chunked {
+                return Err("Duplicate Transfer-Encoding header.".to_owned());
             }
+            if !trimmed_val.eq_ignore_ascii_case("chunked") {
+                return Err(format!(
+                    "Unsupported Transfer-Encoding header '{}'.",
+                    crate::scrub_terminal_text(trimmed_val, 64, false)
+                ));
+            }
+            is_chunked = true;
         } else if lower_name == "content-length" {
             if trimmed_val.is_empty() || !trimmed_val.bytes().all(|b| b.is_ascii_digit()) {
-                return Err(format!("Invalid Content-Length header '{trimmed_val}'."));
+                return Err(format!(
+                    "Invalid Content-Length header '{}'.",
+                    crate::scrub_terminal_text(trimmed_val, 64, false)
+                ));
             }
-            let len = trimmed_val
-                .parse::<usize>()
-                .map_err(|e| format!("Bad Content-Length '{trimmed_val}': {e}"))?;
+            let len = trimmed_val.parse::<usize>().map_err(|e| {
+                format!(
+                    "Bad Content-Length '{}': {e}",
+                    crate::scrub_terminal_text(trimmed_val, 64, false)
+                )
+            })?;
             if (len as u64) > MAX_HTTP_RESPONSE_BYTES {
                 return Err(format!(
                     "HTTP Content-Length {len} exceeds {MAX_HTTP_RESPONSE_BYTES} byte limit."
@@ -2181,11 +2228,20 @@ fn parse_http_response(raw: &[u8]) -> Result<String, String> {
         }
     }
 
+    if is_chunked && content_length.is_some() {
+        return Err(
+            "Ambiguous HTTP response with both Transfer-Encoding and Content-Length.".to_owned(),
+        );
+    }
+
     let decoded = if is_chunked {
         decode_chunked_body(body_bytes)?
     } else if let Some(len) = content_length {
         if body_bytes.len() < len {
             return Err("Truncated HTTP response body (shorter than Content-Length).".to_owned());
+        }
+        if body_bytes.len() > len {
+            return Err("Trailing bytes after HTTP Content-Length body.".to_owned());
         }
         body_bytes[..len].to_vec()
     } else {
@@ -2198,16 +2254,55 @@ fn decode_chunked_body(mut data: &[u8]) -> Result<Vec<u8>, String> {
     let max_bytes = MAX_HTTP_RESPONSE_BYTES as usize;
     let mut out = Vec::new();
     let mut saw_terminator = false;
+    let mut chunk_count = 0usize;
     while let Some(pos) = data.windows(2).position(|w| w == b"\r\n") {
+        if chunk_count >= MAX_HTTP_CHUNKS {
+            return Err(format!(
+                "Chunked HTTP body exceeds {MAX_HTTP_CHUNKS} chunk limit."
+            ));
+        }
+        chunk_count += 1;
         let size_line = String::from_utf8_lossy(&data[..pos]);
         let size_hex = size_line.split(';').next().unwrap_or("").trim();
-        if size_hex.is_empty() || !size_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(format!("Bad chunk size '{size_hex}'."));
+        if size_hex.is_empty()
+            || size_hex.len() > 16
+            || !size_hex.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(format!(
+                "Bad chunk size '{}'.",
+                crate::scrub_terminal_text(size_hex, 32, false)
+            ));
         }
-        let size = usize::from_str_radix(size_hex, 16)
-            .map_err(|e| format!("Bad chunk size '{size_hex}': {e}"))?;
+        let size = usize::from_str_radix(size_hex, 16).map_err(|e| {
+            format!(
+                "Bad chunk size '{}': {e}",
+                crate::scrub_terminal_text(size_hex, 32, false)
+            )
+        })?;
         data = &data[pos + 2..];
         if size == 0 {
+            let mut trailer_lines = 0usize;
+            let mut terminated = false;
+            while let Some(tpos) = data.windows(2).position(|w| w == b"\r\n") {
+                if tpos == 0 {
+                    data = &data[2..];
+                    terminated = true;
+                    break;
+                }
+                trailer_lines += 1;
+                if trailer_lines > MAX_HTTP_HEADERS {
+                    return Err(format!(
+                        "Chunked HTTP trailer exceeds {MAX_HTTP_HEADERS} line limit."
+                    ));
+                }
+                data = &data[tpos + 2..];
+            }
+            if !terminated {
+                return Err("Unterminated chunked HTTP trailer.".to_owned());
+            }
+            if !data.is_empty() {
+                return Err("Trailing bytes after chunked HTTP terminator.".to_owned());
+            }
             saw_terminator = true;
             break;
         }
@@ -2930,5 +3025,55 @@ mod tests {
             escape_toml_path(Path::new("/tmp/a\nb\rc")),
             "/tmp/a\\nb\\rc"
         );
+    }
+
+    #[test]
+    fn http_parser_blocks_smuggling_trailers_and_g2_diag_scrubs_secrets() -> Result<(), String> {
+        assert_eq!(
+            parse_http_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi")?,
+            "hi"
+        );
+        assert_eq!(
+            parse_http_response(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n"
+            )?,
+            "hi"
+        );
+        for bad in [
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\n2\r\nhi\r\n0\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\nhi".as_slice(),
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhiX".as_slice(),
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n".as_slice(),
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\nextra".as_slice(),
+        ] {
+            assert!(
+                parse_http_response(bad).is_err(),
+                "expected rejection for {:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+
+        let dirty = concat!(
+            "\x1b[31merr\u{009B}2J\x1b]0;title\x07\u{202E}\u{FE0F} ",
+            "SRX-PQC-\rSK1:g2_cr ",
+            "Bea\x1b[32mrer g2_jwt ",
+            "SRX-SECRET:g2_sec",
+        );
+        let clean = sanitize_g2_diag(dirty);
+        for forbidden in [
+            "\x1b", "\u{009B}", "title", "\u{202E}", "\u{FE0F}", "\r", "g2_cr", "g2_jwt", "g2_sec",
+        ] {
+            assert!(
+                !clean.contains(forbidden),
+                "unexpected {forbidden:?} in {clean:?}"
+            );
+        }
+        assert_eq!(clean.matches("[REDACTED:K-INV-12]").count(), 3);
+
+        let huge = "é".repeat(MAX_G2_DIAG_BYTES);
+        let trunc = sanitize_g2_diag(&huge);
+        assert!(trunc.ends_with(" ... [truncated]"), "{trunc:?}");
+        Ok(())
     }
 }
