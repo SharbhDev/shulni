@@ -1281,3 +1281,93 @@ fn sn_dtn_beacon_wire_emit_verify_and_epoch_rotation() -> Result<(), CryptoError
     assert!(state.verify_beacon_wire(&wire_e2));
     Ok(())
 }
+
+#[test]
+fn sn_dtn_telemetry_write_summary_badge_into_matches_trinity_and_fails_closed()
+-> Result<(), CryptoError> {
+    use sn_sys::{
+        DTN_TRANSPORT_DISABLED, DTN_TRANSPORT_GATT, DTN_TRANSPORT_L2CAP_COC,
+        SN_DTN_TELEMETRY_BADGE_MAX_BYTES, SnDtnSpoolTelemetry,
+    };
+
+    let mut buf = [0xAAu8; SN_DTN_TELEMETRY_BADGE_MAX_BYTES];
+    assert_eq!(
+        SnDtnSpoolTelemetry::disabled().write_summary_badge_into(&mut buf),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        SnDtnSpoolTelemetry {
+            transport_mode: DTN_TRANSPORT_DISABLED,
+            queued_bundles: 1,
+            control_bundles: 0,
+            bulk_bundles: 0,
+            tombstones: 0,
+        }
+        .write_summary_badge_into(&mut buf),
+        Err(CryptoError::VerificationFailed)
+    );
+
+    let gatt = SnDtnSpoolTelemetry {
+        transport_mode: DTN_TRANSPORT_GATT,
+        queued_bundles: 4,
+        control_bundles: 1,
+        bulk_bundles: 2,
+        tombstones: 3,
+    };
+    let gatt_expected = b"[BLE:GATT] q=4 ctrl=1 bulk=2 tomb=3";
+    assert_eq!(
+        gatt.write_summary_badge_into(&mut buf[..gatt_expected.len() - 1]),
+        Err(CryptoError::BufferTooSmall)
+    );
+    assert!(buf.iter().all(|&b| b == 0xAA));
+    let n_gatt = gatt.write_summary_badge_into(&mut buf)?;
+    assert_eq!(&buf[..n_gatt], gatt_expected);
+
+    let l2cap = SnDtnSpoolTelemetry {
+        transport_mode: DTN_TRANSPORT_L2CAP_COC,
+        queued_bundles: 5,
+        control_bundles: 2,
+        bulk_bundles: 3,
+        tombstones: 1,
+    };
+    let n_l2cap = l2cap.write_summary_badge_into(&mut buf)?;
+    assert_eq!(&buf[..n_l2cap], b"[BLE:L2CAP] q=5 ctrl=2 bulk=3 tomb=1");
+
+    let max_valid = SnDtnSpoolTelemetry {
+        transport_mode: DTN_TRANSPORT_L2CAP_COC,
+        queued_bundles: u32::MAX,
+        control_bundles: 2_000_000_000,
+        bulk_bundles: 2_000_000_000,
+        tombstones: u32::MAX,
+    };
+    let n_max = max_valid.write_summary_badge_into(&mut buf)?;
+    assert_eq!(n_max, SN_DTN_TELEMETRY_BADGE_MAX_BYTES);
+    assert_eq!(
+        &buf[..n_max],
+        b"[BLE:L2CAP] q=4294967295 ctrl=2000000000 bulk=2000000000 tomb=4294967295"
+    );
+
+    assert_eq!(
+        SnDtnSpoolTelemetry {
+            transport_mode: DTN_TRANSPORT_GATT,
+            queued_bundles: 2,
+            control_bundles: 2,
+            bulk_bundles: 1,
+            tombstones: 0,
+        }
+        .write_summary_badge_into(&mut buf),
+        Err(CryptoError::VerificationFailed)
+    );
+    assert_eq!(
+        SnDtnSpoolTelemetry {
+            transport_mode: DTN_TRANSPORT_L2CAP_COC,
+            queued_bundles: u32::MAX,
+            control_bundles: u32::MAX,
+            bulk_bundles: 1,
+            tombstones: 0,
+        }
+        .write_summary_badge_into(&mut buf),
+        Err(CryptoError::VerificationFailed)
+    );
+    Ok(())
+}

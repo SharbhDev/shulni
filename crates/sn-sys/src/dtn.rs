@@ -50,6 +50,8 @@ pub const DTN_TRANSPORT_DISABLED: u8 = 0;
 pub const DTN_TRANSPORT_GATT: u8 = 1;
 /// BLE L2CAP CoC fast-path transport mode (`<= 1 MiB`).
 pub const DTN_TRANSPORT_L2CAP_COC: u8 = 2;
+/// Maximum UTF-8 byte length of a formatted DTN spool HUD summary badge.
+pub const SN_DTN_TELEMETRY_BADGE_MAX_BYTES: usize = 72;
 
 const DTN_HKDF_INFO_PREFIX: &[u8] = b"srx.sn.dtn.xwing.chacha20poly1305.v1";
 
@@ -160,6 +162,61 @@ impl SnDtnSpoolTelemetry {
         };
         val.validate()?;
         Ok(val)
+    }
+
+    fn write_u32_decimal(mut value: u32, out: &mut [u8]) -> Result<usize, CryptoError> {
+        let mut rev = [0u8; 10];
+        let mut len = 0usize;
+        loop {
+            rev[len] = b'0' + (value % 10) as u8;
+            len += 1;
+            value /= 10;
+            if value == 0 {
+                break;
+            }
+        }
+        if out.len() < len {
+            return Err(CryptoError::BufferTooSmall);
+        }
+        for i in 0..len {
+            out[i] = rev[len - 1 - i];
+        }
+        Ok(len)
+    }
+
+    /// Formats a fail-closed cross-Trinity DTN HUD summary badge into `out` without heap allocation.
+    ///
+    /// Returns `Err(CryptoError::VerificationFailed)` when disabled or invalid, and
+    /// `Err(CryptoError::BufferTooSmall)` if `out` cannot hold the formatted UTF-8 bytes.
+    pub fn write_summary_badge_into(&self, out: &mut [u8]) -> Result<usize, CryptoError> {
+        self.validate()?;
+        let prefix: &[u8] = match self.transport_mode {
+            DTN_TRANSPORT_GATT => b"[BLE:GATT] q=",
+            DTN_TRANSPORT_L2CAP_COC => b"[BLE:L2CAP] q=",
+            _ => return Err(CryptoError::VerificationFailed),
+        };
+        let mut scratch = [0u8; SN_DTN_TELEMETRY_BADGE_MAX_BYTES];
+        let mut pos = 0usize;
+        scratch[pos..pos + prefix.len()].copy_from_slice(prefix);
+        pos += prefix.len();
+        pos += Self::write_u32_decimal(self.queued_bundles, &mut scratch[pos..])?;
+        let ctrl_tag = b" ctrl=";
+        scratch[pos..pos + ctrl_tag.len()].copy_from_slice(ctrl_tag);
+        pos += ctrl_tag.len();
+        pos += Self::write_u32_decimal(self.control_bundles, &mut scratch[pos..])?;
+        let bulk_tag = b" bulk=";
+        scratch[pos..pos + bulk_tag.len()].copy_from_slice(bulk_tag);
+        pos += bulk_tag.len();
+        pos += Self::write_u32_decimal(self.bulk_bundles, &mut scratch[pos..])?;
+        let tomb_tag = b" tomb=";
+        scratch[pos..pos + tomb_tag.len()].copy_from_slice(tomb_tag);
+        pos += tomb_tag.len();
+        pos += Self::write_u32_decimal(self.tombstones, &mut scratch[pos..])?;
+        if out.len() < pos {
+            return Err(CryptoError::BufferTooSmall);
+        }
+        out[..pos].copy_from_slice(&scratch[..pos]);
+        Ok(pos)
     }
 }
 
