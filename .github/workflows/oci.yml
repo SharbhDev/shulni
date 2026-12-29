@@ -116,8 +116,12 @@ jobs:
           push: false
           tags: shulni-smoke:local
 
-      - name: Smoke-test container binary
-        run: docker run --rm shulni-smoke:local --help
+      - name: Smoke-test container binaries
+        run: |
+          docker run --rm shulni-smoke:local --help
+          docker run --rm --entrypoint /usr/local/bin/sn-lsp shulni-smoke:local --version
+          docker run --rm --entrypoint /usr/local/bin/sn-bridge shulni-smoke:local verify-abi
+          docker run --rm --entrypoint /usr/local/bin/sn-reg shulni-smoke:local --version
 
       - name: Build and push multi-arch OCI image
         id: push

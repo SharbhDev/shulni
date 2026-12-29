@@ -322,7 +322,9 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
 
 fn print_usage() {
     println!("Usage: cargo xtask release <dist|smoke|assemble|verify> [args]");
-    println!("  dist --triple <t> [--profile dist|release] [--out <dir>]");
+    println!(
+        "  dist --triple <t> [--profile dist|release] [--out <dir>] [--srx-sn-bin <path>] [--dry-run]"
+    );
     println!("  smoke --archive <path>");
     println!("  assemble [--out <dir>]");
     println!("  verify [--out <dir>] [--signers <path> --principal <id>]");
@@ -1333,7 +1335,16 @@ pub fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
 
 /// Emits a deterministic CycloneDX `1.6` SBOM JSON document covering all 6 workspace crates and archives.
 pub fn render_cyclonedx_1_6_sbom(version: &str, artifacts: &BTreeMap<String, Artifact>) -> String {
-    let crates: &[(&str, &str)] = &[
+    render_cyclonedx_1_6_sbom_for_repo(None, version, artifacts)
+}
+
+/// Emits a deterministic CycloneDX `1.6` SBOM JSON document filtered to present Rust crates and canonical `.sn` packages.
+pub fn render_cyclonedx_1_6_sbom_for_repo(
+    repo_root: Option<&Path>,
+    version: &str,
+    artifacts: &BTreeMap<String, Artifact>,
+) -> String {
+    const RUST_CRATES: &[(&str, &str)] = &[
         ("sn-base", "Apache-2.0 WITH LLVM-exception"),
         ("sn-sys", "Apache-2.0"),
         ("srx-sn", "Apache-2.0"),
@@ -1341,19 +1352,48 @@ pub fn render_cyclonedx_1_6_sbom(version: &str, artifacts: &BTreeMap<String, Art
         ("sn-bridge", "Apache-2.0"),
         ("sn-reg", "Apache-2.0"),
     ];
+    const CANONICAL_SN_PACKAGES: &[(&str, &str, &str)] = &[
+        (
+            "sn-base",
+            "stdlib/sn-base/sn.toml",
+            "Apache-2.0 WITH LLVM-exception",
+        ),
+        ("sn-bridge", "stdlib/sn-bridge/sn.toml", "Apache-2.0"),
+        ("sn-verify", "tools/sn-verify/sn.toml", "Apache-2.0"),
+        ("srx-sn", "compiler/srx-sn/sn.toml", "Apache-2.0"),
+    ];
     let esc_version = crate::json_escape(version);
     let mut comps = String::new();
-    for (idx, (name, lic)) in crates.iter().enumerate() {
-        if idx > 0 {
+    let mut emitted_any = false;
+    let mut push_comp = |entry: String| {
+        if emitted_any {
             comps.push_str(",\n");
         }
-        comps.push_str(&format!(
-            "    {{\"type\": \"library\", \"name\": \"{name}\", \"version\": \"{esc_version}\", \"purl\": \"pkg:cargo/{name}@{esc_version}\", \"licenses\": [{{\"license\": {{\"id\": \"{lic}\"}}}}]}}"
-        ));
+        comps.push_str(&entry);
+        emitted_any = true;
+    };
+    for (name, lic) in RUST_CRATES {
+        let present = match repo_root {
+            None => true,
+            Some(root) => is_real_file(&root.join("crates").join(name).join("Cargo.toml")),
+        };
+        if present {
+            push_comp(format!(
+                "    {{\"type\": \"library\", \"name\": \"{name}\", \"version\": \"{esc_version}\", \"purl\": \"pkg:cargo/{name}@{esc_version}\", \"licenses\": [{{\"license\": {{\"id\": \"{lic}\"}}}}]}}"
+            ));
+        }
+    }
+    if let Some(root) = repo_root {
+        for (name, manifest_rel, lic) in CANONICAL_SN_PACKAGES {
+            if is_real_file(&root.join(manifest_rel)) {
+                push_comp(format!(
+                    "    {{\"type\": \"library\", \"name\": \"shulni-{name}\", \"version\": \"{esc_version}\", \"purl\": \"pkg:generic/shulni/{name}@{esc_version}\", \"licenses\": [{{\"license\": {{\"id\": \"{lic}\"}}}}]}}"
+                ));
+            }
+        }
     }
     for a in artifacts.values() {
-        comps.push_str(",\n");
-        comps.push_str(&format!(
+        push_comp(format!(
             "    {{\"type\": \"file\", \"name\": \"{}\", \"version\": \"{esc_version}\", \"hashes\": [{{\"alg\": \"SHA-256\", \"content\": \"{}\"}}]}}",
             crate::json_escape(&a.name),
             crate::json_escape(&a.sha256)
@@ -1502,10 +1542,18 @@ fn cmd_assemble(repo_root: &Path, args: &[String]) -> Result<(), String> {
         i += 1;
     }
     let out_dir = out_dir_opt.unwrap_or_else(|| repo_root.join("dist").join(format!("v{version}")));
-    assemble_dir(&version, &out_dir)
+    assemble_dir_in_repo(Some(repo_root), &version, &out_dir)
 }
 
 pub fn assemble_dir(version: &str, out_dir: &Path) -> Result<(), String> {
+    assemble_dir_in_repo(None, version, out_dir)
+}
+
+pub fn assemble_dir_in_repo(
+    repo_root: Option<&Path>,
+    version: &str,
+    out_dir: &Path,
+) -> Result<(), String> {
     validate_version(version)?;
     reject_symlink_ancestors(out_dir)?;
     fs::create_dir_all(out_dir).map_err(|e| format!("Cannot create {}: {e}", out_dir.display()))?;
@@ -1553,7 +1601,7 @@ pub fn assemble_dir(version: &str, out_dir: &Path) -> Result<(), String> {
     write_file_mkp(&out_dir.join(format!("channel-{channel}.json")), &feed)?;
 
     let sbom_name = format!("shulni-v{version}.cdx.json");
-    let sbom = render_cyclonedx_1_6_sbom(version, &artifacts);
+    let sbom = render_cyclonedx_1_6_sbom_for_repo(repo_root, version, &artifacts);
     let sbom_path = out_dir.join(&sbom_name);
     write_file_mkp(&sbom_path, &sbom)?;
     let sbom_sha =
@@ -2116,6 +2164,82 @@ mod tests {
         assert!(cmd_dist(&root, &dup_args).is_err());
 
         let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn sbom_for_repo_includes_canonical_sn_packages_and_drops_retired_oracles() -> Result<(), String>
+    {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let root = env::temp_dir().join(format!(
+            "sn-rel-sbom-repo-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        for rel in [
+            "crates/sn-sys/Cargo.toml",
+            "crates/sn-lsp/Cargo.toml",
+            "crates/sn-bridge/Cargo.toml",
+            "crates/sn-reg/Cargo.toml",
+            "stdlib/sn-base/sn.toml",
+            "stdlib/sn-bridge/sn.toml",
+            "tools/sn-verify/sn.toml",
+            "compiler/srx-sn/sn.toml",
+        ] {
+            let p = root.join(rel);
+            if let Some(parent) = p.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            fs::write(&p, "name = \"stub\"\n").map_err(|e| e.to_string())?;
+        }
+        let sbom = render_cyclonedx_1_6_sbom_for_repo(Some(&root), "0.4.0", &BTreeMap::new());
+        let _ = fs::remove_dir_all(&root);
+        assert!(!sbom.contains("pkg:cargo/srx-sn@"));
+        assert!(!sbom.contains("pkg:cargo/sn-base@"));
+        for expected in [
+            "pkg:cargo/sn-sys@0.4.0",
+            "pkg:cargo/sn-lsp@0.4.0",
+            "pkg:cargo/sn-bridge@0.4.0",
+            "pkg:cargo/sn-reg@0.4.0",
+            "pkg:generic/shulni/sn-base@0.4.0",
+            "Apache-2.0 WITH LLVM-exception",
+            "pkg:generic/shulni/sn-bridge@0.4.0",
+            "pkg:generic/shulni/sn-verify@0.4.0",
+            "pkg:generic/shulni/srx-sn@0.4.0",
+        ] {
+            assert!(sbom.contains(expected), "missing {expected} in {sbom}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sbom_for_empty_repo_with_artifact_has_no_leading_comma() -> Result<(), String> {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let root = env::temp_dir().join(format!(
+            "sn-rel-sbom-empty-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let mut artifacts = BTreeMap::new();
+        let name = "shulni-v0.4.0-x86_64-unknown-linux-gnu.tar.gz".to_owned();
+        artifacts.insert(
+            name.clone(),
+            Artifact {
+                name,
+                target: "x86_64-unknown-linux-gnu".to_owned(),
+                bytes: 128,
+                sha256: "deadbeef".to_owned(),
+            },
+        );
+        let sbom = render_cyclonedx_1_6_sbom_for_repo(Some(&root), "0.4.0", &artifacts);
+        let _ = fs::remove_dir_all(&root);
+        assert!(
+            sbom.contains("\"components\": [\n    {\"type\": \"file\""),
+            "unexpected components prefix: {sbom}"
+        );
         Ok(())
     }
 }
