@@ -655,4 +655,31 @@ mod tests {
         assert!(g.knight_count() >= 4);
         assert!(g.mutator_active());
     }
+
+    #[test]
+    fn forge_climb_initializes_jumps_mutates_and_renders() {
+        use crate::core::climb::ClimbGame;
+        use crate::core::protocol::{GAME_ID_CLIMB, IN_BOARD, IN_SWAP, InputState};
+        use crate::core::sim::FlagshipGame;
+        let mut e = match FlagshipEngine::new(ShulniWorld, GAME_ID_CLIMB, 20_813, 960, 540, 0) {
+            Ok(x) => x,
+            Err(_) => panic!("climb init failed"),
+        };
+        assert_eq!(e.tick(16_667), RC_OK);
+        assert!(e.render().is_ok_and(|n| n > 1_000));
+
+        let mut g = ClimbGame::new(ShulniWorld, 20_813, 0, 0);
+        let mut aud = Vec::new();
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_SWAP | IN_BOARD,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        assert!(g.vy() > 0.0);
+        assert!(g.barrel_count() >= 1);
+        assert!(g.mutator_active());
+    }
 }

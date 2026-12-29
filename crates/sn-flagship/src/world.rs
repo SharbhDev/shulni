@@ -1,11 +1,11 @@
 //! Shulni-specific `WorldPack` (`forge` foundry runner + `crucible` 8x8 Match-3).
 
 use crate::core::sim::{
-    BomberMutator, BowlMutator, BreakerMutator, CrossMutator, CycleMutator, DefendMutator,
-    DigMutator, DriftMutator, GolfMutator, HockeyMutator, HopMutator, InvadeMutator, JoustMutator,
-    LanderMutator, Match3Mutator, MazeMutator, MeteorMutator, MissileMutator, PinballMutator,
-    PoolMutator, RollMutator, RunnerMutator, StackMutator, StarMutator, TankMutator, TowerMutator,
-    ViperMutator, VortexMutator, WorldOptics, WorldPack,
+    BomberMutator, BowlMutator, BreakerMutator, ClimbMutator, CrossMutator, CycleMutator,
+    DefendMutator, DigMutator, DriftMutator, GolfMutator, HockeyMutator, HopMutator, InvadeMutator,
+    JoustMutator, LanderMutator, Match3Mutator, MazeMutator, MeteorMutator, MissileMutator,
+    PinballMutator, PoolMutator, RollMutator, RunnerMutator, StackMutator, StarMutator,
+    TankMutator, TowerMutator, ViperMutator, VortexMutator, WorldOptics, WorldPack,
 };
 
 /// Clean-room Shulni biome definitions for `forge` and `crucible`.
@@ -125,6 +125,10 @@ impl WorldPack for ShulniWorld {
         "FORGE JOUST"
     }
 
+    fn climb_title(self) -> &'static str {
+        "FORGE CLIMB"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
@@ -235,6 +239,10 @@ impl WorldPack for ShulniWorld {
 
     fn joust_mutator(self) -> JoustMutator {
         JoustMutator::SlagThermal
+    }
+
+    fn climb_mutator(self) -> ClimbMutator {
+        ClimbMutator::SlagShield
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -417,6 +425,10 @@ impl WorldPack for ShulniWorld {
 
     fn joust_caption_start(self) -> &'static str {
         "A/D steer, Space/W flaps wings, S dives, B triggers Slag Thermal."
+    }
+
+    fn climb_caption_start(self) -> &'static str {
+        "A/D run girders, W/S climb ladders, Space jumps barrels, B fires Slag Shield."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

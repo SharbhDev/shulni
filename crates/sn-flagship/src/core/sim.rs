@@ -311,6 +311,17 @@ pub enum JoustMutator {
     PrismDive,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Girder Climb.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClimbMutator {
+    /// Sharbh `climb`: `B` activates `3.5s` neon hammer smash aura + invulnerability.
+    CedarHammer,
+    /// Shulni `slagclimb`: `B` triggers `3.8s` heat shield vaporizing nearby barrels + 2x jump bonus.
+    SlagShield,
+    /// Prangri `prismclimb`: `B` activates `3.4s` lift boost and faster ladder climb.
+    PrismLift,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -341,6 +352,7 @@ pub trait WorldPack: Copy {
     fn dig_title(self) -> &'static str;
     fn defend_title(self) -> &'static str;
     fn joust_title(self) -> &'static str;
+    fn climb_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -369,6 +381,7 @@ pub trait WorldPack: Copy {
     fn dig_mutator(self) -> DigMutator;
     fn defend_mutator(self) -> DefendMutator;
     fn joust_mutator(self) -> JoustMutator;
+    fn climb_mutator(self) -> ClimbMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -410,6 +423,7 @@ pub trait WorldPack: Copy {
     fn dig_caption_start(self) -> &'static str;
     fn defend_caption_start(self) -> &'static str;
     fn joust_caption_start(self) -> &'static str;
+    fn climb_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 
     /// Per-world cinema optics palette (`Sharbh` Legacy cyan, `Shulni` Ares crimson, `Prangri` ISO silver).

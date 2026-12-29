@@ -56,3 +56,5 @@ kata: 27-colonist-drop-bonus|developer|beginner|rustc_test|main.rs|computes_colo
 hint: 27-colonist-drop-bonus|Sum conditional 500 bonuses plus intact_colonists.min(10) * 100.
 kata: 28-egg-pickup-streak|developer|beginner|rustc_test|main.rs|scores_egg_pickup_streak_with_cap|Score Egg Pickup Streak|Return 0, 250, 500, 750, or 1000 for egg pickup streak 0, 1, 2, 3, or 4+.
 hint: 28-egg-pickup-streak|Match streak on 0, 1, 2, 3, and _ => 1_000.
+kata: 29-barrel-jump-bonus|developer|beginner|rustc_test|main.rs|scores_barrel_jump_combo_with_cap|Score Barrel Jump Combo|Return 0, 100, 300, 500, or 800 for barrel jump streak 0, 1, 2, 3, or 4+.
+hint: 29-barrel-jump-bonus|Match streak on 0, 1, 2, 3, and _ => 800.
