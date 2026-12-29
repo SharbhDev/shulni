@@ -82,12 +82,13 @@ void main(){
   vec3 col;
   if(uSkyMode<0.5){
     float elev=clamp(rd.y,0.0,1.0);
-    vec3 zen=mix(fogL*0.18,vec3(0.006,0.014,0.042),0.78);
-    vec3 hor=mix(fogL*0.85,lcL*0.22,0.35);
-    vec3 horCol=hor+mix(fogL*0.65,lcL*0.36,0.42)*0.52;
+    vec3 zen=mix(fogL*0.18,vec3(0.004,0.009,0.028),0.82);
+    vec3 hor=mix(fogL*0.48+vec3(0.006,0.014,0.032),lcL*0.075,0.24);
+    vec3 horCol=hor+mix(vec3(0.012,0.028,0.062),lcL*0.12,0.30)*0.42;
+    vec3 deckFog=vec3(0.006,0.011,0.024)+fogL*0.30;
     col=mix(hor,zen,pow(elev,0.46));
-    float band=exp(-pow(rd.y*8.5,2.0));
-    col+=mix(fogL*0.65,lcL*0.36,0.42)*band*0.52;
+    float band=exp(-pow(rd.y*9.5,2.0));
+    col+=mix(vec3(0.012,0.028,0.062),lcL*0.12,0.30)*band*0.42;
     if(rd.y>0.01){
       vec2 cuv=rd.xz/(rd.y+0.24)*1.3+vec2(uTime*0.016,uTime*0.005);
       float cl=smoothstep(0.46,0.80,fbm(cuv));
@@ -98,35 +99,39 @@ void main(){
     float sun=pow(max(dot(rd,L),0.0),96.0);
     float glow=pow(max(dot(rd,L),0.0),8.0);
     col+=lcL*(sun*2.4+glow*0.22);
-    if(rd.y>=0.0&&rd.y<0.13){
-      float az=atan(rd.z,rd.x)*3.82+12.0;
+    if(rd.y>=0.0&&rd.y<0.19){
+      float azF=atan(rd.z,rd.x)*11.0+4.7;
+      float bF=floor(azF);
+      float bhF=(0.022+0.145*pow(h(vec2(bF,5.3)),2.2))*step(0.32,h(vec2(bF,9.1)));
+      if(rd.y<bhF)col=mix(horCol,vec3(0.010,0.016,0.030),0.68);
+      float az=atan(rd.z,rd.x)*14.0+12.0;
       float bid=floor(az);
-      float bh=(0.018+0.085*pow(h(vec2(bid,3.1)),1.8))*step(0.28,h(vec2(bid,7.7)));
+      float bh=(0.016+0.115*pow(h(vec2(bid,3.1)),1.9))*step(0.24,h(vec2(bid,7.7)));
       if(rd.y<bh){
-        float wx=step(0.18,fract(az))*step(fract(az),0.82);
-        float wy=step(0.20,fract(rd.y*160.0));
-        float wh=h(vec2(floor(az*4.0),floor(rd.y*160.0)));
-        float win=step(0.62,wh)*wx*wy;
+        float wx=step(0.22,fract(az))*step(fract(az),0.78)*step(0.32,fract(az*5.0));
+        float wy=step(0.34,fract(rd.y*220.0));
+        float wh=h(vec2(floor(az*5.0),floor(rd.y*220.0)));
+        float win=step(0.64,wh)*wx*wy;
         vec3 wc=mix(vec3(1.0,0.52,0.16),vec3(0.16,0.78,1.0),step(0.84,wh));
-        vec3 bcol=vec3(0.008,0.011,0.018)+wc*win*0.72;
-        col=mix(horCol,bcol,smoothstep(0.0,0.025,rd.y));
+        vec3 bcol=vec3(0.006,0.009,0.016)+wc*win*0.68;
+        col=mix(bcol,deckFog*1.35,exp(-rd.y*32.0)*0.40);
       }
     }
-    if(rd.y<-0.002){
+    if(rd.y<0.0){
       float flY=min(uEye.y-16.0,-5.0);
       float t=clamp((flY-uEye.y)/min(rd.y,-0.015),0.0,260.0);
       vec2 gp=uEye.xz+rd.xz*t;
       vec2 gf=abs(fract(gp*0.20)-0.5);
-      float gl=smoothstep(0.032,0.004,min(gf.x,gf.y))*smoothstep(-0.02,-0.16,rd.y);
+      float gl=smoothstep(0.030,0.004,min(gf.x,gf.y))*smoothstep(-0.015,-0.14,rd.y);
       vec2 ci=floor(gp*0.38);
       vec2 cf=fract(gp*0.38)-0.5;
       float ch=h(ci);
-      float dotL=smoothstep(0.24,0.04,length(cf))*step(0.945,ch);
+      float dotL=smoothstep(0.22,0.04,length(cf))*step(0.945,ch);
       float tw=0.65+0.35*sin(uTime*2.4+ch*80.0);
       vec3 winC=mix(vec3(1.0,0.48,0.14),vec3(0.14,0.72,1.0),step(0.972,ch));
-      vec3 deck=vec3(0.006,0.008,0.014)+vec3(0.02,0.055,0.09)*gl*0.65+winC*dotL*tw*0.95;
-      float vis=exp(-t*0.011)*smoothstep(-0.002,-0.14,rd.y);
-      col=mix(horCol,deck,vis);
+      vec3 deck=vec3(0.004,0.006,0.012)+vec3(0.018,0.052,0.088)*gl*0.65+winC*dotL*tw*0.92;
+      float vis=exp(-t*0.009)*smoothstep(0.0,-0.10,rd.y);
+      col=mix(deckFog,deck,vis);
     }
   }else if(uSkyMode<1.5){
     vec2 suv=rd.xy/(abs(rd.z)+0.85)*2.4;
@@ -289,7 +294,7 @@ void main(){
   vec3 V=normalize(uEye-vW);
   float shMask=1.0;
   float edge=clamp(length(fwidth(vN))*2.0,0.0,1.0);
-  float aa=1.0-smoothstep(0.03,0.14,length(fwidth(vW.xz)));
+  float aa=1.0-smoothstep(0.012,0.055,length(fwidth(vW)));
   if(pid!=10&&pid!=1&&pid!=3){
     rough=max(rough-edge*0.10,0.04);
     base*=1.0+edge*0.14*(0.35+metal*0.65);
@@ -314,12 +319,12 @@ void main(){
     rough=mix(rough,0.025,pud);
     cc=max(cc,pud*0.96);
   }else if(pid==2){
-    float br=mix(0.95,0.90+0.10*sin(vW.x*42.0+vW.z*34.0),aa);
+    float br=mix(0.98,0.94+0.06*sin(vW.x*52.0+vW.z*38.0),aa);
     float bn=sin(vW.x*88.0+vW.z*64.0);
-    float sm=smoothstep(0.94,0.99,abs(sin(vW.y*6.28)))+smoothstep(0.95,0.99,abs(sin(vW.z*1.8)));
-    N=normalize(N+vec3(bn*0.045*aa,0.0,-bn*0.045*aa));
-    base*=br*mix(1.0,0.52,min(sm,1.0));
-    rough=clamp(rough+(br-0.95)*0.65,0.10,0.42);
+    float sm=smoothstep(0.975,0.996,abs(sin(vW.z*1.6)));
+    N=normalize(N+vec3(bn*0.022*aa,0.0,-bn*0.022*aa));
+    base*=br*mix(1.0,0.84,sm*aa);
+    rough=clamp(rough+(br-0.97)*0.5,0.10,0.38);
   }else if(pid==3){
     float wv=mix(0.96,0.92+0.08*sin(vW.x*64.0)*cos(vW.z*64.0),aa);
     float wn=sin(vW.x*90.0)*cos(vW.z*90.0);
