@@ -301,6 +301,12 @@ fn redact_forbidden_marker_spans(input: &str) -> String {
                         }
                     });
                 marker_len + end_rel
+            } else if marker == "Bearer "
+                && (find_bearer_prefix(after).is_some_and(|(p, _)| p == 0)
+                    || starts_with_ignore_ascii_case(after, "BEGIN PRIVATE KEY")
+                    || starts_with_ignore_ascii_case(after, "-----BEGIN "))
+            {
+                marker_len
             } else {
                 let end_rel = after
                     .find(|c: char| {
@@ -1594,6 +1600,24 @@ mod tests {
             scrub_all_secret_markers("tok_cli_bearer Bearer  multi_tok"),
             "tok_cli_bearer [REDACTED:K-INV-12]"
         );
+        for (sample, leak) in [
+            ("Authorization: Bearer Bearer real_secret", "real_secret"),
+            (
+                "Authorization: Bearer -----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----",
+                "MIIE",
+            ),
+        ] {
+            let s1 = scrub_all_secret_markers(sample);
+            assert!(
+                !s1.contains(leak) && s1.contains("[REDACTED:"),
+                "scrub_all_secret_markers leaked {leak:?} in {s1:?}"
+            );
+            let s2 = redact_forbidden_marker_spans(sample);
+            assert!(
+                !s2.contains(leak) && s2.contains("[REDACTED:"),
+                "redact_forbidden_marker_spans leaked {leak:?} in {s2:?}"
+            );
+        }
 
         let r1 = j
             .record_step_redacted("emit", "k1", "tok=sk-live12345 ok", None)

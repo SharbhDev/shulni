@@ -4941,8 +4941,7 @@ pub(crate) fn redact_secret_spans_impl(raw: &str, strip_plain: bool) -> String {
             } else {
                 rest.len()
             }
-        } else if strip_plain
-            && prefix == "Bearer "
+        } else if prefix == "Bearer "
             && (find_bearer_prefix(after_prefix).is_some_and(|(p, _)| p == 0)
                 || after_prefix.starts_with("-----BEGIN "))
         {
@@ -5377,6 +5376,11 @@ mod tests {
                 } else {
                     rest.len()
                 }
+            } else if prefix == "Bearer "
+                && (find_bearer_prefix(after_prefix).is_some_and(|(p, _)| p == 0)
+                    || after_prefix.starts_with("-----BEGIN "))
+            {
+                rel_start + prefix_len
             } else {
                 let stop = after_prefix
                     .find(|c: char| {
@@ -5523,6 +5527,18 @@ mod tests {
         );
         assert!(scrub_source_map_for_diagnostics("Authorization: bearer\tsecret_tok").is_err());
         assert!(scrub_source_map_for_diagnostics("Authorization: Bearer  secret_tok").is_err());
+        let chained = redact_secret_spans("Authorization: Bearer Bearer real_secret");
+        assert!(
+            !chained.contains("real_secret") && chained.contains("[REDACTED:K-INV-12]"),
+            "leaked in {chained:?}"
+        );
+        let chained_pem = redact_secret_spans(
+            "Authorization: Bearer -----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----",
+        );
+        assert!(
+            !chained_pem.contains("MIIE") && chained_pem.contains("[REDACTED:K-INV-12]"),
+            "leaked in {chained_pem:?}"
+        );
     }
 
     #[test]
