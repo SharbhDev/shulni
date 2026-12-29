@@ -1228,14 +1228,25 @@ pub fn load_depot_index(depot_dir: &Path) -> Result<DepotIndex, String> {
     parse_depot_index(&raw)
 }
 
+const MAX_LOCK_MODULES: usize = 4_096;
+
 fn finalize_lock_module(
     records: &mut Vec<(String, String)>,
     path: Option<String>,
     sha: Option<String>,
 ) -> Result<(), String> {
+    if records.len() >= MAX_LOCK_MODULES {
+        return Err(format!(
+            "sn.lock exceeds maximum module count ({MAX_LOCK_MODULES})."
+        ));
+    }
     let rel_path = path
         .filter(|p| !p.is_empty())
         .ok_or_else(|| "sn.lock [[module]] block missing path field.".to_owned())?;
+    validate_manifest_dep_path_syntax(&rel_path)?;
+    if records.iter().any(|(existing, _)| existing == &rel_path) {
+        return Err(format!("Duplicate module path '{rel_path}' in sn.lock."));
+    }
     let expected_sha = sha.ok_or_else(|| {
         format!("sn.lock [[module]] block for '{rel_path}' missing sha256 field.")
     })?;
@@ -1267,6 +1278,12 @@ pub fn compute_materialized_bundle_sha256(
     let lock_sha256 = crate::sha256::sha256_hex(&lock_bytes);
     let lock_text =
         std::str::from_utf8(&lock_bytes).map_err(|e| format!("sn.lock is not valid UTF-8: {e}"))?;
+    if lock_text
+        .chars()
+        .any(|c| !matches!(c, '\n' | '\r' | '\t') && (c.is_control() || is_bidi_or_invisible(c)))
+    {
+        return Err("sn.lock contains disallowed control or invisible characters.".to_owned());
+    }
 
     let mut lock_schema = 0u32;
     let mut seen_schema = false;
@@ -1280,6 +1297,8 @@ pub fn compute_materialized_bundle_sha256(
     let mut in_module = false;
     let mut cur_path: Option<String> = None;
     let mut cur_sha: Option<String> = None;
+    let mut cur_name_seen = false;
+    let mut cur_imports_seen = false;
 
     for raw_line in lock_text.lines() {
         let line = raw_line.trim();
@@ -1293,6 +1312,8 @@ pub fn compute_materialized_bundle_sha256(
             in_module = true;
             cur_path = None;
             cur_sha = None;
+            cur_name_seen = false;
+            cur_imports_seen = false;
             continue;
         }
         if !in_module {
@@ -1321,6 +1342,8 @@ pub fn compute_materialized_bundle_sha256(
                 }
                 seen_manifest_sha = true;
                 lock_manifest_sha = unquote_depot_yaml(rest);
+            } else {
+                return Err(format!("Unexpected line in sn.lock header: '{line}'."));
             }
         } else if let Some(rest) = line.strip_prefix("path =") {
             if cur_path.is_some() {
@@ -1332,6 +1355,20 @@ pub fn compute_materialized_bundle_sha256(
                 return Err("Duplicate sha256 field in sn.lock [[module]] block.".to_owned());
             }
             cur_sha = Some(unquote_depot_yaml(rest));
+        } else if line.strip_prefix("name =").is_some() {
+            if cur_name_seen {
+                return Err("Duplicate name field in sn.lock [[module]] block.".to_owned());
+            }
+            cur_name_seen = true;
+        } else if line.strip_prefix("imports =").is_some() {
+            if cur_imports_seen {
+                return Err("Duplicate imports field in sn.lock [[module]] block.".to_owned());
+            }
+            cur_imports_seen = true;
+        } else {
+            return Err(format!(
+                "Unexpected line in sn.lock [[module]] block: '{line}'."
+            ));
         }
     }
     if in_module {
@@ -2907,5 +2944,62 @@ mod tests {
         let emoji_src = "pub fn greet() -> Str { \"ok\u{200D}\u{FE0F}\" }\n";
         assert_eq!(find_forbidden_source_unicode(emoji_src), None);
         assert!(crate::frontend::lex_token_count("emoji.sn", emoji_src).is_ok());
+    }
+
+    #[test]
+    fn compute_materialized_bundle_sha256_rejects_unknown_lock_lines_and_invisibles()
+    -> Result<(), String> {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let pkg_dir =
+            std::env::temp_dir().join(format!("srx-sn-lock-strict-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(pkg_dir.join("src")).map_err(|e| e.to_string())?;
+        let manifest = "[package]\nname = \"a\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n";
+        let lib_src = "pub fn id(x: U64) -> U64 { x }\n";
+        let m_sha = crate::sha256::sha256_hex(manifest.as_bytes());
+        let l_sha = crate::sha256::sha256_hex(lib_src.as_bytes());
+        fs::write(pkg_dir.join("sn.toml"), manifest).map_err(|e| e.to_string())?;
+        fs::write(pkg_dir.join("src/lib.sn"), lib_src).map_err(|e| e.to_string())?;
+
+        let valid_lock = format!(
+            "schema_version = 1\npackage_name = \"a\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{m_sha}\"\n\n[[module]]\nname = \"a\"\npath = \"src/lib.sn\"\nsha256 = \"{l_sha}\"\nimports = []\n"
+        );
+        fs::write(pkg_dir.join("sn.lock"), &valid_lock).map_err(|e| e.to_string())?;
+        assert!(
+            compute_materialized_bundle_sha256(&pkg_dir, "a", "0.1.0", "src/lib.sn", true).is_ok()
+        );
+
+        let bad_locks = [
+            // Unknown top-level key
+            format!(
+                "schema_version = 1\npackage_name = \"a\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{m_sha}\"\ninjected = \"1\"\n\n[[module]]\nname = \"a\"\npath = \"src/lib.sn\"\nsha256 = \"{l_sha}\"\nimports = []\n"
+            ),
+            // Unknown [[module]] key
+            format!("{valid_lock}extra = \"1\"\n"),
+            // Duplicate name inside [[module]]
+            format!("{valid_lock}name = \"dup\"\n"),
+            // Duplicate imports inside [[module]]
+            format!("{valid_lock}imports = []\n"),
+            // Invisible/BiDi/Tag/control chars in comment
+            format!("{valid_lock}# \u{202E}bidi\n"),
+            format!("{valid_lock}# \u{E0041}tag\n"),
+            format!("{valid_lock}# \x1b[31m\n"),
+            // Duplicate external [[module]] path outside src/
+            format!(
+                "{valid_lock}\n[[module]]\nname = \"dep\"\npath = \"../dep/src/lib.sn\"\nsha256 = \"{l_sha}\"\nimports = []\n\n[[module]]\nname = \"dep2\"\npath = \"../dep/src/lib.sn\"\nsha256 = \"{l_sha}\"\nimports = []\n"
+            ),
+        ];
+        for bad in &bad_locks {
+            fs::write(pkg_dir.join("sn.lock"), bad).map_err(|e| e.to_string())?;
+            assert!(
+                compute_materialized_bundle_sha256(&pkg_dir, "a", "0.1.0", "src/lib.sn", true)
+                    .is_err(),
+                "expected rejection for lock:\n{bad}"
+            );
+        }
+        let _ = fs::remove_dir_all(&pkg_dir);
+        Ok(())
     }
 }
