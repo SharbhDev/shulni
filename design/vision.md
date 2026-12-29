@@ -21,10 +21,12 @@ Peer-reviewed evidence ([`10.1109/TSE.2023.3267446`](https://doi.org/10.1109/TSE
 
 ## 3. SWOT Analysis
 
+See the [compiler status table](./roadmap.md#1-compiler-status) for live features and planned work.
+
 | Quadrant | Evidence-Backed Assessment |
 | :--- | :--- |
 | **Strengths** | Co-designed with `Prangri` and opt-in Sharbh leaf seams; `Apache-2.0` zero-dep pure-Rust compiler (`sn-base`: `LLVM-exception`); dual hardware floor (`<= 32 MiB` SBC and `<= 256 KiB` `RP2350` SRAM); compile-time `SN-INV-01` `Secret<T>` opacity; portable strict ISO C11 (`Backend Tier 1`) plus `WASI 0.3` (`Backend Tier 2`). |
-| **Weaknesses** | Physical `G2`/HW probes (`SN-DEF-007`) and full `Stage 2a==2b` self-host (`SN-DEF-008`) remain open (`sn-lsp`, `sn-bridge`, `sn-reg` `SHA-256`, `sn-verify` `V1`/`V2`, monomorphized generics, multi-block `Yield` hoisting, and native `.sn` `sn-base`/`sn-sys` are live); zero pretraining corpus (`MultiPL-E` penalty); small maintainer bus factor; no public package registry before `v1.0.0`. |
+| **Weaknesses** | Physical probes (`SN-DEF-007`) and the full self-host fixpoint (`SN-DEF-008`) remain open. Shulni has no pretraining corpus and depends on few maintainers. No public package registry exists before `v1.0.0`. |
 | **Opportunities** | Fill the gap between heavy GPU/GC toolchains (`MoonBit`, `Mojo`) and unverified/preview agentic languages (`Rattle`, `Zero`, `Fire`); offer drop-in C11 leaf modules with tracked `abi/*.h` headers; capture local `7B`–`14B` agent coding workflows. |
 | **Threats** | Rust + `Verus`/`Kani` improving ergonomics faster than Shulni ships `v0.4.0`; `Zero` or `With` winning mindshare with stronger backing; `G2`/`G14` hardware probes failing thresholds; spec-to-compiler drift stalling adoption. |
 
@@ -74,7 +76,7 @@ Peer-reviewed evidence ([`10.1109/TSE.2023.3267446`](https://doi.org/10.1109/TSE
 | Failure Mode | Severity (1–10) | Likelihood (1–10) | RPN | Detection & Mitigation |
 | :--- | :---: | :---: | :---: | :--- |
 | `G2` fails against constrained Rust | 8 | 5 | 40 | Honest 3-arm benchmark; pause syntax work and keep harness on Rust. |
-| `srx-sn` generics/suspension stall `v0.2` | 8 | 6 | 48 | Track remaining gaps explicitly in `DEFERRED.md` (`SN-DEF-007`, `SN-DEF-008`); gate waves. |
+| Self-host gaps delay `v0.4.0` | 8 | 6 | 48 | Track the fixpoint in `DEFERRED.md` (`SN-DEF-008`). |
 | Optimizing C11 erases `zeroize` or breaks CT | 10 | 3 | 30 | Ban crypto from `Backend Tier 1` C11; link external `-fno-lto` `.a` (`G17.3`). |
 | `FoundationBridge` FFI chatty latency | 6 | 5 | 30 | Mandate handle-batched calls (`BufferHandle`, `PolicyBatch`, `StreamFrame`). |
 | `Backend Tier 1` vs `Tier 2` miscompilation | 9 | 3 | 27 | Run `10,000` differential fuzz programs across C11 and `WASI 0.3` (`G10`). |
