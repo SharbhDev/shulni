@@ -2700,6 +2700,113 @@ fn eval_const_bin(
     }
 }
 
+fn const_c11_raw_ty(
+    expr: &Expr,
+    known: &BTreeMap<String, (i128, IrTy)>,
+    depth: usize,
+) -> Option<IrTy> {
+    if depth >= 32 {
+        return None;
+    }
+    match expr {
+        Expr::Int(_, _) => Some(IrTy::U64),
+        Expr::Bool(_, _) => Some(IrTy::Bool),
+        Expr::Ident(n, _) => known.get(n).map(|(_, t)| t.clone()),
+        Expr::Unary {
+            op: srx_sn::frontend::UnOp::Not,
+            ..
+        } => Some(IrTy::Bool),
+        Expr::Unary {
+            op: srx_sn::frontend::UnOp::Neg,
+            ..
+        } => Some(IrTy::I64),
+        Expr::Unary {
+            op: srx_sn::frontend::UnOp::BitNot,
+            expr: inner,
+            ..
+        } => const_c11_raw_ty(inner, known, depth + 1),
+        Expr::Bin {
+            op:
+                BinOp::Eq
+                | BinOp::Ne
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge
+                | BinOp::And
+                | BinOp::Or,
+            ..
+        } => Some(IrTy::Bool),
+        Expr::Bin {
+            op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
+            lhs,
+            rhs,
+            ..
+        } => unify_inferred_ir_tys(
+            const_c11_raw_ty(lhs, known, depth + 1),
+            const_c11_raw_ty(rhs, known, depth + 1),
+        ),
+        Expr::Bin {
+            op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
+            lhs,
+            rhs,
+            ..
+        } => {
+            let lt = const_c11_raw_ty(lhs, known, depth + 1);
+            if matches!(lt, Some(IrTy::Unit)) {
+                const_c11_raw_ty(rhs, known, depth + 1)
+            } else {
+                lt
+            }
+        }
+        Expr::If {
+            then_body,
+            else_body,
+            ..
+        } => {
+            let [Stmt::Expr(te)] = then_body.as_slice() else {
+                return None;
+            };
+            let [Stmt::Expr(ee)] = else_body.as_slice() else {
+                return None;
+            };
+            unify_inferred_ir_tys(
+                const_arm_ty(te, known, depth + 1),
+                const_arm_ty(ee, known, depth + 1),
+            )
+        }
+        _ => None,
+    }
+}
+
+fn const_arm_ty(expr: &Expr, known: &BTreeMap<String, (i128, IrTy)>, depth: usize) -> Option<IrTy> {
+    let ty = const_c11_raw_ty(expr, known, depth)?;
+    let is_wide_op = matches!(
+        expr,
+        Expr::Bin {
+            op: BinOp::Add
+                | BinOp::Sub
+                | BinOp::Mul
+                | BinOp::Div
+                | BinOp::Rem
+                | BinOp::BitAnd
+                | BinOp::BitOr
+                | BinOp::BitXor
+                | BinOp::Shl
+                | BinOp::Shr,
+            ..
+        } | Expr::Unary {
+            op: srx_sn::frontend::UnOp::BitNot,
+            ..
+        }
+    );
+    if is_wide_op && matches!(unwrap_ref_ty(&ty), IrTy::U8 | IrTy::U16 | IrTy::U32) {
+        Some(IrTy::U64)
+    } else {
+        Some(ty)
+    }
+}
+
 fn eval_const_typed(
     expr: &Expr,
     known: &BTreeMap<String, (i128, IrTy)>,
@@ -2752,10 +2859,11 @@ fn eval_const_typed(
                 let coerced = coerce_const_i128(bv, exp)?;
                 Some((coerced, exp.clone()))
             } else {
-                let (tv, tt) = eval_const_typed(te, known, None, depth + 1)?;
-                let (ev, et) = eval_const_typed(ee, known, None, depth + 1)?;
+                let tt = const_arm_ty(te, known, depth + 1)?;
+                let et = const_arm_ty(ee, known, depth + 1)?;
                 let unified = unify_inferred_ir_tys(Some(tt), Some(et))?;
-                let raw = if cv != 0 { tv } else { ev };
+                let chosen = if cv != 0 { te } else { ee };
+                let (raw, _) = eval_const_typed(chosen, known, Some(&unified), depth + 1)?;
                 let coerced = coerce_const_i128(raw, &unified)?;
                 Some((coerced, unified))
             }

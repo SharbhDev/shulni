@@ -2246,8 +2246,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.38");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.35");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.39");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.36");
 
     let src = "\
 @trusted_extern
@@ -5813,5 +5813,53 @@ pub fn bug_arr_repeat_u8_trunc_div(k: U64) -> U64 ! {} requires k == 256 {
             "expected V1 to refute {name}, got {f:#?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn v1_const_if_bitnot_i8_and_narrow_div_arm_ty_soundness() -> Result<(), String> {
+    let src = "\
+const C_I8: I8 = 1
+const C_U8: U8 = 4
+const C_BIG: U64 = 4294967296
+const C_FLAG_ZERO: U64 = if (if true { ~C_I8 } else { ~C_I8 }) < 0 { 0 } else { 1 }
+const C_VAL_ZERO: U64 = if (if false { C_U8 / 2 } else { C_BIG }) > 4294967295 { 0 } else { 1 }
+const C_SAFE_NZ: U64 = if (if true { 1 } else { 1 / 0 }) == 1 { 2 } else { 0 }
+
+pub fn bug_const_if_bitnot_i8_div(x: U64) -> U64 ! {} {
+    x / C_FLAG_ZERO
+}
+
+pub fn bug_const_if_narrow_div_u32_gt_max_div(x: U64) -> U64 ! {} {
+    x / C_VAL_ZERO
+}
+
+pub fn safe_const_if_untaken_div_zero(x: U64) -> U64 ! {} {
+    x / C_SAFE_NZ
+}
+";
+    let rep = verify_source("v1_const_if_arm_ty.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "bug_const_if_bitnot_i8_div",
+        "bug_const_if_narrow_div_u32_gt_max_div",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "SOUNDNESS BUG: expected V1 to refute {name}, got {f:#?}"
+        );
+    }
+
+    let safe = rep
+        .find_fn("safe_const_if_untaken_div_zero")
+        .ok_or("missing safe_const_if_untaken_div_zero")?;
+    assert_eq!(
+        safe.verdict,
+        VerifyVerdict::Proved,
+        "expected V1 to prove safe_const_if_untaken_div_zero, got {safe:#?}"
+    );
     Ok(())
 }

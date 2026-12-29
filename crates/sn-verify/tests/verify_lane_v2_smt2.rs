@@ -670,3 +670,71 @@ pub fn bug_arr_handle_index_div_zero(hs: [Handle<U64>; 2]) -> U64 ! {} {
     }
     Ok(())
 }
+
+#[test]
+fn emit_smt2_pure_if_ite_with_expected_sort() -> Result<(), String> {
+    let src = "\
+pub fn safe_if_ite_neg_ensures(flag: Bool) -> I64 ! {} ensures result < 0 {
+    let s = if flag { -5 } else { -1 }
+    s
+}
+
+pub fn safe_if_ite_expected_u64_no_trunc(flag: Bool, a: U8, b: U64) -> U64 ! {} requires a > 0 requires b == 256 {
+    let v: U64 = if flag { a } else { b }
+    100 / v
+}
+
+pub fn bug_if_ite_untyped_u8_trunc_div(flag: Bool, a: U8, b: U64) -> U64 ! {} requires a > 0 requires b == 256 {
+    let v = if flag { a } else { b }
+    100 / v
+}
+";
+    let report = emit_source_smt2("pure_if_ite.sn", src, TargetProfile::default(), false)
+        .map_err(|d| format!("emit_source_smt2 failed: {d:?}"))?;
+
+    let neg = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "safe_if_ite_neg_ensures" && o.kind == ObligationKind::Ensures)
+        .ok_or("missing Ensures for safe_if_ite_neg_ensures")?;
+    assert_valid_smt2(&neg.script);
+    assert!(
+        neg.script.contains("(ite flag "),
+        "expected (ite flag ...) in safe_if_ite_neg_ensures:\n{}",
+        neg.script
+    );
+
+    let exp = report
+        .obligations
+        .iter()
+        .find(|o| {
+            o.fn_name == "safe_if_ite_expected_u64_no_trunc" && o.kind == ObligationKind::DivZero
+        })
+        .ok_or("missing DivZero for safe_if_ite_expected_u64_no_trunc")?;
+    assert_valid_smt2(&exp.script);
+    assert!(
+        exp.script.contains("(ite flag ((_ zero_extend 56) a) b)"),
+        "expected zero-extended a and untruncated b in safe_if_ite_expected_u64_no_trunc:\n{}",
+        exp.script
+    );
+    assert!(
+        !exp.script.contains("extract 7 0"),
+        "must not truncate b when expected sort is U64:\n{}",
+        exp.script
+    );
+
+    let unt = report
+        .obligations
+        .iter()
+        .find(|o| {
+            o.fn_name == "bug_if_ite_untyped_u8_trunc_div" && o.kind == ObligationKind::DivZero
+        })
+        .ok_or("missing DivZero for bug_if_ite_untyped_u8_trunc_div")?;
+    assert_valid_smt2(&unt.script);
+    assert!(
+        unt.script.contains("(ite flag a ((_ extract 7 0) b))"),
+        "expected truncated b under untyped U8 arm unification:\n{}",
+        unt.script
+    );
+    Ok(())
+}

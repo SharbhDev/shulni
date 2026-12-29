@@ -4031,3 +4031,83 @@ pub fn safe_ensures_call_u8_ret_mask_eq(x: U8) -> U8 ! {} ensures (result & 255)
     }
     Ok(())
 }
+
+#[test]
+fn v2_live_solver_const_if_arm_ty_and_pure_if_ite_soundness() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let src = "\
+const C_I8: I8 = 1
+const C_U8: U8 = 4
+const C_BIG: U64 = 4294967296
+const C_FLAG_ZERO: U64 = if (if true { ~C_I8 } else { ~C_I8 }) < 0 { 0 } else { 1 }
+const C_VAL_ZERO: U64 = if (if false { C_U8 / 2 } else { C_BIG }) > 4294967295 { 0 } else { 1 }
+
+pub fn bug_const_if_bitnot_i8_div(x: U64) -> U64 ! {} {
+    x / C_FLAG_ZERO
+}
+
+pub fn bug_const_if_narrow_div_u32_gt_max_div(x: U64) -> U64 ! {} {
+    x / C_VAL_ZERO
+}
+
+pub fn bug_if_ite_untyped_u8_trunc_div(flag: Bool, a: U8, b: U64) -> U64 ! {} requires a > 0 requires b == 256 {
+    let v = if flag { a } else { b }
+    100 / v
+}
+
+pub fn safe_if_ite_neg_ensures(flag: Bool) -> I64 ! {} ensures result < 0 {
+    let s = if flag { -5 } else { -1 }
+    s
+}
+
+pub fn safe_if_ite_nonzero_div(flag: Bool, x: U64) -> U64 ! {} {
+    let d = if flag { 2 } else { 4 }
+    x / d
+}
+
+pub fn safe_if_ite_expected_u64_no_trunc(flag: Bool, a: U8, b: U64) -> U64 ! {} requires a > 0 requires b == 256 {
+    let v: U64 = if flag { a } else { b }
+    100 / v
+}
+
+pub fn safe_return_if_ite_expected_u64_no_trunc(flag: Bool, a: U8, b: U64) -> U64 ! {} requires a > 0 requires b == 256 ensures result > 0 {
+    if flag { a } else { b }
+}
+";
+    let rep = verify_source("v2_const_if_ite.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+
+    for name in [
+        "bug_const_if_bitnot_i8_div",
+        "bug_const_if_narrow_div_u32_gt_max_div",
+        "bug_if_ite_untyped_u8_trunc_div",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected V2 to refute {name}, got {f:#?}"
+        );
+    }
+
+    for name in [
+        "safe_if_ite_neg_ensures",
+        "safe_if_ite_nonzero_div",
+        "safe_if_ite_expected_u64_no_trunc",
+        "safe_return_if_ite_expected_u64_no_trunc",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected V2 to prove {name}, got {f:#?}"
+        );
+    }
+    Ok(())
+}

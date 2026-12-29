@@ -1041,6 +1041,15 @@ impl<'a> SmtEmitter<'a> {
     }
 
     fn encode_expr(&self, ctx: &mut FnCtx, expr: &Expr) -> Option<EncTerm> {
+        self.encode_expr_expected(ctx, expr, None)
+    }
+
+    fn encode_expr_expected(
+        &self,
+        ctx: &mut FnCtx,
+        expr: &Expr,
+        expected_sort: Option<SmtSort>,
+    ) -> Option<EncTerm> {
         match expr {
             Expr::Bool(b, _) => Some(EncTerm {
                 expr: if *b {
@@ -1309,6 +1318,42 @@ impl<'a> SmtEmitter<'a> {
                     is_lit: None,
                 })
             }
+            Expr::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                let [Stmt::Expr(te)] = then_body.as_slice() else {
+                    return None;
+                };
+                let [Stmt::Expr(ee)] = else_body.as_slice() else {
+                    return None;
+                };
+                if self.expr_has_mutation(cond)
+                    || self.expr_has_mutation(te)
+                    || self.expr_has_mutation(ee)
+                    || expr_contains_break(cond)
+                    || expr_contains_break(te)
+                    || expr_contains_break(ee)
+                {
+                    return None;
+                }
+                let ct = self.encode_expr(ctx, cond)?;
+                if ct.sort != SmtSort::Bool {
+                    return None;
+                }
+                let target = expected_sort.or_else(|| self.infer_expr_sort(ctx, expr))?;
+                let tt = self.encode_expr_expected(ctx, te, Some(target))?;
+                let et = self.encode_expr_expected(ctx, ee, Some(target))?;
+                let tc = coerce_term_to_sort(&tt, target)?;
+                let ec = coerce_term_to_sort(&et, target)?;
+                Some(EncTerm {
+                    expr: format!("(ite {} {tc} {ec})", ct.expr),
+                    sort: target,
+                    is_lit: None,
+                })
+            }
             _ => None,
         }
     }
@@ -1444,7 +1489,7 @@ impl<'a> SmtEmitter<'a> {
             let coerced_ret = if let Some(re) = ret_expr
                 && !self.expr_has_mutation(re)
                 && let Some(ret_sort) = SmtSort::from_ir_ty(&self.func.ret_ty)
-                && let Some(rt) = self.encode_expr(&mut r_ctx, re)
+                && let Some(rt) = self.encode_expr_expected(&mut r_ctx, re, Some(ret_sort))
                 && let Some(coerced) = coerce_term_to_sort(&rt, ret_sort)
             {
                 Some((coerced, ret_sort))
@@ -1710,7 +1755,12 @@ impl<'a> SmtEmitter<'a> {
                     name, ty, value, ..
                 } => {
                     self.walk_expr(ctx, value);
-                    let enc = self.encode_expr(ctx, value);
+                    let declared_ty = ty.as_ref().map(IrTy::from_surface);
+                    let enc = self.encode_expr_expected(
+                        ctx,
+                        value,
+                        declared_ty.as_ref().and_then(SmtSort::from_ir_ty),
+                    );
                     let inferred_ty = if ty.is_none() {
                         self.resolve_expr_ty(ctx, value)
                     } else {
@@ -1741,7 +1791,6 @@ impl<'a> SmtEmitter<'a> {
                     // Clear any shadowed binding before declaring the new local symbol.
                     ctx.remove_prefix(name);
                     ctx.shadowed_names.insert(name.clone());
-                    let declared_ty = ty.as_ref().map(IrTy::from_surface);
                     if let Some(ir_ty) = declared_ty.as_ref().or(inferred_ty.as_ref()) {
                         ctx.var_tys.insert(name.clone(), ir_ty.clone());
                     }
@@ -1806,8 +1855,9 @@ impl<'a> SmtEmitter<'a> {
                             ctx.havoc_prefix(&path);
                         }
                     } else {
-                        let enc = self.encode_expr(ctx, value);
-                        if let Some(sort) = ctx.ssa.get(&path).map(|(_, s)| *s) {
+                        let dst_sort = ctx.ssa.get(&path).map(|(_, s)| *s);
+                        let enc = self.encode_expr_expected(ctx, value, dst_sort);
+                        if let Some(sort) = dst_sort {
                             let sym = ctx.fresh_sym(&path, sort);
                             if let Some(ref et) = enc
                                 && let Some(coerced) = coerce_term_to_sort(et, sort)
