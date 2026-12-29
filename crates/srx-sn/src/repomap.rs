@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_REPO_MAP_MAX_TOKENS: usize = 2000;
 
 const MAX_WALK_DEPTH: usize = 32;
+const MAX_WALK_ENTRIES: usize = 65_536;
 const MAX_DISCOVERED_FILES: usize = 16_384;
 const MAX_REPOMAP_FILE_BYTES: usize = 16 * 1024 * 1024;
 
@@ -164,7 +165,13 @@ fn push_discovered_file(out: &mut Vec<PathBuf>, path: PathBuf) -> Result<(), Str
     Ok(())
 }
 
-fn walk_dir_sn(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) -> Result<(), String> {
+fn walk_dir_sn_capped(
+    dir: &Path,
+    depth: usize,
+    max_entries: usize,
+    visited: &mut usize,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), String> {
     if depth >= MAX_WALK_DEPTH {
         return Err(format!(
             "Directory walk depth exceeded maximum ({MAX_WALK_DEPTH}) at '{}'.",
@@ -181,9 +188,19 @@ fn walk_dir_sn(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) -> Result<(), S
     }
     let entries = fs::read_dir(dir)
         .map_err(|e| format!("Failed reading directory '{}': {e}", dir.display()))?;
-    let mut paths: Vec<PathBuf> = entries
-        .filter_map(|e| e.ok().map(|ent| ent.path()))
-        .collect();
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for entry in entries {
+        *visited = visited.saturating_add(1);
+        if *visited > max_entries {
+            return Err(format!(
+                "repo-map directory scan exceeded maximum ({max_entries}) entries at '{}'.",
+                dir.display()
+            ));
+        }
+        if let Ok(ent) = entry {
+            paths.push(ent.path());
+        }
+    }
     paths.sort();
     for path in paths {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
@@ -199,7 +216,7 @@ fn walk_dir_sn(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) -> Result<(), S
             if name == "target" || name == ".git" || name.starts_with('.') {
                 continue;
             }
-            walk_dir_sn(&path, depth + 1, out)?;
+            walk_dir_sn_capped(&path, depth + 1, max_entries, visited, out)?;
         } else if meta.file_type().is_file()
             && path.extension().and_then(|e| e.to_str()) == Some("sn")
         {
@@ -207,6 +224,15 @@ fn walk_dir_sn(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) -> Result<(), S
         }
     }
     Ok(())
+}
+
+fn walk_dir_sn(
+    dir: &Path,
+    depth: usize,
+    visited: &mut usize,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), String> {
+    walk_dir_sn_capped(dir, depth, MAX_WALK_ENTRIES, visited, out)
 }
 
 /// Discovers `.sn` files from directories, `sn.toml` manifests, or explicit file paths.
@@ -247,6 +273,7 @@ pub fn discover_sn_files(inputs: &[PathBuf]) -> Result<(PathBuf, Vec<(String, Pa
     let canon_root = fs::canonicalize(&base_root).unwrap_or_else(|_| base_root.clone());
 
     let mut raw_files: Vec<PathBuf> = Vec::new();
+    let mut visited = 0usize;
     for input in inputs {
         check_parent_ancestors_nofollow(input)?;
         let meta = fs::symlink_metadata(input)
@@ -259,7 +286,7 @@ pub fn discover_sn_files(inputs: &[PathBuf]) -> Result<(PathBuf, Vec<(String, Pa
         }
         if meta.file_type().is_dir() {
             backend_common::reject_symlink_dir(input)?;
-            walk_dir_sn(input, 0, &mut raw_files)?;
+            walk_dir_sn(input, 0, &mut visited, &mut raw_files)?;
         } else if !meta.file_type().is_file() {
             return Err(format!(
                 "Refusing to scan non-regular path '{}'.",
@@ -270,7 +297,7 @@ pub fn discover_sn_files(inputs: &[PathBuf]) -> Result<(PathBuf, Vec<(String, Pa
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or_else(|| Path::new("."));
-            walk_dir_sn(parent, 0, &mut raw_files)?;
+            walk_dir_sn(parent, 0, &mut visited, &mut raw_files)?;
         } else {
             push_discovered_file(&mut raw_files, input.clone())?;
         }
@@ -624,14 +651,9 @@ pub fn build_repo_map(inputs: &[PathBuf], seeds: &[PathBuf]) -> Result<RepoMap, 
     })
 }
 
-fn strip_invisible_and_controls(raw: &str) -> String {
-    raw.chars()
-        .filter(|&ch| !ch.is_control() && !backend_common::is_bidi_or_invisible(ch))
-        .collect()
-}
-
 fn scrub_and_sanitize_text(raw: &str) -> String {
-    inspect::scrub_secret_text(&strip_invisible_and_controls(raw))
+    let sanitized = backend_common::sanitize_trap_field(raw);
+    inspect::scrub_secret_text(&sanitized)
 }
 
 fn render_text_prefix(map: &RepoMap, included_syms: usize, omitted_syms: usize) -> String {
@@ -936,5 +958,82 @@ mod tests {
             escaped,
             "a\\u0008\\u000c\\u007f\\u0085\\u200b\\u2028\\u2029\\u202e\\ufeff\\udb40\\udc01b"
         );
+    }
+
+    #[test]
+    fn walk_dir_sn_capped_bounds_non_sn_entries() -> Result<(), String> {
+        let dir = unique_dir("walk-cap");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        for idx in 0..5 {
+            fs::write(dir.join(format!("noise_{idx}.txt")), "x").map_err(|e| e.to_string())?;
+        }
+        let mut out = Vec::new();
+        let mut visited = 0usize;
+        assert!(walk_dir_sn_capped(&dir, 0, 5, &mut visited, &mut out).is_ok());
+        assert_eq!(visited, 5);
+        assert!(out.is_empty());
+
+        let mut out_over = Vec::new();
+        let mut visited_over = 0usize;
+        let err = walk_dir_sn_capped(&dir, 0, 4, &mut visited_over, &mut out_over);
+        assert!(err.is_err());
+        assert!(
+            err.err()
+                .is_some_and(|msg| msg.contains("exceeded maximum (4)"))
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn repo_map_strips_ansi_c1_parameters_and_redacts_escape_split_secrets() {
+        let map = RepoMap {
+            files_scanned: 1,
+            degraded_files: vec![
+                "d\x1b[31m\x1b]0;title\x07\u{009B}31m\u{009D}0;title\u{009C}.sn".to_owned(),
+            ],
+            types: Vec::new(),
+            symbols: vec![RepoSymbol {
+                file: "s\x1b[31m\x1b]0;title\x07\u{009B}31m\u{009D}0;title\u{009C}.sn".to_owned(),
+                fn_index: 0,
+                handle: "@fn:0".to_owned(),
+                name: "ok".to_owned(),
+                is_pub: true,
+                signature: "SRX-PQC-\x1b[31mSK1:canary_ansi SRX-PQC-\x1b]0;title\x07SK1:canary_osc SRX-PQC-\u{009B}31mSK1:canary_c1".to_owned(),
+                effects: Vec::new(),
+                callees: Vec::new(),
+                dep_env_hash: "ab".to_owned(),
+                score: 1,
+            }],
+        };
+        let text = render_repo_map_text(&map, 0);
+        let json = render_repo_map_json(&map, 0);
+        for rendered in [&text, &json] {
+            assert!(!rendered.contains('\x1b'), "raw ESC in: {rendered}");
+            assert!(!rendered.contains("[31m"), "CSI residue in: {rendered}");
+            assert!(!rendered.contains("]0;title"), "OSC residue in: {rendered}");
+            assert!(!rendered.contains("31m"), "C1 CSI residue in: {rendered}");
+            assert!(
+                !rendered.contains("0;title"),
+                "C1 OSC residue in: {rendered}"
+            );
+            assert!(
+                !rendered.contains("canary_ansi"),
+                "leaked ANSI-split secret in: {rendered}"
+            );
+            assert!(
+                !rendered.contains("canary_osc"),
+                "leaked OSC-split secret in: {rendered}"
+            );
+            assert!(
+                !rendered.contains("canary_c1"),
+                "leaked C1-split secret in: {rendered}"
+            );
+            assert!(
+                rendered.matches("[REDACTED:K-INV-12]").count() >= 3,
+                "expected 3 redactions in: {rendered}"
+            );
+        }
     }
 }
