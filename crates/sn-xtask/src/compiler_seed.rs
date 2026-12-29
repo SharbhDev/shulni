@@ -1,0 +1,351 @@
+//! Single-file ISO `C11`/`C23` Stage 0 bootstrap seed generator and DDC verifier (`ADR-0009`).
+
+use crate::cc_driver::CcToolchain;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const STAGE0_SEED_EXPORT_ROOT: &str = "stage2_compile";
+const STAGE2_CORE_INCLUDE_LINE: &str = "#include \"stage2_core.h\"";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeedArtifact {
+    pub path: PathBuf,
+    pub loc: usize,
+    pub bytes: usize,
+    pub sha256: String,
+}
+
+/// Returns the standalone strict ISO `C11 ∩ C23` CLI driver appended to `stage0_min.c`.
+pub fn stage0_cli_driver_c_source() -> &'static str {
+    concat!(
+        "#include <stdio.h>\n",
+        "#include <stdlib.h>\n",
+        "#include <string.h>\n",
+        "\n",
+        "int main(int argc, char **argv) {\n",
+        "    srx_lex__SrcBuf_t *src = NULL;\n",
+        "    srx_lex__TokBuf_t *toks = NULL;\n",
+        "    srx_parse__AstBuf_t *ast = NULL;\n",
+        "    srx_emit__OutBuf_t *out = NULL;\n",
+        "    FILE *fin = NULL;\n",
+        "    FILE *fout = NULL;\n",
+        "    int ch = 0;\n",
+        "    uint32_t rc = 0u;\n",
+        "    if (argc == 2 && strcmp(argv[1], \"--version\") == 0) {\n",
+        "        puts(\"shulni stage0_min (ADR-0009)\");\n",
+        "        return 0;\n",
+        "    }\n",
+        "    if (argc != 5) return 2;\n",
+        "    if (strcmp(argv[1], \"emit-c11\") != 0 && strcmp(argv[1], \"emit-c23\") != 0) return 2;\n",
+        "    if (strcmp(argv[3], \"-o\") != 0) return 2;\n",
+        "    src = (srx_lex__SrcBuf_t *)calloc(1u, sizeof(*src));\n",
+        "    toks = (srx_lex__TokBuf_t *)calloc(1u, sizeof(*toks));\n",
+        "    ast = (srx_parse__AstBuf_t *)calloc(1u, sizeof(*ast));\n",
+        "    out = (srx_emit__OutBuf_t *)calloc(1u, sizeof(*out));\n",
+        "    if (!src || !toks || !ast || !out) {\n",
+        "        free(src); free(toks); free(ast); free(out);\n",
+        "        return 4;\n",
+        "    }\n",
+        "    fin = fopen(argv[2], \"rb\");\n",
+        "    if (!fin) {\n",
+        "        free(src); free(toks); free(ast); free(out);\n",
+        "        return 5;\n",
+        "    }\n",
+        "    while ((ch = fgetc(fin)) != EOF) {\n",
+        "        if ((size_t)src->len >= sizeof(src->bytes.data)) {\n",
+        "            fclose(fin); free(src); free(toks); free(ast); free(out);\n",
+        "            return 6;\n",
+        "        }\n",
+        "        src->bytes.data[src->len] = (uint8_t)ch;\n",
+        "        src->len += 1u;\n",
+        "    }\n",
+        "    fclose(fin);\n",
+        "    if (src->len == 0u) {\n",
+        "        free(src); free(toks); free(ast); free(out);\n",
+        "        return 6;\n",
+        "    }\n",
+        "    rc = sn_stage2_compile(src, toks, ast, out);\n",
+        "    if (rc != 0u || out->overflow || out->len == 0u) {\n",
+        "        free(src); free(toks); free(ast); free(out);\n",
+        "        return 7;\n",
+        "    }\n",
+        "    fout = fopen(argv[4], \"wb\");\n",
+        "    if (!fout) {\n",
+        "        free(src); free(toks); free(ast); free(out);\n",
+        "        return 8;\n",
+        "    }\n",
+        "    if (fwrite(out->bytes.data, 1u, (size_t)out->len, fout) != (size_t)out->len) {\n",
+        "        fclose(fout); free(src); free(toks); free(ast); free(out);\n",
+        "        return 9;\n",
+        "    }\n",
+        "    fclose(fout);\n",
+        "    free(src); free(toks); free(ast); free(out);\n",
+        "    return 0;\n",
+        "}\n",
+    )
+}
+
+/// Inlines `stage2_core.h` once into `stage2_core.c` and appends the standalone CLI driver.
+pub fn assemble_stage0_seed_c(header_h: &str, body_c: &str) -> Result<String, String> {
+    let mut include_count = 0usize;
+    let mut filtered_body = String::with_capacity(body_c.len());
+    for line in body_c.lines() {
+        if line.trim() == STAGE2_CORE_INCLUDE_LINE {
+            include_count += 1;
+            continue;
+        }
+        filtered_body.push_str(line);
+        filtered_body.push('\n');
+    }
+    if include_count != 1 {
+        return Err(format!(
+            "Expected exactly 1 '{STAGE2_CORE_INCLUDE_LINE}' line in stage2_core.c, found {include_count}."
+        ));
+    }
+
+    let driver = stage0_cli_driver_c_source();
+    let mut out = String::with_capacity(header_h.len() + filtered_body.len() + driver.len() + 192);
+    out.push_str(
+        "/* Shulni Stage 0 single-file bootstrap seed (ISO C11/C23, ADR-0009). Do not edit. */\n",
+    );
+    out.push_str("#define _CRT_SECURE_NO_WARNINGS 1\n");
+    out.push_str(header_h);
+    if !header_h.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(&filtered_body);
+    out.push('\n');
+    out.push_str(driver);
+    Ok(out)
+}
+
+fn temp_stage_dir() -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    std::env::temp_dir().join(format!(
+        "sn-xtask-stage0-seed-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+pub(crate) fn emit_seed_with_bin(
+    repo_root: &Path,
+    srx_sn: &Path,
+    out_path: &Path,
+) -> Result<SeedArtifact, String> {
+    let out_abs = if out_path.is_absolute() {
+        out_path.to_path_buf()
+    } else {
+        repo_root.join(out_path)
+    };
+    if let Some(parent) = out_abs.parent().filter(|p| !p.as_os_str().is_empty()) {
+        crate::compiler::reject_symlink_ancestors(parent)?;
+    }
+    crate::compiler::reject_symlink_output_target(&out_abs)?;
+
+    let (manifest, _) = crate::compiler_ddc::validate_stage2_core_inputs(repo_root)?;
+    if let Some(parent) = out_abs.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed creating '{}': {e}", parent.display()))?;
+    }
+
+    let stage_dir = temp_stage_dir();
+    let stage_abi = stage_dir.join("abi");
+    let emit_res = (|| -> Result<String, String> {
+        crate::compiler::reject_symlink_ancestors(&stage_abi)?;
+        fs::create_dir_all(&stage_abi)
+            .map_err(|e| format!("Failed creating '{}': {e}", stage_abi.display()))?;
+
+        let core_c = stage_dir.join("stage2_core.c");
+        let core_h = stage_abi.join("stage2_core.h");
+        crate::compiler::reject_symlink_output_target(&core_c)?;
+        crate::compiler::reject_symlink_output_target(&core_h)?;
+
+        crate::compiler::run_checked_cmd(
+            Command::new(srx_sn)
+                .args([
+                    "pkg-emit-c11",
+                    "--profile",
+                    "host",
+                    "--trap-sink",
+                    "inline",
+                    "--locked",
+                    "--export-roots",
+                    STAGE0_SEED_EXPORT_ROOT,
+                    "--out-dir",
+                ])
+                .arg(&stage_dir)
+                .arg("--abi-dir")
+                .arg(&stage_abi)
+                .arg(&manifest),
+            "srx-sn pkg-emit-c11 stage0_min seed",
+        )?;
+
+        let h_bytes =
+            crate::read_regular_bytes_capped(&core_h, crate::compiler::MAX_DDC_ARTIFACT_BYTES)
+                .map_err(|e| format!("Failed reading '{}': {e}", core_h.display()))?;
+        let c_bytes =
+            crate::read_regular_bytes_capped(&core_c, crate::compiler::MAX_DDC_ARTIFACT_BYTES)
+                .map_err(|e| format!("Failed reading '{}': {e}", core_c.display()))?;
+        let h_text = String::from_utf8(h_bytes)
+            .map_err(|e| format!("stage2_core.h is not valid UTF-8: {e}"))?;
+        let c_text = String::from_utf8(c_bytes)
+            .map_err(|e| format!("stage2_core.c is not valid UTF-8: {e}"))?;
+        assemble_stage0_seed_c(&h_text, &c_text)
+    })();
+    let _ = fs::remove_dir_all(&stage_dir);
+
+    let seed_c = emit_res?;
+    crate::bench::write_atomic_nofollow(&out_abs, seed_c.as_bytes())?;
+    let loc = seed_c.lines().count();
+    let bytes = seed_c.len();
+    let sha256 = crate::sha256::sha256_hex(seed_c.as_bytes());
+    Ok(SeedArtifact {
+        path: out_abs,
+        loc,
+        bytes,
+        sha256,
+    })
+}
+
+/// Emits a standalone single-file `stage0_min.c` bootstrap seed using `srx-sn`.
+pub fn run_emit_seed(repo_root: &Path, out_path: &Path) -> Result<(), String> {
+    let srx_sn = crate::verify::resolve_srx_sn_for_probe(repo_root)?;
+    let artifact = emit_seed_with_bin(repo_root, &srx_sn, out_path)?;
+    println!("seed_path={}", artifact.path.display());
+    println!("seed_loc={}", artifact.loc);
+    println!("seed_bytes={}", artifact.bytes);
+    println!("seed_sha256={}", artifact.sha256);
+    println!("status=PASS");
+    Ok(())
+}
+
+/// Compiles the single-file `stage0_min.c` seed standalone (zero `-I` flags) on both
+/// toolchains and asserts SHA-256 parity with `stage2_core` on `stdlib/sn-base/src/math.sn`.
+pub(crate) fn verify_single_file_seed_ddc(
+    repo_root: &Path,
+    srx_sn: &Path,
+    tc_a: &CcToolchain,
+    tc_b: &CcToolchain,
+    out_abs: &Path,
+    expected_math_sha256: &str,
+) -> Result<SeedArtifact, String> {
+    let (_, math_sn) = crate::compiler_ddc::validate_stage2_core_inputs(repo_root)?;
+    let seed_dir = out_abs.join("single_file_seed");
+    crate::compiler::reject_symlink_ancestors(&seed_dir)?;
+    fs::create_dir_all(&seed_dir)
+        .map_err(|e| format!("Failed creating '{}': {e}", seed_dir.display()))?;
+
+    let seed_c = seed_dir.join("stage0_min.c");
+    let artifact = emit_seed_with_bin(repo_root, srx_sn, &seed_c)?;
+
+    let bin_a = seed_dir.join(crate::compiler::exe_name("stage1_min_a"));
+    let bin_b = seed_dir.join(crate::compiler::exe_name("stage1_min_b"));
+    crate::compiler::compile_standalone_with_tc(
+        tc_a,
+        &artifact.path,
+        &bin_a,
+        "compile single-file stage0_min.c (cc_a)",
+    )?;
+    crate::compiler::compile_standalone_with_tc(
+        tc_b,
+        &artifact.path,
+        &bin_b,
+        "compile single-file stage0_min.c (cc_b)",
+    )?;
+    crate::compiler::run_checked_cmd(
+        Command::new(&bin_a).arg("--version"),
+        "stage1_min_a --version",
+    )?;
+    crate::compiler::run_checked_cmd(
+        Command::new(&bin_b).arg("--version"),
+        "stage1_min_b --version",
+    )?;
+
+    let math_a_c = seed_dir.join("math_a.c");
+    let math_b_c = seed_dir.join("math_b.c");
+    crate::compiler::reject_symlink_output_target(&math_a_c)?;
+    crate::compiler::reject_symlink_output_target(&math_b_c)?;
+    crate::compiler::run_checked_cmd(
+        Command::new(&bin_a)
+            .arg("emit-c11")
+            .arg(&math_sn)
+            .arg("-o")
+            .arg(&math_a_c),
+        "stage1_min_a emit-c11 math.sn",
+    )?;
+    crate::compiler::run_checked_cmd(
+        Command::new(&bin_b)
+            .arg("emit-c11")
+            .arg(&math_sn)
+            .arg("-o")
+            .arg(&math_b_c),
+        "stage1_min_b emit-c11 math.sn",
+    )?;
+
+    let bytes_a =
+        crate::read_regular_bytes_capped(&math_a_c, crate::compiler::MAX_DDC_ARTIFACT_BYTES)
+            .map_err(|e| format!("Failed reading '{}': {e}", math_a_c.display()))?;
+    let bytes_b =
+        crate::read_regular_bytes_capped(&math_b_c, crate::compiler::MAX_DDC_ARTIFACT_BYTES)
+            .map_err(|e| format!("Failed reading '{}': {e}", math_b_c.display()))?;
+    let hash_a = crate::sha256::sha256_hex(&bytes_a);
+    let hash_b = crate::sha256::sha256_hex(&bytes_b);
+    if hash_a != hash_b || hash_a != expected_math_sha256 {
+        return Err(format!(
+            "Single-file stage0_min.c DDC mismatch on math.sn: cc_a={hash_a} cc_b={hash_b} expected={expected_math_sha256}"
+        ));
+    }
+    Ok(artifact)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::assemble_stage0_seed_c;
+
+    #[test]
+    fn assemble_stage0_seed_c_inlines_header_once_and_rejects_bad_include() -> Result<(), String> {
+        let header = "#ifndef H\n#define H\n#include <stdint.h>\n#endif";
+        let body = "#include \"stage2_core.h\"\nint helper(void) { return 0; }\n";
+        let out = assemble_stage0_seed_c(header, body)?;
+        assert!(!out.contains("#include \"stage2_core.h\""));
+        assert_eq!(out.matches("#ifndef H").count(), 1);
+        assert!(out.contains("int helper(void) { return 0; }"));
+        assert!(out.contains("int main(int argc, char **argv)"));
+
+        let missing = "int helper(void) { return 0; }\n";
+        assert!(assemble_stage0_seed_c(header, missing).is_err());
+
+        let dup = "#include \"stage2_core.h\"\n#include \"stage2_core.h\"\n";
+        assert!(assemble_stage0_seed_c(header, dup).is_err());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn emit_seed_rejects_symlink_output_target() -> Result<(), String> {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+        use std::path::Path;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sn-xtask-seed-sym-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let target = dir.join("real.c");
+        let link = dir.join("stage0_min.c");
+        fs::write(&target, b"").map_err(|e| e.to_string())?;
+        symlink(&target, &link).map_err(|e| e.to_string())?;
+
+        assert!(super::emit_seed_with_bin(&dir, Path::new("/nonexistent/srx-sn"), &link).is_err());
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+}

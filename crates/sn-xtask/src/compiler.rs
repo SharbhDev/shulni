@@ -20,6 +20,11 @@ pub enum CompilerAction {
         cc: String,
         c_std: CStd,
         out_dir: PathBuf,
+        seed: Option<PathBuf>,
+        entry: Option<PathBuf>,
+    },
+    EmitSeed {
+        out: PathBuf,
     },
     Ddc {
         cc_a: Option<String>,
@@ -49,9 +54,15 @@ fn validate_token(flag: &str, raw: &str) -> Result<String, String> {
 }
 
 pub fn print_usage() {
-    println!("Usage: cargo xtask compiler build [--cc <cc>] [--c-std <c11|c23>] [--out <dir>]");
+    println!(
+        "Usage: cargo xtask compiler build [--cc <cc>] [--c-std <c11|c23>] [--seed <path>] [--entry <path>] [--out <dir>]"
+    );
     println!(
         "  Compile bootstrap/stage0/stage0_min.c with ISO C11/C23 and emit stage2a.c (ADR-0009 Phase 2, ADR-0011)."
+    );
+    println!("       cargo xtask compiler emit-seed [--out <path>]");
+    println!(
+        "  Assemble a single-file ISO C11/C23 stage0_min.c seed from DCE-pruned wave4/selfhost (ADR-0009)."
     );
     println!(
         "       cargo xtask compiler ddc [--cc-a <cc>] [--cc-b <cc>] [--c-std <c11|c23>] [--out <dir>] [--receipt <path>] [--require-distinct]"
@@ -283,10 +294,54 @@ fn parse_ddc_args(args: &[String]) -> Result<CompilerAction, String> {
     })
 }
 
+fn parse_emit_seed_args(args: &[String]) -> Result<CompilerAction, String> {
+    let mut out: Option<PathBuf> = None;
+    let mut i = 1usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if let Some(val) = arg.strip_prefix("--out=") {
+            if out.is_some() {
+                return Err("Duplicate --out flag for `compiler emit-seed`.".to_owned());
+            }
+            out = Some(PathBuf::from(validate_token("--out", val)?));
+            i += 1;
+            continue;
+        }
+        match arg {
+            "--out" => {
+                if out.is_some() {
+                    return Err("Duplicate --out flag for `compiler emit-seed`.".to_owned());
+                }
+                let Some(val) = args.get(i + 1) else {
+                    return Err("Missing value for --out.".to_owned());
+                };
+                out = Some(PathBuf::from(validate_token("--out", val)?));
+                i += 2;
+            }
+            "-h" | "--help" => {
+                if args.len() != 2 {
+                    return Err("Unexpected arguments alongside --help.".to_owned());
+                }
+                return Ok(CompilerAction::Help);
+            }
+            other => {
+                return Err(format!(
+                    "Unknown argument '{}' for `compiler emit-seed`.",
+                    sanitize_arg_for_err(other)
+                ));
+            }
+        }
+    }
+    Ok(CompilerAction::EmitSeed {
+        out: out.unwrap_or_else(|| PathBuf::from("target/stage0/stage0_min.c")),
+    })
+}
+
 pub fn parse_args(args: &[String]) -> Result<CompilerAction, String> {
     let Some(first) = args.first().map(String::as_str) else {
         return Err(
-            "Missing compiler subcommand (expected `build`, `ddc`, or `studio-wasm`).".to_owned(),
+            "Missing compiler subcommand (expected `build`, `emit-seed`, `ddc`, or `studio-wasm`)."
+                .to_owned(),
         );
     };
     if matches!(first, "-h" | "--help" | "help") {
@@ -294,6 +349,9 @@ pub fn parse_args(args: &[String]) -> Result<CompilerAction, String> {
             return Err(format!("Unexpected arguments after '{first}'."));
         }
         return Ok(CompilerAction::Help);
+    }
+    if first == "emit-seed" {
+        return parse_emit_seed_args(args);
     }
     if first == "ddc" {
         return parse_ddc_args(args);
@@ -311,6 +369,8 @@ pub fn parse_args(args: &[String]) -> Result<CompilerAction, String> {
     let mut cc: Option<String> = None;
     let mut c_std: Option<CStd> = None;
     let mut out_dir: Option<PathBuf> = None;
+    let mut seed: Option<PathBuf> = None;
+    let mut entry: Option<PathBuf> = None;
     let mut i = 1usize;
     while i < args.len() {
         let arg = args[i].as_str();
@@ -335,6 +395,22 @@ pub fn parse_args(args: &[String]) -> Result<CompilerAction, String> {
                 return Err("Duplicate --out flag for `compiler build`.".to_owned());
             }
             out_dir = Some(PathBuf::from(validate_token("--out", val)?));
+            i += 1;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--seed=") {
+            if seed.is_some() {
+                return Err("Duplicate --seed flag for `compiler build`.".to_owned());
+            }
+            seed = Some(PathBuf::from(validate_token("--seed", val)?));
+            i += 1;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--entry=") {
+            if entry.is_some() {
+                return Err("Duplicate --entry flag for `compiler build`.".to_owned());
+            }
+            entry = Some(PathBuf::from(validate_token("--entry", val)?));
             i += 1;
             continue;
         }
@@ -369,6 +445,26 @@ pub fn parse_args(args: &[String]) -> Result<CompilerAction, String> {
                 out_dir = Some(PathBuf::from(validate_token("--out", val)?));
                 i += 2;
             }
+            "--seed" => {
+                if seed.is_some() {
+                    return Err("Duplicate --seed flag for `compiler build`.".to_owned());
+                }
+                let Some(val) = args.get(i + 1) else {
+                    return Err("Missing value for --seed.".to_owned());
+                };
+                seed = Some(PathBuf::from(validate_token("--seed", val)?));
+                i += 2;
+            }
+            "--entry" => {
+                if entry.is_some() {
+                    return Err("Duplicate --entry flag for `compiler build`.".to_owned());
+                }
+                let Some(val) = args.get(i + 1) else {
+                    return Err("Missing value for --entry.".to_owned());
+                };
+                entry = Some(PathBuf::from(validate_token("--entry", val)?));
+                i += 2;
+            }
             "-h" | "--help" => {
                 if args.len() != 2 {
                     return Err("Unexpected arguments alongside --help.".to_owned());
@@ -388,6 +484,8 @@ pub fn parse_args(args: &[String]) -> Result<CompilerAction, String> {
         cc: cc.unwrap_or_else(|| "cc".to_owned()),
         c_std: c_std.unwrap_or(CStd::C11),
         out_dir: out_dir.unwrap_or_else(|| PathBuf::from("target/bootstrap")),
+        seed,
+        entry,
     })
 }
 
@@ -506,6 +604,17 @@ pub(crate) fn compile_with_tc(
 ) -> Result<(), String> {
     reject_symlink_output_target(output)?;
     let mut cmd = tc.build_command(&[include_dir], sources, output, &CompileOpts::default())?;
+    run_checked_cmd(&mut cmd, label)
+}
+
+pub(crate) fn compile_standalone_with_tc(
+    tc: &CcToolchain,
+    source: &Path,
+    output: &Path,
+    label: &str,
+) -> Result<(), String> {
+    reject_symlink_output_target(output)?;
+    let mut cmd = tc.build_command(&[], &[source], output, &CompileOpts::default())?;
     run_checked_cmd(&mut cmd, label)
 }
 
@@ -833,9 +942,17 @@ fn run_ddc(
 
     let stage2_core_math_c_sha256 =
         crate::compiler_ddc::run_stage2_core_ddc(repo_root, &srx_sn, &tc_a, &tc_b, &out_abs)?;
+    let single_seed = crate::compiler_seed::verify_single_file_seed_ddc(
+        repo_root,
+        &srx_sn,
+        &tc_a,
+        &tc_b,
+        &out_abs,
+        &stage2_core_math_c_sha256,
+    )?;
 
     let receipt_text = format!(
-        "ddc_schema_version=1\nc_std={}\ncc_a={}\ncc_b={}\ndistinct_compilers={}\nstage0_pruned_loc={}\nstage0_pruned_c_sha256={}\nstage2b_c_sha256={}\nstage2b_h_sha256={}\nstage2_core_math_c_sha256={}\nstatus=PASS\n",
+        "ddc_schema_version=1\nc_std={}\ncc_a={}\ncc_b={}\ndistinct_compilers={}\nstage0_pruned_loc={}\nstage0_pruned_c_sha256={}\nstage2b_c_sha256={}\nstage2b_h_sha256={}\nstage2_core_math_c_sha256={}\nstage0_min_seed_loc={}\nstage0_min_seed_sha256={}\nstatus=PASS\n",
         c_std.as_str(),
         tc_a.bin,
         tc_b.bin,
@@ -845,6 +962,8 @@ fn run_ddc(
         h_2b_a_c,
         h_2b_a_h,
         stage2_core_math_c_sha256,
+        single_seed.loc,
+        single_seed.sha256,
     );
     if let Some(ref rpath) = receipt_abs {
         if let Some(parent) = rpath.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -885,9 +1004,30 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
             out_dir,
             budget_bytes,
         } => crate::studio_wasm::run_studio_wasm(repo_root, &out_dir, budget_bytes),
-        CompilerAction::Build { cc, c_std, out_dir } => {
-            let seed = repo_root.join("bootstrap/stage0/stage0_min.c");
-            let entry = repo_root.join("compiler/srx-sn/src/main.sn");
+        CompilerAction::EmitSeed { out } => crate::compiler_seed::run_emit_seed(repo_root, &out),
+        CompilerAction::Build {
+            cc,
+            c_std,
+            out_dir,
+            seed,
+            entry,
+        } => {
+            let seed = match seed {
+                Some(p) if p.is_absolute() => p,
+                Some(p) => repo_root.join(p),
+                None => repo_root.join("bootstrap/stage0/stage0_min.c"),
+            };
+            let entry = match entry {
+                Some(p) if p.is_absolute() => p,
+                Some(p) => repo_root.join(p),
+                None => repo_root.join("compiler/srx-sn/src/main.sn"),
+            };
+            if let Some(parent) = seed.parent().filter(|p| !p.as_os_str().is_empty()) {
+                reject_symlink_ancestors(parent)?;
+            }
+            if let Some(parent) = entry.parent().filter(|p| !p.as_os_str().is_empty()) {
+                reject_symlink_ancestors(parent)?;
+            }
             if !is_regular_non_symlink(&seed) {
                 return Err(format!(
                     "Missing Phase 2 seed '{}' (ADR-0009).",
@@ -964,6 +1104,8 @@ mod tests {
                 cc: "cc".to_owned(),
                 c_std: CStd::C11,
                 out_dir: PathBuf::from("target/bootstrap"),
+                seed: None,
+                entry: None,
             })
         );
         assert_eq!(
@@ -974,6 +1116,8 @@ mod tests {
                 cc: "clang".to_owned(),
                 c_std: CStd::C23,
                 out_dir: PathBuf::from("out_dir"),
+                seed: None,
+                entry: None,
             })
         );
         assert_eq!(
@@ -987,8 +1131,31 @@ mod tests {
                 cc: "gcc-15".to_owned(),
                 c_std: CStd::C11,
                 out_dir: PathBuf::from("bdir"),
+                seed: None,
+                entry: None,
             })
         );
+        assert_eq!(
+            parse_args(&strs(&[
+                "build",
+                "--seed",
+                "target/s0.c",
+                "--entry=stdlib/sn-base/src/math.sn"
+            ])),
+            Ok(CompilerAction::Build {
+                cc: "cc".to_owned(),
+                c_std: CStd::C11,
+                out_dir: PathBuf::from("target/bootstrap"),
+                seed: Some(PathBuf::from("target/s0.c")),
+                entry: Some(PathBuf::from("stdlib/sn-base/src/math.sn")),
+            })
+        );
+        assert!(parse_args(&strs(&["build", "--seed", "a", "--seed=b"])).is_err());
+        assert!(parse_args(&strs(&["build", "--entry", "a", "--entry=b"])).is_err());
+        assert!(parse_args(&strs(&["build", "--seed"])).is_err());
+        assert!(parse_args(&strs(&["build", "--entry"])).is_err());
+        assert!(parse_args(&strs(&["build", "--seed", "-bad"])).is_err());
+        assert!(parse_args(&strs(&["build", "--entry", "-bad"])).is_err());
         assert!(parse_args(&[]).is_err());
         assert!(parse_args(&strs(&["unknown"])).is_err());
         assert!(parse_args(&strs(&["build", "--cc"])).is_err());
@@ -1356,5 +1523,35 @@ mod tests {
         assert!(err.contains("[REDACTED:K-INV-12]"), "{err}");
         assert!(!err.contains("ddc_canary_1"), "{err}");
         assert!(!err.contains('\x1b'));
+    }
+
+    #[test]
+    fn parses_compiler_emit_seed_args_and_rejects_bad_flags() {
+        assert_eq!(
+            parse_args(&strs(&["emit-seed"])),
+            Ok(CompilerAction::EmitSeed {
+                out: PathBuf::from("target/stage0/stage0_min.c"),
+            })
+        );
+        assert_eq!(
+            parse_args(&strs(&["emit-seed", "--out", "target/s0.c"])),
+            Ok(CompilerAction::EmitSeed {
+                out: PathBuf::from("target/s0.c"),
+            })
+        );
+        assert_eq!(
+            parse_args(&strs(&["emit-seed", "--out=target/s1.c"])),
+            Ok(CompilerAction::EmitSeed {
+                out: PathBuf::from("target/s1.c"),
+            })
+        );
+        assert_eq!(
+            parse_args(&strs(&["emit-seed", "--help"])),
+            Ok(CompilerAction::Help)
+        );
+        assert!(parse_args(&strs(&["emit-seed", "--out"])).is_err());
+        assert!(parse_args(&strs(&["emit-seed", "--out", "a", "--out=b"])).is_err());
+        assert!(parse_args(&strs(&["emit-seed", "--unknown"])).is_err());
+        assert!(parse_args(&strs(&["emit-seed", "--help", "extra"])).is_err());
     }
 }

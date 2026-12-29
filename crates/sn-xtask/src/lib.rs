@@ -9,6 +9,7 @@ pub mod cc_driver;
 pub mod changelog;
 pub mod compiler;
 pub mod compiler_ddc;
+pub mod compiler_seed;
 pub mod docs;
 pub mod flow;
 pub mod g2;
