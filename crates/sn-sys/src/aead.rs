@@ -437,13 +437,16 @@ pub(crate) fn chacha20_poly1305_open_parts(
     out: &mut [u8],
 ) -> Result<usize, CryptoError> {
     if ciphertext_and_tag.len() < POLY1305_TAG_BYTES {
+        zeroize(out);
         return Err(CryptoError::VerificationFailed);
     }
     let ct_len = ciphertext_and_tag.len() - POLY1305_TAG_BYTES;
     if (ct_len as u64) > MAX_CHACHA20_PLAINTEXT_BYTES {
+        zeroize(out);
         return Err(CryptoError::BufferTooSmall);
     }
     if out.len() < ct_len {
+        zeroize(out);
         return Err(CryptoError::BufferTooSmall);
     }
     let ct = &ciphertext_and_tag[..ct_len];
@@ -456,10 +459,16 @@ pub(crate) fn chacha20_poly1305_open_parts(
 
     let expected_res = compute_aead_tag(&otk, aad_prefix, aad_body, ct);
     zeroize(&mut otk);
-    let expected = expected_res?;
+    let expected = match expected_res {
+        Ok(t) => t,
+        Err(err) => {
+            zeroize(out);
+            return Err(err);
+        }
+    };
 
     if !ct_eq_bytes(&expected, tag) {
-        zeroize(&mut out[..ct_len]);
+        zeroize(out);
         return Err(CryptoError::VerificationFailed);
     }
     out[..ct_len].copy_from_slice(ct);
@@ -587,6 +596,52 @@ mod aead_zeroize_tests {
             xchacha20_poly1305_open_parts(&key, &nonce, b"pre:", b"body", &ct[..written], &mut pt)?;
         assert_eq!(&pt[..opened], msg);
         assert_eq!(MAX_CHACHA20_PLAINTEXT_BYTES, (u32::MAX as u64) * 64);
+        Ok(())
+    }
+
+    #[test]
+    fn aead_open_wipes_full_output_buffer_on_every_error_path() -> Result<(), CryptoError> {
+        let key = [0x42u8; CHACHA20_KEY_BYTES];
+        let nonce12 = [0x11u8; CHACHA20_NONCE_BYTES];
+        let nonce24 = [0x24u8; XCHACHA20_NONCE_BYTES];
+        let msg = b"sensitive-plaintext";
+        let mut ct = [0u8; 64];
+        let n12 = chacha20_poly1305_seal(&key, &nonce12, b"aad", msg, &mut ct)?;
+
+        // Short ciphertext (< tag) wipes output buffer.
+        let mut out = [0xA5u8; 64];
+        assert_eq!(
+            chacha20_poly1305_open(&key, &nonce12, b"aad", &ct[..8], &mut out),
+            Err(CryptoError::VerificationFailed)
+        );
+        assert!(out.iter().all(|&b| b == 0));
+
+        // Undersized output buffer wipes output buffer.
+        let mut short = [0xA5u8; 4];
+        assert_eq!(
+            chacha20_poly1305_open(&key, &nonce12, b"aad", &ct[..n12], &mut short),
+            Err(CryptoError::BufferTooSmall)
+        );
+        assert!(short.iter().all(|&b| b == 0));
+
+        // Tag mismatch wipes the entire oversized output buffer, not just ct_len prefix.
+        let mut tampered = ct;
+        tampered[n12 - 1] ^= 0x01;
+        out.fill(0xA5);
+        assert_eq!(
+            chacha20_poly1305_open(&key, &nonce12, b"aad", &tampered[..n12], &mut out),
+            Err(CryptoError::VerificationFailed)
+        );
+        assert!(out.iter().all(|&b| b == 0));
+
+        // XChaCha20-Poly1305 wrong AAD wipes full output buffer.
+        let n24 = xchacha20_poly1305_seal(&key, &nonce24, b"aad", msg, &mut ct)?;
+        out.fill(0x5Au8);
+        assert_eq!(
+            xchacha20_poly1305_open(&key, &nonce24, b"bad", &ct[..n24], &mut out),
+            Err(CryptoError::VerificationFailed)
+        );
+        assert!(out.iter().all(|&b| b == 0));
         Ok(())
     }
 }
