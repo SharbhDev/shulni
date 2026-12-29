@@ -291,24 +291,56 @@ fn find_ignore_ascii_case(haystack: &str, needle: &str) -> Option<usize> {
     None
 }
 
+fn find_bearer_prefix(haystack: &str) -> Option<(usize, usize)> {
+    let bytes = haystack.as_bytes();
+    if bytes.len() < 7 {
+        return None;
+    }
+    for i in 0..=bytes.len() - 7 {
+        if bytes[i..i + 6].eq_ignore_ascii_case(b"bearer") && matches!(bytes[i + 6], b' ' | b'\t') {
+            let mut end = i + 7;
+            while matches!(bytes.get(end), Some(b' ' | b'\t')) {
+                end += 1;
+            }
+            return Some((i, end - i));
+        }
+    }
+    None
+}
+
+fn match_forbidden_marker(rest: &str) -> Option<(&'static str, usize)> {
+    if starts_with_ignore_ascii_case(rest, "Bearer") {
+        let after = &rest["Bearer".len()..];
+        let ws_len = after
+            .bytes()
+            .take_while(|b| *b == b' ' || *b == b'\t')
+            .count();
+        if ws_len > 0 {
+            return Some(("Bearer ", "Bearer".len() + ws_len));
+        }
+    }
+    FORBIDDEN_SECRET_MARKERS
+        .iter()
+        .copied()
+        .filter(|marker| *marker != "Bearer ")
+        .find(|marker| starts_with_ignore_ascii_case(rest, marker))
+        .map(|marker| (marker, marker.len()))
+}
+
 fn redact_forbidden_marker_spans(input: &str) -> String {
     const TAG: &str = "[REDACTED:SN-INV-01]";
     let mut out = String::with_capacity(input.len());
     let mut cursor = 0usize;
     while cursor < input.len() {
         let rest = &input[cursor..];
-        let matched = FORBIDDEN_SECRET_MARKERS
-            .iter()
-            .copied()
-            .find(|marker| starts_with_ignore_ascii_case(rest, marker));
-        if let Some(marker) = matched {
-            let after = &rest[marker.len()..];
+        if let Some((marker, marker_len)) = match_forbidden_marker(rest) {
+            let after = &rest[marker_len..];
             let skip = if marker == "BEGIN PRIVATE KEY" {
                 if let Some(end_idx) = find_ignore_ascii_case(after, "END PRIVATE KEY") {
-                    marker.len() + end_idx + "END PRIVATE KEY".len()
+                    marker_len + end_idx + "END PRIVATE KEY".len()
                 } else {
                     let nl = after.find('\n').unwrap_or(after.len());
-                    marker.len() + nl
+                    marker_len + nl
                 }
             } else if marker == "Secret<" {
                 let end_rel = after
@@ -320,7 +352,7 @@ fn redact_forbidden_marker_spans(input: &str) -> String {
                             idx
                         }
                     });
-                marker.len() + end_rel
+                marker_len + end_rel
             } else {
                 let end_rel = after
                     .find(|c: char| {
@@ -331,7 +363,7 @@ fn redact_forbidden_marker_spans(input: &str) -> String {
                             )
                     })
                     .unwrap_or(after.len());
-                marker.len() + end_rel
+                marker_len + end_rel
             };
             out.push_str(TAG);
             cursor += skip;
@@ -346,9 +378,13 @@ fn redact_forbidden_marker_spans(input: &str) -> String {
 }
 
 fn contains_secret_material(text: &str) -> Option<&'static str> {
+    if find_bearer_prefix(text).is_some() {
+        return Some("Bearer ");
+    }
     if let Some(marker) = FORBIDDEN_SECRET_MARKERS
         .iter()
         .copied()
+        .filter(|m| *m != "Bearer ")
         .find(|marker| find_ignore_ascii_case(text, marker).is_some())
     {
         return Some(marker);
@@ -357,9 +393,13 @@ fn contains_secret_material(text: &str) -> Option<&'static str> {
         return Some("K-INV-12");
     }
     let stripped = strip_escapes_and_invisible(text);
+    if find_bearer_prefix(&stripped).is_some() {
+        return Some("Bearer ");
+    }
     if let Some(marker) = FORBIDDEN_SECRET_MARKERS
         .iter()
         .copied()
+        .filter(|m| *m != "Bearer ")
         .find(|marker| find_ignore_ascii_case(&stripped, marker).is_some())
     {
         return Some(marker);
@@ -1576,6 +1616,9 @@ mod tests {
             "AKIA1234567890ABCDEF",
             "sk_live_canary42",
             "Bearer eyJhbGciOi",
+            "Bearer  tok_a",
+            "Bearer\ttok_b",
+            "bearer \t tok_c",
             "gh\x1b[31mp_splitsecret99",
             "SRX-\u{200B}PQC-SK1:deadbeef",
         ] {
@@ -1585,6 +1628,14 @@ mod tests {
                     Err(JournalError::SecretLeakBlocked(_))
                 ),
                 "strict journal must block: {secret:?}"
+            );
+        }
+
+        for sample in ["Bearer  tok_a", "Bearer\ttok_b", "bearer \t tok_c"] {
+            let scrubbed = scrub_all_secret_markers(sample);
+            assert!(
+                scrubbed == "[REDACTED:SN-INV-01]" || scrubbed == "[REDACTED:K-INV-12]",
+                "unexpected scrubbed output for {sample:?}: {scrubbed:?}"
             );
         }
 

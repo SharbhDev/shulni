@@ -160,6 +160,25 @@ pub fn strip_terminal_escapes(input: &str) -> String {
     out
 }
 
+fn match_secret_prefix(rest: &str) -> Option<(&'static str, usize)> {
+    if starts_with_ignore_ascii_case(rest, "Bearer") {
+        let after = &rest["Bearer".len()..];
+        let ws_len = after
+            .bytes()
+            .take_while(|b| *b == b' ' || *b == b'\t')
+            .count();
+        if ws_len > 0 {
+            return Some(("Bearer ", "Bearer".len() + ws_len));
+        }
+    }
+    SECRET_CANARY_PREFIXES
+        .iter()
+        .copied()
+        .filter(|prefix| *prefix != "Bearer ")
+        .find(|prefix| starts_with_ignore_ascii_case(rest, prefix))
+        .map(|prefix| (prefix, prefix.len()))
+}
+
 /// Strips terminal escapes first (blocking escape/C1/CR/invisible-split secrets), redacts
 /// `K-INV-12` secret spans, and truncates safely at a UTF-8 boundary to `max_bytes`.
 pub fn scrub_terminal_text(raw: &str, max_bytes: usize, append_ellipsis: bool) -> String {
@@ -174,17 +193,13 @@ pub fn scrub_terminal_text(raw: &str, max_bytes: usize, append_ellipsis: bool) -
     let mut cursor = 0usize;
     while cursor < normalized.len() {
         let rest = &normalized[cursor..];
-        let matched = SECRET_CANARY_PREFIXES
-            .iter()
-            .copied()
-            .find(|prefix| starts_with_ignore_ascii_case(rest, prefix));
-        if let Some(prefix) = matched {
-            let after_prefix = &rest[prefix.len()..];
+        if let Some((prefix, prefix_len)) = match_secret_prefix(rest) {
+            let after_prefix = &rest[prefix_len..];
             let skip = if prefix == "-----BEGIN " {
                 if let Some(end_idx) = find_ignore_ascii_case(after_prefix, "-----END ") {
                     let tail = &after_prefix[end_idx + "-----END ".len()..];
                     if let Some(close_dashes) = tail.find("-----") {
-                        prefix.len() + end_idx + "-----END ".len() + close_dashes + 5
+                        prefix_len + end_idx + "-----END ".len() + close_dashes + 5
                     } else {
                         rest.len()
                     }
@@ -201,7 +216,7 @@ pub fn scrub_terminal_text(raw: &str, max_bytes: usize, append_ellipsis: bool) -
                             )
                     })
                     .unwrap_or(after_prefix.len());
-                prefix.len() + end_rel
+                prefix_len + end_rel
             };
             if out.len().saturating_add(TELEMETRY_REDACTED_TAG.len()) > max_bytes {
                 truncated = true;
@@ -704,5 +719,16 @@ mod lib_hardening_tests {
             scrub_terminal_text("tok=sk_\u{FE0F}live_vs16", 128, false),
             "tok=[REDACTED:K-INV-12]"
         );
+        for sample in [
+            "Bearer  xtask_sp",
+            "Bearer\txtask_tab",
+            "bearer \t xtask_mix",
+        ] {
+            assert_eq!(
+                scrub_terminal_text(sample, 128, false),
+                "[REDACTED:K-INV-12]",
+                "expected redaction for {sample:?}"
+            );
+        }
     }
 }

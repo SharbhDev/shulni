@@ -24,11 +24,33 @@ const SECRET_DIAGNOSTIC_PREFIXES: &[&str] = &[
     "Bearer ",
 ];
 
+fn find_bearer_prefix(haystack: &str) -> Option<(usize, usize)> {
+    let bytes = haystack.as_bytes();
+    if bytes.len() < 7 {
+        return None;
+    }
+    for i in 0..=bytes.len() - 7 {
+        if bytes[i..i + 6].eq_ignore_ascii_case(b"bearer") && matches!(bytes[i + 6], b' ' | b'\t') {
+            let mut end = i + 7;
+            while matches!(bytes.get(end), Some(b' ' | b'\t')) {
+                end += 1;
+            }
+            return Some((i, end - i));
+        }
+    }
+    None
+}
+
 /// Rejects text containing any `K-INV-12` secret prefix (including escape-split and
 /// invisible-char-split sequences).
 pub fn check_no_secret_patterns(text: &str) -> Result<(), String> {
+    if find_bearer_prefix(text).is_some() {
+        return Err(
+            "K-INV-12 scrub rejected diagnostic containing secret prefix 'Bearer '.".to_owned(),
+        );
+    }
     for prefix in SECRET_DIAGNOSTIC_PREFIXES {
-        if text.contains(prefix) {
+        if *prefix != "Bearer " && text.contains(prefix) {
             return Err(format!(
                 "K-INV-12 scrub rejected diagnostic containing secret prefix '{prefix}'."
             ));
@@ -39,8 +61,13 @@ pub fn check_no_secret_patterns(text: &str) -> Result<(), String> {
         .any(|c| (c.is_control() && !matches!(c, '\n' | '\t')) || crate::is_disallowed_invisible(c))
     {
         let stripped = strip_terminal_escapes(text);
+        if find_bearer_prefix(&stripped).is_some() {
+            return Err(
+                "K-INV-12 scrub rejected diagnostic containing secret prefix 'Bearer '.".to_owned(),
+            );
+        }
         for prefix in SECRET_DIAGNOSTIC_PREFIXES {
-            if stripped.contains(prefix) {
+            if *prefix != "Bearer " && stripped.contains(prefix) {
                 return Err(format!(
                     "K-INV-12 scrub rejected diagnostic containing secret prefix '{prefix}'."
                 ));
@@ -55,13 +82,23 @@ pub fn redact_secret_spans(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut next_match: Vec<Option<usize>> = SECRET_DIAGNOSTIC_PREFIXES
         .iter()
-        .map(|prefix| raw.find(prefix))
+        .map(|prefix| {
+            if *prefix == "Bearer " {
+                None
+            } else {
+                raw.find(prefix)
+            }
+        })
         .collect();
+    let mut next_bearer: Option<(usize, usize)> = find_bearer_prefix(raw);
     let mut cursor = 0usize;
     while cursor < raw.len() {
         let rest = &raw[cursor..];
-        let mut earliest: Option<(usize, &str)> = None;
+        let mut earliest: Option<(usize, &str, usize)> = None;
         for (slot, prefix) in next_match.iter_mut().zip(SECRET_DIAGNOSTIC_PREFIXES) {
+            if *prefix == "Bearer " {
+                continue;
+            }
             if let Some(pos) = *slot
                 && pos < cursor
             {
@@ -69,25 +106,39 @@ pub fn redact_secret_spans(raw: &str) -> String {
             }
             if let Some(pos) = *slot {
                 match earliest {
-                    None => earliest = Some((pos, prefix)),
-                    Some((best, _)) if pos < best => earliest = Some((pos, prefix)),
+                    None => earliest = Some((pos, prefix, prefix.len())),
+                    Some((best, _, _)) if pos < best => {
+                        earliest = Some((pos, prefix, prefix.len()))
+                    }
                     _ => {}
                 }
             }
         }
-        let Some((abs_start, prefix)) = earliest else {
+        if let Some((pos, _)) = next_bearer
+            && pos < cursor
+        {
+            next_bearer = find_bearer_prefix(rest).map(|(rel, len)| (cursor + rel, len));
+        }
+        if let Some((pos, len)) = next_bearer {
+            match earliest {
+                None => earliest = Some((pos, "Bearer ", len)),
+                Some((best, _, _)) if pos < best => earliest = Some((pos, "Bearer ", len)),
+                _ => {}
+            }
+        }
+        let Some((abs_start, prefix, prefix_len)) = earliest else {
             out.push_str(rest);
             break;
         };
         let rel_start = abs_start - cursor;
         out.push_str(&rest[..rel_start]);
-        let after_prefix = &rest[rel_start + prefix.len()..];
+        let after_prefix = &rest[rel_start + prefix_len..];
         let span_end_rel = if prefix == "-----BEGIN " {
             if let Some(end_marker) = after_prefix.find("-----END ") {
                 let tail = &after_prefix[end_marker + "-----END ".len()..];
                 if let Some(close_dashes) = tail.find("-----") {
                     rel_start
-                        + prefix.len()
+                        + prefix_len
                         + end_marker
                         + "-----END ".len()
                         + close_dashes
@@ -104,7 +155,7 @@ pub fn redact_secret_spans(raw: &str) -> String {
                     c.is_whitespace() || matches!(c, '\'' | '"' | ',' | ';' | ')' | ']' | '}')
                 })
                 .unwrap_or(after_prefix.len());
-            rel_start + prefix.len() + stop
+            rel_start + prefix_len + stop
         };
         out.push_str("[REDACTED:K-INV-12]");
         cursor += span_end_rel;
@@ -291,6 +342,22 @@ mod tests {
             let scrubbed = scrub_secret_text(sample);
             assert_eq!(
                 scrubbed, "[REDACTED:K-INV-12]",
+                "expected redaction for {sample:?}"
+            );
+        }
+        for sample in [
+            "Bearer  reg_sp",
+            "Bearer\treg_tab",
+            "bearer \t reg_mix",
+            "Bea\x1b[31mrer\treg_esc_tab",
+        ] {
+            assert!(
+                check_no_secret_patterns(sample).is_err(),
+                "expected rejection for {sample:?}"
+            );
+            assert_eq!(
+                scrub_secret_text(sample),
+                "[REDACTED:K-INV-12]",
                 "expected redaction for {sample:?}"
             );
         }

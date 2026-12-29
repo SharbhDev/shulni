@@ -46,17 +46,44 @@ pub const fn is_disallowed_invisible(ch: char) -> bool {
     )
 }
 
+fn find_bearer_prefix(haystack: &str) -> Option<(usize, usize)> {
+    let bytes = haystack.as_bytes();
+    if bytes.len() < 7 {
+        return None;
+    }
+    for i in 0..=bytes.len() - 7 {
+        if bytes[i..i + 6].eq_ignore_ascii_case(b"bearer") && matches!(bytes[i + 6], b' ' | b'\t') {
+            let mut end = i + 7;
+            while matches!(bytes.get(end), Some(b' ' | b'\t')) {
+                end += 1;
+            }
+            return Some((i, end - i));
+        }
+    }
+    None
+}
+
 fn redact_secret_spans(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut next_match: Vec<Option<usize>> = SECRET_DIAGNOSTIC_PREFIXES
         .iter()
-        .map(|prefix| raw.find(prefix))
+        .map(|prefix| {
+            if *prefix == "Bearer " {
+                None
+            } else {
+                raw.find(prefix)
+            }
+        })
         .collect();
+    let mut next_bearer: Option<(usize, usize)> = find_bearer_prefix(raw);
     let mut cursor = 0usize;
     while cursor < raw.len() {
         let rest = &raw[cursor..];
-        let mut earliest: Option<(usize, &str)> = None;
+        let mut earliest: Option<(usize, &str, usize)> = None;
         for (slot, prefix) in next_match.iter_mut().zip(SECRET_DIAGNOSTIC_PREFIXES) {
+            if *prefix == "Bearer " {
+                continue;
+            }
             if let Some(pos) = *slot
                 && pos < cursor
             {
@@ -64,25 +91,39 @@ fn redact_secret_spans(raw: &str) -> String {
             }
             if let Some(pos) = *slot {
                 match earliest {
-                    None => earliest = Some((pos, prefix)),
-                    Some((best, _)) if pos < best => earliest = Some((pos, prefix)),
+                    None => earliest = Some((pos, prefix, prefix.len())),
+                    Some((best, _, _)) if pos < best => {
+                        earliest = Some((pos, prefix, prefix.len()))
+                    }
                     _ => {}
                 }
             }
         }
-        let Some((abs_start, prefix)) = earliest else {
+        if let Some((pos, _)) = next_bearer
+            && pos < cursor
+        {
+            next_bearer = find_bearer_prefix(rest).map(|(rel, len)| (cursor + rel, len));
+        }
+        if let Some((pos, len)) = next_bearer {
+            match earliest {
+                None => earliest = Some((pos, "Bearer ", len)),
+                Some((best, _, _)) if pos < best => earliest = Some((pos, "Bearer ", len)),
+                _ => {}
+            }
+        }
+        let Some((abs_start, prefix, prefix_len)) = earliest else {
             out.push_str(rest);
             break;
         };
         let rel_start = abs_start - cursor;
         out.push_str(&rest[..rel_start]);
-        let after_prefix = &rest[rel_start + prefix.len()..];
+        let after_prefix = &rest[rel_start + prefix_len..];
         let span_end_rel = if prefix == "-----BEGIN " {
             if let Some(end_marker) = after_prefix.find("-----END ") {
                 let tail = &after_prefix[end_marker + "-----END ".len()..];
                 if let Some(close_dashes) = tail.find("-----") {
                     rel_start
-                        + prefix.len()
+                        + prefix_len
                         + end_marker
                         + "-----END ".len()
                         + close_dashes
@@ -99,7 +140,7 @@ fn redact_secret_spans(raw: &str) -> String {
                     c.is_whitespace() || matches!(c, '\'' | '"' | ',' | ';' | ')' | ']' | '}')
                 })
                 .unwrap_or(after_prefix.len());
-            rel_start + prefix.len() + stop
+            rel_start + prefix_len + stop
         };
         out.push_str("[REDACTED:K-INV-12]");
         cursor += span_end_rel;
@@ -226,6 +267,18 @@ mod tests {
             scrub_secret_text("hdr=Bearer abc.def.ghi"),
             "hdr=[REDACTED:K-INV-12]"
         );
+        for sample in [
+            "hdr=Bearer  lsp_sp",
+            "hdr=Bearer\tlsp_tab",
+            "hdr=bearer \t lsp_mix",
+            "hdr=Bea\x1b[31mrer\tlsp_esc",
+        ] {
+            assert_eq!(
+                scrub_secret_text(sample),
+                "hdr=[REDACTED:K-INV-12]",
+                "expected redaction for {sample:?}"
+            );
+        }
         assert_eq!(scrub_secret_text("plain safe text"), "plain safe text");
     }
 
