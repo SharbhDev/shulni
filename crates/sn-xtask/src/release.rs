@@ -17,6 +17,7 @@ const MAX_RELEASE_META_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_DIR_ENTRIES: usize = 4096;
 const MAX_COPY_DEPTH: usize = 32;
 const MAX_COPY_ENTRIES: usize = 16_384;
+const MAX_ARCHIVE_ENTRY_BYTES: usize = 1_024;
 
 fn is_real_dir(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
@@ -675,46 +676,83 @@ fn validate_archive_entry_path(raw: &str) -> Result<(), String> {
     if entry.is_empty() {
         return Ok(());
     }
+    if entry.len() > MAX_ARCHIVE_ENTRY_BYTES {
+        return Err(format!(
+            "Archive path exceeds {MAX_ARCHIVE_ENTRY_BYTES} byte cap."
+        ));
+    }
     if entry.chars().any(crate::is_control_or_invisible) {
         return Err("Unsafe control or invisible character in archive path.".to_owned());
     }
+    let safe_entry = crate::scrub_terminal_text(entry, 128, false);
     if entry.starts_with('/') || entry.starts_with('\\') || entry.contains(':') {
-        return Err(format!("Unsafe absolute or drive archive path: '{entry}'"));
+        return Err(format!(
+            "Unsafe absolute or drive archive path: '{safe_entry}'"
+        ));
     }
-    if entry.split(['/', '\\']).any(|seg| seg == "..") {
-        return Err(format!("Unsafe parent traversal in archive: '{entry}'"));
+    for seg in entry.split(['/', '\\']) {
+        if seg == ".." {
+            return Err(format!(
+                "Unsafe parent traversal in archive: '{safe_entry}'"
+            ));
+        }
+        if !seg.is_empty() && seg != "." && is_windows_reserved_stem(seg) {
+            return Err(format!(
+                "Unsafe Windows reserved filename in archive: '{safe_entry}'"
+            ));
+        }
     }
     Ok(())
 }
 
-fn validate_tar_entries(archive: &Path) -> Result<(), String> {
-    let out = Command::new("tar")
-        .arg("-tzf")
-        .arg(archive)
-        .output()
-        .map_err(|e| format!("Failed to list tar archive: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("tar -tzf failed for {}", archive.display()));
+fn normalize_archive_key(raw: &str) -> Option<String> {
+    let mut norm = raw.trim();
+    loop {
+        if let Some(rest) = norm.strip_prefix("./") {
+            norm = rest;
+        } else if let Some(rest) = norm.strip_prefix(".\\") {
+            norm = rest;
+        } else {
+            break;
+        }
     }
-    let listing = String::from_utf8_lossy(&out.stdout);
+    let norm = norm.trim_end_matches(['/', '\\']);
+    if norm.is_empty() || norm == "." {
+        None
+    } else {
+        Some(norm.to_ascii_lowercase())
+    }
+}
+
+fn validate_archive_listing(listing: &str, kind: &str, archive: &Path) -> Result<(), String> {
+    let mut seen_keys = BTreeSet::new();
+    let mut entry_count = 0usize;
     for (seen, raw) in listing.lines().enumerate() {
         if seen >= MAX_COPY_ENTRIES {
             return Err(format!(
-                "tar archive exceeds {MAX_COPY_ENTRIES} entry cap: {}",
+                "{kind} archive exceeds {MAX_COPY_ENTRIES} entry cap: {}",
                 archive.display()
             ));
         }
         validate_archive_entry_path(raw)?;
+        if let Some(key) = normalize_archive_key(raw) {
+            entry_count += 1;
+            if !seen_keys.insert(key) {
+                return Err(format!(
+                    "Duplicate or case-colliding {kind} archive entry '{}': '{}'",
+                    archive.display(),
+                    crate::scrub_terminal_text(raw.trim(), 128, false)
+                ));
+            }
+        }
     }
-    let verbose = Command::new("tar")
-        .arg("-tvzf")
-        .arg(archive)
-        .output()
-        .map_err(|e| format!("Failed to inspect tar entry modes: {e}"))?;
-    if !verbose.status.success() {
-        return Err(format!("tar -tvzf failed for {}", archive.display()));
+    if entry_count == 0 {
+        return Err(format!("Empty {kind} archive: {}", archive.display()));
     }
-    let vlisting = String::from_utf8_lossy(&verbose.stdout);
+    Ok(())
+}
+
+fn validate_tar_verbose_listing(vlisting: &str, archive: &Path) -> Result<(), String> {
     for (seen, raw) in vlisting.lines().enumerate() {
         if seen >= MAX_COPY_ENTRIES {
             return Err(format!(
@@ -729,12 +767,80 @@ fn validate_tar_entries(archive: &Path) -> Result<(), String> {
         let first = trimmed.as_bytes()[0];
         if !matches!(first, b'-' | b'd') {
             return Err(format!(
-                "Unsafe non-regular entry in tar archive '{}': '{trimmed}'",
-                archive.display()
+                "Unsafe non-regular entry in tar archive '{}': '{}'",
+                archive.display(),
+                crate::scrub_terminal_text(trimmed, 128, false)
             ));
         }
     }
     Ok(())
+}
+
+fn is_zipinfo_mode_token(tok: &str) -> bool {
+    tok.len() == 10
+        && tok.as_bytes()[1..]
+            .iter()
+            .all(|b| matches!(b, b'r' | b'w' | b'x' | b'-' | b's' | b'S' | b't' | b'T'))
+}
+
+fn validate_zip_mode_listing(mlisting: &str, archive: &Path) -> Result<(), String> {
+    let max_lines = MAX_COPY_ENTRIES.saturating_add(8);
+    for (seen, raw) in mlisting.lines().enumerate() {
+        if seen >= max_lines {
+            return Err(format!(
+                "zip archive metadata exceeds {max_lines} line cap: {}",
+                archive.display()
+            ));
+        }
+        let trimmed = raw.trim_start();
+        let Some(first_tok) = trimmed.split_whitespace().next() else {
+            continue;
+        };
+        if is_zipinfo_mode_token(first_tok) {
+            if !matches!(first_tok.as_bytes()[0], b'-' | b'd') {
+                return Err(format!(
+                    "Unsafe non-regular entry in zip archive '{}': '{}'",
+                    archive.display(),
+                    crate::scrub_terminal_text(trimmed, 128, false)
+                ));
+            }
+        } else if first_tok.starts_with('l')
+            && first_tok
+                .as_bytes()
+                .get(1)
+                .is_some_and(|b| matches!(b, b'r' | b'w' | b'x' | b'-'))
+        {
+            return Err(format!(
+                "Unsafe symlink entry in zip archive '{}': '{}'",
+                archive.display(),
+                crate::scrub_terminal_text(trimmed, 128, false)
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_tar_entries(archive: &Path) -> Result<(), String> {
+    let out = Command::new("tar")
+        .arg("-tzf")
+        .arg(archive)
+        .output()
+        .map_err(|e| format!("Failed to list tar archive: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("tar -tzf failed for {}", archive.display()));
+    }
+    let listing = String::from_utf8_lossy(&out.stdout);
+    validate_archive_listing(&listing, "tar", archive)?;
+    let verbose = Command::new("tar")
+        .arg("-tvzf")
+        .arg(archive)
+        .output()
+        .map_err(|e| format!("Failed to inspect tar entry modes: {e}"))?;
+    if !verbose.status.success() {
+        return Err(format!("tar -tvzf failed for {}", archive.display()));
+    }
+    let vlisting = String::from_utf8_lossy(&verbose.stdout);
+    validate_tar_verbose_listing(&vlisting, archive)
 }
 
 #[cfg(not(windows))]
@@ -748,15 +854,7 @@ fn validate_zip_entries(archive: &Path) -> Result<(), String> {
         return Err(format!("unzip -Z1 failed for {}", archive.display()));
     }
     let listing = String::from_utf8_lossy(&list_out.stdout);
-    for (seen, raw) in listing.lines().enumerate() {
-        if seen >= MAX_COPY_ENTRIES {
-            return Err(format!(
-                "zip archive exceeds {MAX_COPY_ENTRIES} entry cap: {}",
-                archive.display()
-            ));
-        }
-        validate_archive_entry_path(raw)?;
-    }
+    validate_archive_listing(&listing, "zip", archive)?;
     let meta_out = Command::new("unzip")
         .args(["-Z"])
         .arg(archive)
@@ -766,16 +864,7 @@ fn validate_zip_entries(archive: &Path) -> Result<(), String> {
         return Err(format!("unzip -Z failed for {}", archive.display()));
     }
     let mlisting = String::from_utf8_lossy(&meta_out.stdout);
-    for raw in mlisting.lines() {
-        let trimmed = raw.trim_start();
-        if trimmed.starts_with('l') {
-            return Err(format!(
-                "Unsafe symlink entry in zip archive '{}': '{trimmed}'",
-                archive.display()
-            ));
-        }
-    }
-    Ok(())
+    validate_zip_mode_listing(&mlisting, archive)
 }
 
 fn cmd_smoke(args: &[String]) -> Result<(), String> {
@@ -1871,5 +1960,75 @@ mod tests {
             let _ = fs::remove_dir_all(&root);
         }
         Ok(())
+    }
+
+    #[test]
+    fn archive_listing_validators_block_case_collisions_special_modes_empty_and_caps() {
+        let arch = Path::new("dist.tar.gz");
+        assert!(
+            validate_archive_listing("./bin/srx-sn\nshare/shulni/stdlib/a.sn\n", "tar", arch)
+                .is_ok()
+        );
+        assert!(validate_archive_listing("", "tar", arch).is_err());
+        assert!(validate_archive_listing("./bin/srx-sn\nbin/srx-sn\n", "tar", arch).is_err());
+        assert!(validate_archive_listing("bin/srx-sn\nBIN/SRX-SN\n", "tar", arch).is_err());
+        assert!(validate_archive_listing("bin/CON.exe\n", "zip", arch).is_err());
+
+        let too_many_entries = (0..=MAX_COPY_ENTRIES)
+            .map(|i| format!("f/{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(validate_archive_listing(&too_many_entries, "tar", arch).is_err());
+
+        assert!(
+            validate_tar_verbose_listing(
+                "-rwxr-xr-x 0/0 10 2026-01-01 00:00 bin/srx-sn\ndrwxr-xr-x 0/0 0 2026-01-01 00:00 bin/\n",
+                arch
+            )
+            .is_ok()
+        );
+        for bad_mode in [
+            "lrwxrwxrwx 0/0 0 2026-01-01 00:00 bin/evil -> /etc/passwd",
+            "hrw-r--r-- 0/0 0 2026-01-01 00:00 bin/hard",
+            "prw-r--r-- 0/0 0 2026-01-01 00:00 bin/fifo",
+            "crw-r--r-- 0/0 0 2026-01-01 00:00 bin/chr",
+        ] {
+            assert!(
+                validate_tar_verbose_listing(bad_mode, arch).is_err(),
+                "expected tar mode rejection for {bad_mode}"
+            );
+        }
+        let dirty_tar = "lrwxrwxrwx 0/0 0 \x1b[31m\u{009B}2J SRX-SECRET:tar_leak";
+        let tar_err = validate_tar_verbose_listing(dirty_tar, arch)
+            .err()
+            .unwrap_or_default();
+        assert!(!tar_err.contains('\x1b'));
+        assert!(!tar_err.contains('\u{009B}'));
+        assert!(!tar_err.contains("tar_leak"));
+        assert!(tar_err.contains("[REDACTED:K-INV-12]"), "{tar_err:?}");
+
+        let ok_zip = concat!(
+            "Archive:  dist.zip\n",
+            "Zip file size: 100 bytes, number of entries: 2\n",
+            "-rwxr-xr-x  3.0 unx  10 bx defN 26-Jan-01 00:00 bin/srx-sn\n",
+            "drwxr-xr-x  3.0 unx   0 bx stor 26-Jan-01 00:00 bin/\n",
+            "2 files, 10 bytes uncompressed, 10 bytes compressed:  0.0%\n",
+        );
+        assert!(validate_zip_mode_listing(ok_zip, arch).is_ok());
+        for bad_zip in [
+            "lrwxrwxrwx  3.0 unx  10 bx stor 26-Jan-01 00:00 bin/sym",
+            "prw-r--r--  3.0 unx   0 bx stor 26-Jan-01 00:00 bin/fifo",
+            "crw-r--r--  3.0 unx   0 bx stor 26-Jan-01 00:00 bin/chr",
+            "brw-r--r--  3.0 unx   0 bx stor 26-Jan-01 00:00 bin/blk",
+            "srwxr-xr-x  3.0 unx   0 bx stor 26-Jan-01 00:00 bin/sock",
+        ] {
+            assert!(
+                validate_zip_mode_listing(bad_zip, arch).is_err(),
+                "expected zip mode rejection for {bad_zip}"
+            );
+        }
+        let too_many_zip = "-rwxr-xr-x  3.0 unx 1 bx stor 26-Jan-01 00:00 a\n"
+            .repeat(MAX_COPY_ENTRIES.saturating_add(9));
+        assert!(validate_zip_mode_listing(&too_many_zip, arch).is_err());
     }
 }
