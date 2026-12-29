@@ -54,3 +54,5 @@ kata: 26-pump-inflate-pop|developer|beginner|rustc_test|main.rs|inflates_and_pop
 hint: 26-pump-inflate-pop|Guard pop_stage == 0 first, compute next = stage.saturating_add(1), then compare next >= pop_stage.
 kata: 27-colonist-drop-bonus|developer|beginner|rustc_test|main.rs|computes_colonist_rescue_bonus_with_cap|Compute Colonist Rescue Bonus|Add 500 for mid-air catch, 500 for safe landing, and 100 per intact colonist capped at 10.
 hint: 27-colonist-drop-bonus|Sum conditional 500 bonuses plus intact_colonists.min(10) * 100.
+kata: 28-egg-pickup-streak|developer|beginner|rustc_test|main.rs|scores_egg_pickup_streak_with_cap|Score Egg Pickup Streak|Return 0, 250, 500, 750, or 1000 for egg pickup streak 0, 1, 2, 3, or 4+.
+hint: 28-egg-pickup-streak|Match streak on 0, 1, 2, 3, and _ => 1_000.

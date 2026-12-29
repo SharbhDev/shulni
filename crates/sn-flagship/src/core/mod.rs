@@ -12,6 +12,7 @@ pub mod golf;
 pub mod hockey;
 pub mod hop;
 pub mod invade;
+pub mod joust;
 pub mod lander;
 pub mod match3;
 pub mod math;

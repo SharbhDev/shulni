@@ -300,6 +300,17 @@ pub enum DefendMutator {
     PrismWarp,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Sky Joust.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JoustMutator {
+    /// Sharbh `joust`: `B` activates `3.2s` extended lance winning ties + egg magnet.
+    CedarLance,
+    /// Shulni `slagjoust`: `B` triggers `3.6s` updraft and `2x` egg vaporization.
+    SlagThermal,
+    /// Prangri `prismjoust`: `B` activates `3.4s` phase cloak and turbo thrust.
+    PrismDive,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -329,6 +340,7 @@ pub trait WorldPack: Copy {
     fn vortex_title(self) -> &'static str;
     fn dig_title(self) -> &'static str;
     fn defend_title(self) -> &'static str;
+    fn joust_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -356,6 +368,7 @@ pub trait WorldPack: Copy {
     fn vortex_mutator(self) -> VortexMutator;
     fn dig_mutator(self) -> DigMutator;
     fn defend_mutator(self) -> DefendMutator;
+    fn joust_mutator(self) -> JoustMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -396,6 +409,7 @@ pub trait WorldPack: Copy {
     fn vortex_caption_start(self) -> &'static str;
     fn dig_caption_start(self) -> &'static str;
     fn defend_caption_start(self) -> &'static str;
+    fn joust_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 }
 

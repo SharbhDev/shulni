@@ -628,4 +628,31 @@ mod tests {
         assert!(g.foe_count() >= 1);
         assert!(g.mutator_active());
     }
+
+    #[test]
+    fn forge_joust_initializes_flaps_mutates_and_renders() {
+        use crate::core::joust::JoustGame;
+        use crate::core::protocol::{GAME_ID_JOUST, IN_BOARD, IN_SWAP, InputState};
+        use crate::core::sim::FlagshipGame;
+        let mut e = match FlagshipEngine::new(ShulniWorld, GAME_ID_JOUST, 20_812, 960, 540, 0) {
+            Ok(x) => x,
+            Err(_) => panic!("joust init failed"),
+        };
+        assert_eq!(e.tick(16_667), RC_OK);
+        assert!(e.render().is_ok_and(|n| n > 1_000));
+
+        let mut g = JoustGame::new(ShulniWorld, 20_812, 0, 0);
+        let mut aud = Vec::new();
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_SWAP | IN_BOARD,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        assert!(g.vy() > 0.0);
+        assert!(g.knight_count() >= 4);
+        assert!(g.mutator_active());
+    }
 }
