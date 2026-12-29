@@ -2246,8 +2246,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.37");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.34");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.38");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.35");
 
     let src = "\
 @trusted_extern
@@ -5725,6 +5725,92 @@ pub fn safe_result_ok_handle_div(p: Handle<U64>) -> U64 ! {} {
             f.verdict,
             VerifyVerdict::Proved,
             "expected V1 to prove {name}, got {f:#?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn v1_falsify_struct_and_array_literal_narrowing_coercion() -> Result<(), String> {
+    let src = "\
+pub struct BoxU8 {
+    x: U8,
+}
+
+pub fn safe_struct_lit_u8_trunc_cmp(k: U64) -> U64 ! {} requires k == 256 {
+    let b = BoxU8 { x: k }
+    if b.x == 0 {
+        return 1
+    }
+    100 / 0
+}
+
+pub fn safe_arr_lit_u8_trunc_cmp(k: U64) -> U64 ! {} requires k == 256 {
+    let a: [U8; 2] = [k, 1]
+    if a[0] == 0 {
+        return 1
+    }
+    100 / 0
+}
+
+pub fn safe_arr_repeat_u8_trunc_cmp(k: U64) -> U64 ! {} requires k == 256 {
+    let a: [U8; 2] = [k; 2]
+    if a[0] == 0 {
+        return 1
+    }
+    100 / 0
+}
+
+pub fn safe_untyped_arr_lit_u8_trunc_cmp(x: U8, k: U64) -> U64 ! {} requires k == 256 {
+    let a = [x, k]
+    if a[1] == 0 {
+        return 1
+    }
+    100 / 0
+}
+
+pub fn bug_struct_lit_u8_trunc_div(k: U64) -> U64 ! {} requires k == 256 {
+    let b = BoxU8 { x: k }
+    100 / b.x
+}
+
+pub fn bug_arr_lit_u8_trunc_div(k: U64) -> U64 ! {} requires k == 256 {
+    let a: [U8; 2] = [k, 1]
+    100 / a[0]
+}
+
+pub fn bug_arr_repeat_u8_trunc_div(k: U64) -> U64 ! {} requires k == 256 {
+    let a: [U8; 2] = [k; 2]
+    100 / a[0]
+}
+";
+    let rep = verify_source("v1_lit_coerce.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "safe_struct_lit_u8_trunc_cmp",
+        "safe_arr_lit_u8_trunc_cmp",
+        "safe_arr_repeat_u8_trunc_cmp",
+        "safe_untyped_arr_lit_u8_trunc_cmp",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "FALSE REFUTATION: V1 refuted safe {name}: {f:#?}"
+        );
+    }
+
+    for name in [
+        "bug_struct_lit_u8_trunc_div",
+        "bug_arr_lit_u8_trunc_div",
+        "bug_arr_repeat_u8_trunc_div",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected V1 to refute {name}, got {f:#?}"
         );
     }
     Ok(())

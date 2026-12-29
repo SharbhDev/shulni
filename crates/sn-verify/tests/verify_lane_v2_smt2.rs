@@ -593,3 +593,80 @@ pub fn bug_if_nested_let_mixed_div(c: Bool, d: Bool, a: U8) -> U64 ! {} {
     }
     Ok(())
 }
+
+#[test]
+fn emit_smt2_scalar_result_fallback_and_nonpath_handle_methods() -> Result<(), String> {
+    let src = "\
+fn opaque_u64(x: U64) -> U64 ! {} {
+    x
+}
+
+fn opaque_u8(x: U8) -> U8 ! {} {
+    x
+}
+
+pub fn bug_ensures_call_scalar_ret_div_zero(x: U64) -> U64 ! {} ensures ((100 / result) == 0) || true {
+    opaque_u64(x)
+}
+
+pub fn safe_ensures_call_u8_ret_lt_256(x: U8) -> U8 ! {} ensures result < 256 {
+    opaque_u8(x)
+}
+
+pub fn safe_arr_handle_index_shift_v2(hs: [Handle<U64>; 2], k: U64) -> U64 ! {} {
+    hs[0].index() << (k & 31)
+}
+
+pub fn bug_arr_handle_index_div_zero(hs: [Handle<U64>; 2]) -> U64 ! {} {
+    100 / hs[0].index()
+}
+";
+    let report = emit_source_smt2(
+        "scalar_result_handle.sn",
+        src,
+        TargetProfile::default(),
+        false,
+    )
+    .map_err(|d| format!("emit_source_smt2 failed: {d:?}"))?;
+
+    for (name, kind, expected_substr) in [
+        (
+            "bug_ensures_call_scalar_ret_div_zero",
+            ObligationKind::DivZero,
+            "(_ BitVec 64)",
+        ),
+        (
+            "safe_ensures_call_u8_ret_lt_256",
+            ObligationKind::Ensures,
+            "(_ BitVec 8)",
+        ),
+        (
+            "safe_arr_handle_index_shift_v2",
+            ObligationKind::ShiftRange,
+            "(_ bv32 64)",
+        ),
+        (
+            "bug_arr_handle_index_div_zero",
+            ObligationKind::DivZero,
+            "handle_val",
+        ),
+    ] {
+        let obl = report
+            .obligations
+            .iter()
+            .find(|o| o.fn_name == name && o.kind == kind)
+            .ok_or_else(|| {
+                format!(
+                    "missing {kind:?} obligation for {name}, got {:?}",
+                    report.obligations
+                )
+            })?;
+        assert_valid_smt2(&obl.script);
+        assert!(
+            obl.script.contains(expected_substr),
+            "expected {expected_substr} in {name} script:\n{}",
+            obl.script
+        );
+    }
+    Ok(())
+}

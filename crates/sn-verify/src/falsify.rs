@@ -457,11 +457,15 @@ impl<'a> Interp<'a> {
                     Err(Flow::Abort)
                 }
             }
-            Expr::Field { .. } | Expr::Index { .. } | Expr::If { .. } => {
-                resolve_expr_ty(&self.var_tys, &self.env, self.module, expr)
-                    .map(|t| is_signed_ir_ty(&t))
-                    .ok_or(Flow::Abort)
-            }
+            Expr::Field { .. }
+            | Expr::Index { .. }
+            | Expr::If { .. }
+            | Expr::Call { .. }
+            | Expr::MethodCall { .. }
+            | Expr::Match { .. }
+            | Expr::Try(..) => resolve_expr_ty(&self.var_tys, &self.env, self.module, expr)
+                .map(|t| is_signed_ir_ty(&t))
+                .ok_or(Flow::Abort),
             Expr::Unary { op: UnOp::Neg, .. } => Ok(true),
             Expr::Unary {
                 op: UnOp::BitNot | UnOp::Not,
@@ -577,23 +581,60 @@ impl<'a> Interp<'a> {
                 Ok(items.swap_remove(ui))
             }
             Expr::ArrayLit(items, _) => {
+                let elem_ty = expected_ty
+                    .and_then(|t| match crate::analyzer::unwrap_ref_ty(t) {
+                        IrTy::Array(elem, _) => Some((**elem).clone()),
+                        _ => None,
+                    })
+                    .or_else(|| {
+                        items
+                            .first()
+                            .and_then(|e| resolve_expr_ty(&self.var_tys, &self.env, self.module, e))
+                    });
                 self.charge(items.len().saturating_add(1))?;
                 let mut out = Vec::with_capacity(items.len());
                 for it in items {
-                    out.push(self.eval_expr(it)?);
+                    let mut v = self.eval_expr_expected(it, elem_ty.as_ref())?;
+                    if let (Some(et), Val::Int(raw)) = (&elem_ty, &v)
+                        && let Some(casted) = interpret_model_int(*raw, et)
+                    {
+                        v = casted;
+                    }
+                    out.push(v);
                 }
                 Ok(Val::Arr(out))
             }
             Expr::ArrayRepeat { value, len, .. } => {
-                let v = self.eval_expr(value)?;
+                let elem_ty = expected_ty
+                    .and_then(|t| match crate::analyzer::unwrap_ref_ty(t) {
+                        IrTy::Array(elem, _) => Some((**elem).clone()),
+                        _ => None,
+                    })
+                    .or_else(|| resolve_expr_ty(&self.var_tys, &self.env, self.module, value));
+                let mut v = self.eval_expr_expected(value, elem_ty.as_ref())?;
+                if let (Some(et), Val::Int(raw)) = (&elem_ty, &v)
+                    && let Some(casted) = interpret_model_int(*raw, et)
+                {
+                    v = casted;
+                }
                 self.charge(len.saturating_mul(v.cells()).saturating_add(1))?;
                 Ok(Val::Arr(vec![v; *len]))
             }
-            Expr::StructLit { fields, .. } => {
+            Expr::StructLit { name, fields, .. } => {
+                let struct_ir = self.module.structs.iter().find(|s| s.name == *name);
                 self.charge(fields.len().saturating_add(1))?;
                 let mut map = BTreeMap::new();
                 for (fname, fexpr) in fields {
-                    map.insert(fname.clone(), self.eval_expr(fexpr)?);
+                    let fty = struct_ir
+                        .and_then(|st| st.fields.iter().find(|sf| sf.name == *fname))
+                        .map(|sf| sf.ty.clone());
+                    let mut fv = self.eval_expr_expected(fexpr, fty.as_ref())?;
+                    if let (Some(ft), Val::Int(raw)) = (&fty, &fv)
+                        && let Some(casted) = interpret_model_int(*raw, ft)
+                    {
+                        fv = casted;
+                    }
+                    map.insert(fname.clone(), fv);
                 }
                 Ok(Val::Struct(map))
             }
@@ -854,6 +895,11 @@ impl<'a> Interp<'a> {
                         }
                         self.var_tys.insert(name.clone(), ir_ty);
                     } else if let Some(ir_ty) = inferred_ty {
+                        if let Val::Int(raw) = v
+                            && let Some(casted) = interpret_model_int(raw, &ir_ty)
+                        {
+                            v = casted;
+                        }
                         self.var_tys.insert(name.clone(), ir_ty);
                     } else {
                         self.var_tys.remove(name);
@@ -947,6 +993,11 @@ impl<'a> Interp<'a> {
                     }
                     self.var_tys.insert(name.clone(), ir_ty);
                 } else if let Some(ir_ty) = inferred_ty {
+                    if let Val::Int(raw) = v
+                        && let Some(casted) = interpret_model_int(raw, &ir_ty)
+                    {
+                        v = casted;
+                    }
                     self.var_tys.insert(name.clone(), ir_ty);
                 } else {
                     self.var_tys.remove(name);

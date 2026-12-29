@@ -817,6 +817,7 @@ impl<'a> SmtEmitter<'a> {
                     signed: false,
                 })
             }
+            Expr::MethodCall { method, .. } if method == "is_valid" => Some(SmtSort::Bool),
             Expr::Unary { op: UnOp::Not, .. } => Some(SmtSort::Bool),
             Expr::Unary { op: UnOp::Neg, .. } => Some(SmtSort::Bv {
                 bits: 64,
@@ -1122,16 +1123,30 @@ impl<'a> SmtEmitter<'a> {
                     .or_else(|| self.resolve_expr_ty(ctx, receiver))
                     .is_some_and(|t| matches!(unwrap_ref_ty(&t), IrTy::Handle(_))) =>
             {
-                let p = expr_to_path(receiver)?;
-                let key = if method == "index" {
-                    format!("{p}.__idx")
-                } else {
-                    format!("{p}.__gen")
+                if let Some(p) = expr_to_path(receiver) {
+                    let key = if method == "index" {
+                        format!("{p}.__idx")
+                    } else {
+                        format!("{p}.__gen")
+                    };
+                    let (sym, sort) = ctx.ssa.get(&key)?;
+                    return Some(EncTerm {
+                        expr: sym.clone(),
+                        sort: *sort,
+                        is_lit: None,
+                    });
+                }
+                if self.expr_has_mutation(receiver) {
+                    return None;
+                }
+                let u32_sort = SmtSort::Bv {
+                    bits: 32,
+                    signed: false,
                 };
-                let (sym, sort) = ctx.ssa.get(&key)?;
+                let sym = ctx.fresh_anon("handle_val", u32_sort);
                 Some(EncTerm {
-                    expr: sym.clone(),
-                    sort: *sort,
+                    expr: sym,
+                    sort: u32_sort,
                     is_lit: None,
                 })
             }
@@ -1445,7 +1460,7 @@ impl<'a> SmtEmitter<'a> {
                 let sym = r_ctx.fresh_sym("result", ret_sort);
                 r_ctx.asserts.push(format!("(= {sym} {coerced})"));
                 r_ctx.ssa.insert("result".to_owned(), (sym, ret_sort));
-            } else if SmtSort::from_ir_ty(&self.func.ret_ty).is_none() {
+            } else {
                 self.declare_fresh_ty(&mut r_ctx, "result", &self.func.ret_ty, 0);
             }
         }

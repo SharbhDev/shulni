@@ -446,15 +446,16 @@ fn v2_cli_jsonl_emits_lane_and_solver_rlimit() -> Result<(), String> {
 fn v2_does_not_prove_when_one_return_path_is_skipped() -> Result<(), String> {
     let mock = mock_bin_for("mock_cvc5_unsat")?;
     let src = "\
-fn helper(x: U32) -> U32 ! {} {
-    x + 100
+pub struct BoxVal {
+    val: U32,
 }
 
-pub fn partial_ensures(flag: Bool, x: U32) -> U32 ! {} ensures result <= 10 {
+pub fn partial_ensures(flag: Bool, b: BoxVal) -> U32 ! {} ensures (b.val ^ b.val) == 0 {
     if flag {
         return 1
     } else {
-        return helper(x)
+        let b: U32 = 1
+        return 1
     }
 }
 ";
@@ -1115,9 +1116,31 @@ pub fn local_result_shadow_ensures(x: U32) -> U32 ! {} ensures result >= 5 {
         false,
     )
     .map_err(|d| format!("smt2 emit failed: {d:?}"))?;
+    let res_obl = smt
+        .obligations
+        .iter()
+        .find(|o| {
+            o.fn_name == "local_result_shadow_ensures"
+                && o.kind == sn_verify::ObligationKind::Ensures
+        })
+        .ok_or("expected Ensures obligation for local_result_shadow_ensures")?;
     assert!(
-        smt.skipped_unsupported_obligations > 0,
-        "expected skipped obligation for local_result_shadow_ensures"
+        res_obl
+            .script
+            .contains("(assert (= sn_result__v0 (_ bv10 32)))")
+            && res_obl
+                .script
+                .contains("(assert (not (bvuge sn_result__v1 (_ bv5 32))))"),
+        "ensures query must check fresh unconstrained sn_result__v1, not shadowed sn_result__v0=10:\n{}",
+        res_obl.script
+    );
+    assert!(
+        matches!(
+            sn_verify::cvc5::run_smt2_query(&solver, &res_obl.script, 100_000, 5_000),
+            sn_verify::cvc5::SolverAnswer::Sat(_)
+        ),
+        "expected SAT for unconstrained result in local_result_shadow_ensures:\n{}",
+        res_obl.script
     );
 
     for name in [
@@ -3934,6 +3957,70 @@ pub fn bug_if_nested_let_mixed_div(c: Bool, d: Bool, a: U8) -> U64 ! {} {
         "safe_if_let_neg_div_v2",
         "safe_if_let_u8_div_shift_v2",
         "safe_if_nested_let_mixed_shift_v2",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected V2 to prove {name}, got {f:#?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn v2_live_solver_scalar_result_ensures_and_nonpath_handle_methods() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let src = "\
+fn opaque_u64(x: U64) -> U64 ! {} {
+    x
+}
+
+fn opaque_u8(x: U8) -> U8 ! {} {
+    x
+}
+
+pub fn bug_ensures_call_scalar_ret_div_zero(x: U64) -> U64 ! {} ensures ((100 / result) == 0) || true {
+    opaque_u64(x)
+}
+
+pub fn bug_arr_handle_index_div_zero(hs: [Handle<U64>; 2]) -> U64 ! {} {
+    100 / hs[0].index()
+}
+
+pub fn safe_arr_handle_index_shift_v2(hs: [Handle<U64>; 2], k: U64) -> U64 ! {} {
+    hs[0].index() << (k & 31)
+}
+
+pub fn safe_ensures_call_u8_ret_mask_eq(x: U8) -> U8 ! {} ensures (result & 255) == result {
+    opaque_u8(x)
+}
+";
+    let rep =
+        verify_source("v2_scalar_result_handle.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+
+    for name in [
+        "bug_ensures_call_scalar_ret_div_zero",
+        "bug_arr_handle_index_div_zero",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "SOUNDNESS BUG: V2 proved {name}: {f:#?}"
+        );
+    }
+
+    for name in [
+        "safe_arr_handle_index_shift_v2",
+        "safe_ensures_call_u8_ret_mask_eq",
     ] {
         let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
         assert_eq!(
