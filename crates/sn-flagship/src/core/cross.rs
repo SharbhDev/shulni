@@ -481,7 +481,7 @@ impl<W: WorldPack> FlagshipGame for CrossGame<W> {
         let pz = Self::row_z(self.row);
         frame.setup_top(
             self.time_s,
-            1.0,
+            0.0,
             [self.px * 0.5, 10.6, pz + 9.4],
             [self.px * 0.5, 0.2, pz - 3.2],
             0.70,

@@ -587,7 +587,7 @@ impl<W: WorldPack> FlagshipGame for DigGame<W> {
     fn build_scene(&self, frame: &mut SceneFrame) {
         let pal = neon_palette(self.cvd_safe);
         frame.clear();
-        frame.setup_top(self.time_s, 0.34, [0.0, 0.8, 19.6], [0.0, -0.4, 0.0], 0.72);
+        frame.setup_top(self.time_s, 2.0, [0.0, 0.8, 19.6], [0.0, -0.4, 0.0], 0.72);
         frame.set_env(
             [0.05, 0.05, 0.10],
             0.015,

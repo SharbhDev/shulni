@@ -476,7 +476,7 @@ impl<W: WorldPack> FlagshipGame for HockeyGame<W> {
         };
         frame.setup_top(
             self.time_s,
-            1.0,
+            2.0,
             [self.mx * 0.14, 8.6, 9.8],
             [0.0, 0.2, -0.4],
             0.66,
@@ -576,12 +576,13 @@ impl<W: WorldPack> FlagshipGame for HockeyGame<W> {
                 let t = (i as f32) * 0.12;
                 let gx = (self.px + self.pvx * t).clamp(-RINK_HW + PUCK_R, RINK_HW - PUCK_R);
                 let gz = (self.pz + self.pvz * t).clamp(-RINK_HL, RINK_HL);
-                frame.trs(
+                frame.mat_trs(
                     MeshId::Orb,
                     [gx, 0.04, gz],
                     [0.09, 0.04, 0.09],
                     accent,
                     0.92,
+                    MAT_ENERGY,
                 );
             }
         }

@@ -511,7 +511,7 @@ impl<W: WorldPack> FlagshipGame for VortexGame<W> {
     fn build_scene(&self, frame: &mut SceneFrame) {
         let pal = neon_palette(self.cvd_safe);
         frame.clear();
-        frame.setup_top(self.time_s, 0.36, [0.0, 1.35, 9.8], [0.0, 0.0, -7.5], 0.78);
+        frame.setup_top(self.time_s, 1.0, [0.0, 1.35, 9.8], [0.0, 0.0, -7.5], 0.78);
         frame.set_env(
             [0.03, 0.04, 0.09],
             0.032,

@@ -6,9 +6,9 @@ use crate::core::protocol::{
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, InstanceDraw, MAT_BALL_STRIPE, MAT_BRUSHED_STEEL, MAT_ENERGY, MAT_LACQUER,
-    MAT_WOOD, ParticleDraw, SceneFrame, ShockRing, pack_header_flags, push_ring, step_rings,
-    step_sparks,
+    HudSnapshot, InstanceDraw, MAT_BALL_STRIPE, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_ENERGY,
+    MAT_LACQUER, MAT_WOOD, ParticleDraw, SceneFrame, ShockRing, pack_header_flags, push_ring,
+    step_rings, step_sparks,
 };
 use crate::core::sim::{BowlMutator, FlagshipGame, WorldPack};
 use core::f32::consts::{FRAC_PI_2, TAU};
@@ -488,7 +488,7 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
         };
         frame.setup_top(
             self.time_s,
-            1.0,
+            2.0,
             [self.bx * 0.22, 4.9, cam_z],
             [0.0, 0.2, HEADPIN_Z + 1.4],
             0.62,
@@ -515,7 +515,7 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
             [0.0, -0.05, -2.0],
             [LANE_HW * 2.0 / 9.6, 1.0, 22.8 / 8.4],
             lane_rgb,
-            0.08,
+            0.0,
             MAT_WOOD,
         );
         for s in [-1.0_f32, 1.0_f32] {
@@ -524,7 +524,7 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
                 [s * GUTTER_X, 0.04, -2.0],
                 [1.4, 1.1, 22.8 / 8.4],
                 [0.10, 0.12, 0.16],
-                0.05,
+                0.0,
                 MAT_BRUSHED_STEEL,
             );
             frame.mat_trs(
@@ -536,6 +536,41 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
                 MAT_ENERGY,
             );
         }
+        // Pinsetter pit backwall, sweep hood, brushed-steel side cheeks, and marquee bar.
+        frame.mat_trs(
+            MeshId::BevelCube,
+            [0.0, 0.72, END_Z + 0.4],
+            [LANE_HW * 2.55, 1.55, 0.35],
+            [0.05, 0.06, 0.09],
+            0.0,
+            MAT_CARBON,
+        );
+        frame.mat_trs(
+            MeshId::BevelCube,
+            [0.0, 1.38, END_Z + 1.25],
+            [LANE_HW * 2.58, 0.46, 1.45],
+            [0.10, 0.13, 0.19],
+            0.0,
+            MAT_CARBON,
+        );
+        for s in [-1.0_f32, 1.0_f32] {
+            frame.mat_trs(
+                MeshId::BevelCube,
+                [s * (GUTTER_X + 0.34), 0.72, END_Z + 1.15],
+                [0.24, 1.48, 1.55],
+                [0.28, 0.32, 0.40],
+                0.0,
+                MAT_BRUSHED_STEEL,
+            );
+        }
+        frame.mat_trs(
+            MeshId::BevelCube,
+            [0.0, 1.26, END_Z + 2.00],
+            [LANE_HW * 2.38, 0.10, 0.08],
+            accent,
+            1.25,
+            MAT_ENERGY,
+        );
         frame.mat_trrs(
             MeshId::Rail,
             [0.0, -0.02, START_Z - 0.65],
@@ -602,28 +637,33 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
             } else {
                 [0.96, 0.96, 0.98]
             };
-            frame.instances.push(InstanceDraw::contact_shadow(
-                [p.x, -0.036, p.z],
-                0.22,
-                0.22,
-                lane_rgb,
-                0.65,
-            ));
+            let sh_fade = (1.0 - p.tilt.abs() / 1.05).clamp(0.0, 1.0);
+            if sh_fade > 0.15 {
+                frame.instances.push(InstanceDraw::contact_shadow(
+                    [p.x, -0.036, p.z],
+                    0.22,
+                    0.22,
+                    lane_rgb,
+                    0.65 * sh_fade,
+                ));
+            }
             frame.mat_trrs(
                 MeshId::CapsuleLimb,
                 [p.x, 0.38, p.z],
                 [0.0, p.tilt, 0.0],
                 [0.18, 0.56, 0.18],
                 pin_rgb,
-                0.16,
+                0.0,
                 MAT_LACQUER,
             );
-            frame.mat_trs(
+            let (ts, tc) = p.tilt.sin_cos();
+            frame.mat_trrs(
                 MeshId::Ring,
-                [p.x, 0.56, p.z],
+                [p.x, 0.38 + 0.18 * tc, p.z + 0.18 * ts],
+                [0.0, p.tilt, 0.0],
                 [0.14, 0.06, 0.14],
                 [0.96, 0.24, 0.22],
-                0.55,
+                0.22,
                 MAT_LACQUER,
             );
         }

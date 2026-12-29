@@ -730,7 +730,7 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
                 [FRAC_PI_4, 0.0, 0.0],
                 [2.6, h, 2.6],
                 [0.09, 0.12, 0.18],
-                0.06,
+                0.0,
                 MAT_CARBON,
             );
             frame.mat_trrs(
@@ -746,9 +746,9 @@ impl<W: WorldPack> FlagshipGame for DriftGame<W> {
                 MeshId::BevelCube,
                 [mx, h - 0.4, mz],
                 [FRAC_PI_4, 0.0, 0.0],
-                [1.5, 0.18, 1.5],
+                [2.25, 0.20, 2.25],
                 [0.78, 0.84, 0.94],
-                0.18,
+                0.0,
                 MAT_CHROME,
             );
             frame.mat_trs(
