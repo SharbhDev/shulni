@@ -408,6 +408,9 @@ pub fn verify_g8_reproducible_pair(
 fn parse_quoted_yaml_value(line: &str, prefix: &str) -> Option<String> {
     let rest = line.trim().strip_prefix(prefix)?.trim();
     let inner = rest.strip_prefix('"')?.strip_suffix('"')?;
+    if inner.contains('"') || inner.contains('\\') || has_control_or_invisible(inner) {
+        return None;
+    }
     Some(inner.to_owned())
 }
 
@@ -438,9 +441,13 @@ pub fn verify_tier1_c11_crypto_exclusion(source: &str) -> Result<(), DepotPolicy
         .filter(|&c| !is_bidi_or_invisible(c))
         .collect::<String>()
         .to_ascii_lowercase();
+    let sanitized_lower = sanitize_lane_b_diff(source).to_ascii_lowercase();
     for marker in TIER1_CRYPTO_WALL_MARKERS {
         let marker_lower = marker.to_ascii_lowercase();
-        if lower.contains(&marker_lower) || stripped_lower.contains(&marker_lower) {
+        if lower.contains(&marker_lower)
+            || stripped_lower.contains(&marker_lower)
+            || sanitized_lower.contains(&marker_lower)
+        {
             return Err(DepotPolicyError::CryptoExclusionViolation(
                 (*marker).to_owned(),
             ));
@@ -2627,6 +2634,11 @@ mod tests {
             "MLKEM768_encaps()",
             "@crypto\u{200B}_leaf",
             "HostOs\u{202E}Slab",
+            "mlkem\x00768",
+            "xwing\x08_decap",
+            "srx_pqc\x1b[0m_sign",
+            "ed25519\x1b(B_sign",
+            "chacha20\r_poly1305",
         ] {
             assert!(
                 matches!(
@@ -2636,6 +2648,20 @@ mod tests {
                 "expected crypto exclusion for {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn parse_c11_toolchain_pins_rejects_interior_quotes_escapes_and_invisible_chars() {
+        let ok_sha = "a".repeat(64);
+        let yaml = format!(
+            "- target: \"aarch64-apple-darwin\"\n  sha256: \"{ok_sha}\"\n\
+             - target: \"bad\" \"extra\"\n  sha256: \"{ok_sha}\"\n\
+             - target: \"bad\\\\escape\"\n  sha256: \"{ok_sha}\"\n\
+             - target: \"bad\u{202E}target\"\n  sha256: \"{ok_sha}\"\n\
+             - target: \"x86_64-unknown-linux-gnu\"\n  sha256: \"bad\" \"sha\"\n"
+        );
+        let pins = parse_c11_toolchain_pins(&yaml);
+        assert_eq!(pins, vec![("aarch64-apple-darwin".to_owned(), ok_sha)]);
     }
 
     #[test]
