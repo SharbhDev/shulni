@@ -6,7 +6,7 @@ use crate::core::protocol::{
     OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, InstanceDraw, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER,
+    HudSnapshot, InstanceDraw, MAT_ASPHALT_WET, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER,
     SceneFrame, ShockRing, Spark, pack_header_flags, push_ring, step_rings, step_sparks,
 };
 use crate::core::sim::{CycleMutator, FlagshipGame, WorldPack};
@@ -149,10 +149,10 @@ impl<W: WorldPack> CycleGame<W> {
             ]
         } else {
             [
-                self.world.runner_courier_visor(),
-                [1.0, 0.30, 0.24],
-                [1.0, 0.78, 0.16],
-                [0.82, 0.36, 1.0],
+                [0.22, 0.92, 1.0],
+                [1.0, 0.10, 0.15],
+                [1.0, 0.48, 0.06],
+                [0.82, 0.95, 1.0],
             ]
         }
     }
@@ -460,17 +460,17 @@ impl<W: WorldPack> FlagshipGame for CycleGame<W> {
         let eye_z = (pz + 9.2).clamp(-4.0, 15.0);
         frame.setup_top(
             self.time_s,
-            1.0,
-            [px * 0.45, 11.4, eye_z],
+            0.0,
+            [px * 0.42, 9.2, eye_z],
             [px * 0.5, 0.2, pz],
-            0.70,
+            0.72,
         );
         frame.set_env(
             self.world.runner_bg_fog(),
-            0.008,
+            0.010,
             self.world.runner_light(),
             [-0.32, 0.88, 0.36],
-            0.35,
+            0.78,
         );
         frame.ortho_light(
             [-10.0, 10.0, -10.0, 10.0, 0.5, 34.0],
@@ -480,13 +480,13 @@ impl<W: WorldPack> FlagshipGame for CycleGame<W> {
         frame.set_fx(self.reduced_motion, self.flash_t, true);
         frame.push_light(
             [px, 1.2, pz],
-            8.5,
+            9.0,
             pal[0],
-            if self.turbo { 2.4 } else { 1.8 },
+            if self.turbo { 2.6 } else { 2.0 },
         );
         for rv in self.units[1..].iter().filter(|u| u.alive).take(2) {
             let (rx, rz) = Self::world_xz(rv.x as f32, rv.z as f32);
-            frame.push_light([rx, 1.1, rz], 7.0, pal[1], 1.45);
+            frame.push_light([rx, 1.1, rz], 7.5, pal[1], 1.75);
         }
 
         let span = (GRID as f32) * CELL;
@@ -494,50 +494,65 @@ impl<W: WorldPack> FlagshipGame for CycleGame<W> {
             MeshId::Slab,
             [0.0, -0.06, 0.0],
             [span / 9.6, 1.0, span / 8.4],
-            [0.05, 0.07, 0.12],
+            [0.020, 0.026, 0.040],
             0.0,
-            MAT_CARBON,
+            MAT_ASPHALT_WET,
         );
         for s in [-1.0_f32, 1.0_f32] {
             frame.mat_trs(
-                MeshId::Rail,
-                [s * (span * 0.5 + 0.18), 0.22, 0.0],
-                [1.1, 1.8, span / 4.2],
-                pal[0],
-                0.35,
-                MAT_BRUSHED_STEEL,
+                MeshId::BevelCube,
+                [s * (span * 0.5 + 0.18), 0.16, 0.0],
+                [0.26, 0.42, span + 0.56],
+                [0.035, 0.045, 0.068],
+                0.0,
+                MAT_CARBON,
             );
-            frame.mat_trrs(
-                MeshId::Rail,
-                [0.0, 0.22, s * (span * 0.5 + 0.18)],
-                [FRAC_PI_2, 0.0, 0.0],
-                [1.1, 1.8, span / 4.2],
+            frame.mat_trs(
+                MeshId::BevelCube,
+                [s * (span * 0.5 + 0.18), 0.39, 0.0],
+                [0.07, 0.06, span + 0.40],
                 pal[0],
-                0.35,
-                MAT_BRUSHED_STEEL,
+                1.05,
+                MAT_ENERGY,
+            );
+            frame.mat_trs(
+                MeshId::BevelCube,
+                [0.0, 0.16, s * (span * 0.5 + 0.18)],
+                [span + 0.56, 0.42, 0.26],
+                [0.035, 0.045, 0.068],
+                0.0,
+                MAT_CARBON,
+            );
+            frame.mat_trs(
+                MeshId::BevelCube,
+                [0.0, 0.39, s * (span * 0.5 + 0.18)],
+                [span + 0.40, 0.06, 0.07],
+                pal[0],
+                1.05,
+                MAT_ENERGY,
             );
             for sz in [-1.0_f32, 1.0_f32] {
-                let cx = s * (span * 0.5 + 0.22);
-                let cz = sz * (span * 0.5 + 0.22);
+                let cx = s * (span * 0.5 + 0.24);
+                let cz = sz * (span * 0.5 + 0.24);
                 frame.mat_trs(
-                    MeshId::CapsuleLimb,
-                    [cx, 0.55, cz],
-                    [0.34, 0.90, 0.34],
-                    [0.20, 0.26, 0.36],
-                    0.15,
-                    MAT_BRUSHED_STEEL,
+                    MeshId::BevelCube,
+                    [cx, 0.72, cz],
+                    [0.44, 1.56, 0.44],
+                    [0.028, 0.036, 0.056],
+                    0.0,
+                    MAT_CARBON,
                 );
                 frame.mat_trs(
-                    MeshId::Orb,
-                    [cx, 1.05, cz],
-                    [0.34, 0.34, 0.34],
+                    MeshId::BevelCube,
+                    [cx, 1.54, cz],
+                    [0.14, 0.36, 0.14],
                     pal[0],
-                    1.15,
+                    1.35,
                     MAT_ENERGY,
                 );
             }
         }
-        // Glowing 3D solid light-ribbons.
+        // Sculpted paper-thin TRON: Legacy / Ares light-walls.
         for z in 0..GRID {
             for x in 0..GRID {
                 let owner = self.grid[z * GRID + x];
@@ -545,17 +560,82 @@ impl<W: WorldPack> FlagshipGame for CycleGame<W> {
                     continue;
                 }
                 let (wx, wz) = Self::world_xz(x as f32, z as f32);
-                frame.mat_trs(
-                    MeshId::BevelCube,
-                    [wx, 0.24, wz],
-                    [CELL * 0.88, 0.44, CELL * 0.88],
-                    pal[(owner - 1) as usize],
-                    0.82,
-                    MAT_ENERGY,
-                );
+                let col = pal[(owner - 1) as usize];
+                let lx = x > 0 && self.grid[z * GRID + x - 1] == owner;
+                let rx_n = x + 1 < GRID && self.grid[z * GRID + x + 1] == owner;
+                let uz = z > 0 && self.grid[(z - 1) * GRID + x] == owner;
+                let dz = z + 1 < GRID && self.grid[(z + 1) * GRID + x] == owner;
+                if (lx || rx_n) && !(uz || dz) {
+                    frame.mat_trs(
+                        MeshId::BevelCube,
+                        [wx, 0.26, wz],
+                        [CELL * 1.02, 0.60, 0.14],
+                        col,
+                        1.05,
+                        MAT_ENERGY,
+                    );
+                } else if (uz || dz) && !(lx || rx_n) {
+                    frame.mat_trs(
+                        MeshId::BevelCube,
+                        [wx, 0.26, wz],
+                        [0.14, 0.60, CELL * 1.02],
+                        col,
+                        1.05,
+                        MAT_ENERGY,
+                    );
+                } else {
+                    frame.mat_trs(
+                        MeshId::BevelCube,
+                        [wx, 0.27, wz],
+                        [0.20, 0.62, 0.20],
+                        col,
+                        1.15,
+                        MAT_ENERGY,
+                    );
+                    if lx {
+                        frame.mat_trs(
+                            MeshId::BevelCube,
+                            [wx - CELL * 0.26, 0.26, wz],
+                            [CELL * 0.52, 0.60, 0.14],
+                            col,
+                            1.05,
+                            MAT_ENERGY,
+                        );
+                    }
+                    if rx_n {
+                        frame.mat_trs(
+                            MeshId::BevelCube,
+                            [wx + CELL * 0.26, 0.26, wz],
+                            [CELL * 0.52, 0.60, 0.14],
+                            col,
+                            1.05,
+                            MAT_ENERGY,
+                        );
+                    }
+                    if uz {
+                        frame.mat_trs(
+                            MeshId::BevelCube,
+                            [wx, 0.26, wz - CELL * 0.26],
+                            [0.14, 0.60, CELL * 0.52],
+                            col,
+                            1.05,
+                            MAT_ENERGY,
+                        );
+                    }
+                    if dz {
+                        frame.mat_trs(
+                            MeshId::BevelCube,
+                            [wx, 0.26, wz + CELL * 0.26],
+                            [0.14, 0.60, CELL * 0.52],
+                            col,
+                            1.05,
+                            MAT_ENERGY,
+                        );
+                    }
+                }
             }
         }
-        // Grounded cycle chassis, canopies, wheel rims, thruster streaks & contact shadows.
+        // Stealth obsidian cycle chassis, tinted canopies, glowing hubless wheels & headlights.
         for (i, u) in self.units.iter().enumerate() {
             if !u.alive {
                 continue;
@@ -569,39 +649,50 @@ impl<W: WorldPack> FlagshipGame for CycleGame<W> {
                 2 => core::f32::consts::PI,
                 _ => -FRAC_PI_2,
             };
-            let mat = if i == 0 && self.phase_t > 0.0 {
-                MAT_CHROME
-            } else {
-                MAT_LACQUER
-            };
+            let phase = i == 0 && self.phase_t > 0.0;
+            let mat = if phase { MAT_CHROME } else { MAT_LACQUER };
             frame.instances.push(InstanceDraw::contact_shadow(
                 [wx, -0.046, wz],
                 0.38,
                 0.56,
-                [0.06, 0.08, 0.13],
-                0.72,
+                [0.02, 0.03, 0.05],
+                0.80,
             ));
             frame.mat_trrs(
                 MeshId::DriftCar,
                 [wx, -0.03, wz],
                 [yaw, 0.0, 0.0],
                 [0.42, 0.46, 0.62],
-                pal[i],
-                if i == 0 && self.phase_t > 0.0 {
-                    1.2
-                } else {
-                    0.65
-                },
+                if phase { pal[i] } else { [0.024, 0.030, 0.046] },
+                if phase { 1.15 } else { 0.0 },
                 mat,
             );
             frame.mat_trrs(
                 MeshId::BevelCube,
-                [wx, 0.29, wz],
+                [wx, 0.28, wz],
                 [yaw, 0.0, 0.0],
-                [0.32, 0.14, 0.50],
-                [0.04, 0.06, 0.11],
-                0.04,
+                [0.28, 0.12, 0.48],
+                [0.014, 0.020, 0.034],
+                0.0,
                 MAT_LACQUER,
+            );
+            frame.mat_trrs(
+                MeshId::BevelCube,
+                [wx, 0.35, wz],
+                [yaw, 0.0, 0.0],
+                [0.07, 0.04, 0.56],
+                pal[i],
+                1.35,
+                MAT_ENERGY,
+            );
+            frame.mat_trrs(
+                MeshId::BevelCube,
+                [wx + fx * 0.54, 0.14, wz + fz * 0.54],
+                [yaw, 0.0, 0.0],
+                [0.34, 0.06, 0.06],
+                [0.88, 0.98, 1.0],
+                1.65,
+                MAT_ENERGY,
             );
             let (rx, rz) = (-fz, fx);
             for woff in [-0.42_f32, 0.42_f32] {
@@ -610,9 +701,9 @@ impl<W: WorldPack> FlagshipGame for CycleGame<W> {
                         MeshId::Ring,
                         [wx + fx * woff + rx * side, 0.14, wz + fz * woff + rz * side],
                         [yaw, 0.0, FRAC_PI_2],
-                        [0.26, 0.10, 0.26],
+                        [0.27, 0.10, 0.27],
                         pal[i],
-                        1.20,
+                        1.45,
                         MAT_ENERGY,
                     );
                 }

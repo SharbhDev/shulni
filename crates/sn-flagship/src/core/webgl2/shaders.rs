@@ -42,13 +42,13 @@ void main(){
     float el=(vUv.y-0.5)*3.14159;
     vec3 rd=normalize(vec3(cos(el)*cos(az),sin(el),cos(el)*sin(az)));
     float up=smoothstep(-0.10,0.88,rd.y);
-    vec3 sky=mix(vec3(0.008,0.010,0.018),vec3(0.028,0.055,0.13),up);
-    float hBand=exp(-pow((rd.y-0.02)*11.0,2.0));
-    float key=pow(max(dot(rd,normalize(vec3(-0.45,0.68,0.52))),0.0),48.0);
-    float rim=pow(max(dot(rd,normalize(vec3(0.65,0.32,-0.65))),0.0),28.0);
-    float strip=smoothstep(0.78,0.95,abs(rd.x))*exp(-pow((rd.y-0.46)*9.0,2.0));
-    float topBox=exp(-pow((rd.y-0.88)*8.0,2.0))*smoothstep(0.32,0.86,1.0-abs(rd.x));
-    vec3 hdr=sky+vec3(0.16,0.34,0.62)*hBand+vec3(4.8,4.1,3.2)*key+vec3(0.65,1.85,2.85)*rim+vec3(2.1,2.0,1.9)*strip+vec3(1.4,1.6,1.95)*topBox;
+    vec3 sky=mix(vec3(0.002,0.003,0.006),vec3(0.010,0.022,0.052),up);
+    float hBand=exp(-pow((rd.y-0.01)*16.0,2.0));
+    float key=pow(max(dot(rd,normalize(vec3(-0.42,0.74,0.50))),0.0),72.0);
+    float rim=pow(max(dot(rd,normalize(vec3(0.68,0.28,-0.66))),0.0),32.0);
+    float strip=smoothstep(0.80,0.96,abs(rd.x))*exp(-pow((rd.y-0.46)*10.0,2.0));
+    float topBox=exp(-pow((rd.y-0.88)*10.0,2.0))*smoothstep(0.36,0.88,1.0-abs(rd.x));
+    vec3 hdr=sky+vec3(0.10,0.48,0.88)*hBand+vec3(5.6,6.0,6.6)*key+vec3(3.6,0.36,0.22)*rim+vec3(2.8,3.3,4.0)*strip+vec3(1.6,2.1,2.8)*topBox;
     float mx=max(max(hdr.r,hdr.g),max(hdr.b,1e-4));
     float m=clamp(ceil(mx*255.0/6.0)/255.0,0.0,1.0);
     o=vec4(hdr/(m*6.0+1e-4),m);
@@ -82,55 +82,60 @@ void main(){
   vec3 col;
   if(uSkyMode<0.5){
     float elev=clamp(rd.y,0.0,1.0);
-    vec3 zen=mix(fogL*0.18,vec3(0.004,0.009,0.028),0.82);
-    vec3 hor=mix(fogL*0.48+vec3(0.006,0.014,0.032),lcL*0.075,0.24);
-    vec3 horCol=hor+mix(vec3(0.012,0.028,0.062),lcL*0.12,0.30)*0.42;
-    vec3 deckFog=vec3(0.006,0.011,0.024)+fogL*0.30;
-    col=mix(hor,zen,pow(elev,0.46));
-    float band=exp(-pow(rd.y*9.5,2.0));
-    col+=mix(vec3(0.012,0.028,0.062),lcL*0.12,0.30)*band*0.42;
+    vec3 zen=mix(fogL*0.08,vec3(0.002,0.005,0.013),0.88);
+    vec3 hor=mix(fogL*0.26+vec3(0.004,0.010,0.022),vec3(0.009,0.024,0.046),0.68);
+    vec3 deckFog=vec3(0.003,0.006,0.014)+fogL*0.18;
+    col=mix(hor,zen,pow(elev,0.44));
+    float band=exp(-pow(rd.y*11.0,2.0));
+    col+=mix(vec3(0.010,0.042,0.082),lcL*0.10,0.28)*band*0.52;
     if(rd.y>0.01){
-      vec2 cuv=rd.xz/(rd.y+0.24)*1.3+vec2(uTime*0.016,uTime*0.005);
-      float cl=smoothstep(0.46,0.80,fbm(cuv));
-      float cl2=smoothstep(0.50,0.84,fbm(cuv*2.1-vec2(uTime*0.01,1.7)));
-      col=mix(col,col*1.6+lcL*0.12,cl*smoothstep(0.01,0.18,rd.y)*0.5);
-      col+=lcL*cl2*0.08*smoothstep(0.02,0.25,rd.y);
+      vec2 cuv=rd.xz/(rd.y+0.22)*1.35+vec2(uTime*0.014,uTime*0.004);
+      float cl=smoothstep(0.48,0.84,fbm(cuv));
+      float cl2=smoothstep(0.56,0.88,fbm(cuv*2.2-vec2(uTime*0.009,1.7)));
+      col=mix(col,col*1.45+vec3(0.014,0.048,0.092),cl*smoothstep(0.01,0.18,rd.y)*0.48);
+      col+=mix(vec3(0.04,0.16,0.26),vec3(0.18,0.025,0.03),step(0.62,fbm(cuv*0.7+3.1)))*cl2*0.18*smoothstep(0.02,0.26,rd.y);
     }
-    float sun=pow(max(dot(rd,L),0.0),96.0);
-    float glow=pow(max(dot(rd,L),0.0),8.0);
-    col+=lcL*(sun*2.4+glow*0.22);
-    if(rd.y>=0.0&&rd.y<0.19){
-      float azF=atan(rd.z,rd.x)*11.0+4.7;
+    float sun=pow(max(dot(rd,L),0.0),112.0);
+    float glow=pow(max(dot(rd,L),0.0),10.0);
+    col+=lcL*(sun*2.2+glow*0.16);
+    if(rd.y>=0.0&&rd.y<0.45){
+      float bAz=atan(rd.z,rd.x)*3.0+1.1;
+      float bId=floor(bAz);
+      float bSel=h(vec2(bId,4.2));
+      float beam=exp(-abs(fract(bAz)-0.5)*75.0)*step(0.62,bSel)*exp(-rd.y*3.4);
+      vec3 bCol=mix(vec3(0.45,0.88,1.0),vec3(1.0,0.16,0.18),step(0.81,bSel));
+      col+=bCol*beam*0.36;
+    }
+    if(rd.y>=0.0&&rd.y<0.21){
+      float azF=atan(rd.z,rd.x)*10.0+4.7;
       float bF=floor(azF);
-      float bhF=(0.022+0.145*pow(h(vec2(bF,5.3)),2.2))*step(0.32,h(vec2(bF,9.1)));
-      if(rd.y<bhF)col=mix(horCol,vec3(0.010,0.016,0.030),0.68);
-      float az=atan(rd.z,rd.x)*14.0+12.0;
+      float bhF=(0.024+0.155*pow(h(vec2(bF,5.3)),2.1))*step(0.30,h(vec2(bF,9.1)));
+      if(rd.y<bhF)col=mix(hor,vec3(0.004,0.007,0.014),0.78);
+      float az=atan(rd.z,rd.x)*13.0+12.0;
       float bid=floor(az);
-      float bh=(0.016+0.115*pow(h(vec2(bid,3.1)),1.9))*step(0.24,h(vec2(bid,7.7)));
+      float bh=(0.020+0.140*pow(h(vec2(bid,3.1)),1.8))*step(0.26,h(vec2(bid,7.7)));
       if(rd.y<bh){
-        float wx=step(0.22,fract(az))*step(fract(az),0.78)*step(0.32,fract(az*5.0));
-        float wy=step(0.34,fract(rd.y*220.0));
-        float wh=h(vec2(floor(az*5.0),floor(rd.y*220.0)));
-        float win=step(0.64,wh)*wx*wy;
-        vec3 wc=mix(vec3(1.0,0.52,0.16),vec3(0.16,0.78,1.0),step(0.84,wh));
-        vec3 bcol=vec3(0.006,0.009,0.016)+wc*win*0.68;
-        col=mix(bcol,deckFog*1.35,exp(-rd.y*32.0)*0.40);
+        float af=fract(az);
+        float slit=max(step(0.92,af),step(af,0.06))*step(0.22,h(vec2(bid,2.1)));
+        float brd=step(0.96,fract(rd.y*18.0+h(vec2(bid,6.4))))*step(0.55,h(vec2(bid,8.9)))*step(0.08,af)*step(af,0.92);
+        vec3 ec=mix(vec3(0.20,0.88,1.0),vec3(1.0,0.12,0.16),step(0.76,h(vec2(bid,1.7))));
+        vec3 bcol=vec3(0.003,0.005,0.010)+ec*(slit*0.58+brd*0.42);
+        col=mix(bcol,deckFog*1.25,exp(-rd.y*28.0)*0.45);
       }
     }
     if(rd.y<0.0){
       float flY=min(uEye.y-16.0,-5.0);
       float t=clamp((flY-uEye.y)/min(rd.y,-0.015),0.0,260.0);
       vec2 gp=uEye.xz+rd.xz*t;
-      vec2 gf=abs(fract(gp*0.20)-0.5);
-      float gl=smoothstep(0.030,0.004,min(gf.x,gf.y))*smoothstep(-0.015,-0.14,rd.y);
-      vec2 ci=floor(gp*0.38);
-      vec2 cf=fract(gp*0.38)-0.5;
-      float ch=h(ci);
-      float dotL=smoothstep(0.22,0.04,length(cf))*step(0.945,ch);
-      float tw=0.65+0.35*sin(uTime*2.4+ch*80.0);
-      vec3 winC=mix(vec3(1.0,0.48,0.14),vec3(0.14,0.72,1.0),step(0.972,ch));
-      vec3 deck=vec3(0.004,0.006,0.012)+vec3(0.018,0.052,0.088)*gl*0.65+winC*dotL*tw*0.92;
-      float vis=exp(-t*0.009)*smoothstep(0.0,-0.10,rd.y);
+      vec2 gf=abs(fract(gp*0.24)-0.5);
+      float seam=smoothstep(0.008,0.001,min(gf.x,gf.y))*smoothstep(-0.015,-0.16,rd.y)*0.18;
+      float rAz=atan(rd.z,rd.x)*13.0+12.0;
+      float rId=floor(rAz);
+      float rSlit=max(step(0.92,fract(rAz)),step(fract(rAz),0.06))*step(0.26,h(vec2(rId,7.7)));
+      vec3 rEc=mix(vec3(0.18,0.82,1.0),vec3(1.0,0.12,0.16),step(0.76,h(vec2(rId,1.7))));
+      float rFade=exp(-abs(rd.y)*14.0)*smoothstep(0.0,-0.02,rd.y);
+      vec3 deck=vec3(0.002,0.003,0.006)+vec3(0.04,0.16,0.28)*seam+rEc*rSlit*rFade*0.22;
+      float vis=exp(-t*0.011)*smoothstep(0.0,-0.12,rd.y);
       col=mix(deckFog,deck,vis);
     }
   }else if(uSkyMode<1.5){
@@ -138,8 +143,8 @@ void main(){
     float neb=fbm(suv*1.5+vec2(uTime*0.010,-uTime*0.006));
     float neb2=fbm(suv*2.6-vec2(2.4,uTime*0.008));
     float dust=smoothstep(0.45,0.78,fbm(suv*3.4+vec2(1.2,-2.7)));
-    col=vec3(0.002,0.004,0.010)+vec3(0.045,0.014,0.12)*smoothstep(0.38,0.82,neb)+vec3(0.008,0.075,0.14)*smoothstep(0.44,0.86,neb2)+vec3(0.055,0.022,0.008)*smoothstep(0.62,0.92,neb*neb2*2.0);
-    col*=mix(1.0,0.42,dust*0.65);
+    col=vec3(0.001,0.002,0.006)+vec3(0.008,0.068,0.13)*smoothstep(0.40,0.84,neb)+vec3(0.085,0.008,0.018)*smoothstep(0.50,0.88,neb2)+vec3(0.022,0.055,0.095)*smoothstep(0.64,0.92,neb*neb2*2.0);
+    col*=mix(1.0,0.38,dust*0.68);
     vec2 sg=suv*46.0;
     vec2 sf=fract(sg)-0.5;
     float st=h(floor(sg)+vec2(rd.z>0.0?0.0:31.7));
@@ -161,11 +166,12 @@ void main(){
     col+=lcL*sun*2.4;
   }else{
     float d=clamp(vUv.y,0.0,1.0);
-    vec3 base=mix(fogL*0.14+vec3(0.002,0.003,0.007),fogL*0.26+vec3(0.008,0.012,0.022),smoothstep(0.0,0.88,d));
+    vec3 base=mix(fogL*0.08+vec3(0.002,0.003,0.007),fogL*0.16+vec3(0.006,0.010,0.018),smoothstep(0.0,0.88,d));
     vec2 sv=vUv-vec2(0.5,0.58);
-    float spot=exp(-dot(sv,sv)*4.8);
-    float soft=exp(-pow((vUv.y-0.98)*13.0,2.0))*0.10;
-    col=base+lcL*spot*0.045+vec3(0.14,0.20,0.32)*soft;
+    float spot=exp(-dot(sv,sv)*5.2);
+    float panel=exp(-pow((abs(vUv.x-0.5)-0.36)*20.0,2.0))*0.042*smoothstep(0.05,0.35,d);
+    float soft=exp(-pow((vUv.y-0.98)*15.0,2.0))*0.12;
+    col=base+lcL*spot*0.036+vec3(0.14,0.28,0.44)*(panel+soft);
   }
   o=vec4(col,1.0);
 }"#;
@@ -289,6 +295,7 @@ void main(){
   vec3 lcL=pow(max(uLc,0.0),vec3(2.2));
   vec3 fogL=pow(max(uFogC,0.0),vec3(2.2));
   vec3 base=linC;
+  vec3 emCol=linC;
   float em=vCol.a;
   vec3 N=normalize(vN);
   vec3 V=normalize(uEye-vW);
@@ -315,9 +322,9 @@ void main(){
     float pud=smoothstep(0.30,0.06,alb.a)*uPud;
     float ro=(rip1*0.042+rip2*0.032)*pud;
     N=normalize(N+vec3(tn.x*0.30+ro,0.0,tn.y*0.30+ro));
-    base=mix(base,alb.rgb*1.15,0.52)*mix(1.0,0.44,pud);
-    rough=mix(rough,0.025,pud);
-    cc=max(cc,pud*0.96);
+    base=mix(base*0.64,alb.rgb*0.72,0.46)*mix(1.0,0.34,pud);
+    rough=mix(rough*0.72,0.02,pud);
+    cc=max(cc,0.48+pud*0.52);
   }else if(pid==2){
     float br=mix(0.98,0.94+0.06*sin(vW.x*52.0+vW.z*38.0),aa);
     float bn=sin(vW.x*88.0+vW.z*64.0);
@@ -342,14 +349,19 @@ void main(){
     vec2 cw=vec2(sin((vW.x+vW.z)*48.0),sin((vW.x-vW.z)*48.0));
     float cf=mix(0.86,0.72+0.28*cw.x*cw.y,aa);
     N=normalize(N+vec3(cw.x*0.075*aa,0.0,cw.y*0.075*aa));
-    base*=cf;
-    rough=clamp(rough+cw.x*cw.y*0.10*aa,0.12,0.44);
-    cc=max(cc,0.65);
+    base*=cf*0.76;
+    rough=clamp(rough+cw.x*cw.y*0.08*aa,0.08,0.32);
+    cc=max(cc,0.88);
   }else if(pid==6){
-    float pl=0.72+0.22*sin(vW.z*4.5-uTime*7.5+vW.x*2.0)+0.16*cos((vW.x-vW.z)*6.5+uTime*5.2);
-    float ef=pow(max(1.0-max(dot(N,V),0.0),0.0),2.2);
-    base=mix(linC,vec3(1.0),0.28*(1.0-ef));
-    em*=pl*(1.85+ef*0.75);
+    float pl=0.84+0.12*sin(vW.z*4.5-uTime*7.5+vW.x*2.0)+0.06*cos((vW.x-vW.z)*6.5+uTime*5.2);
+    float ndvE=max(dot(N,V),0.0);
+    float core=pow(ndvE,1.65);
+    float ef=pow(1.0-ndvE,2.4);
+    emCol=mix(linC*1.28,vec3(1.0,0.99,1.0),core*0.70);
+    base=linC*0.16;
+    rough=0.05;
+    cc=0.95;
+    em*=pl*(1.40+core*1.10+ef*0.42);
   }else if(pid==7){
     vec2 md=vec2(fract(vUv.x*2.0)-0.5,(vUv.y-0.5)*1.55);
     float r=length(md);
@@ -410,10 +422,11 @@ void main(){
   float rimUp=smoothstep(-0.2,0.75,N.y);
   vec3 rimCol=mix(fogL*1.65+vec3(0.04,0.14,0.28),lcL*1.35,rimUp);
   float rim=(pow(max(1.0-ndv,0.0),3.6)*0.22*(1.0-rough*0.55)+cc*pow(max(1.0-ndv,0.0),4.6)*0.18)*shMask;
-  vec3 finalL=lit+base*(1.0-metal)*hemi*0.32*ao+ibl*(Fr+vec3(cc*0.18))*0.65+coatIbl+rimCol*rim+linC*em*1.65;
+  vec3 finalL=lit+base*(1.0-metal)*hemi*0.32*ao+ibl*(Fr+vec3(cc*0.18))*0.65+coatIbl+rimCol*rim+emCol*em*1.58;
   float dist=length(uEye-vW);
   float fog=1.0-exp(-uFogD*uFogD*dist*dist);
-  o=vec4(mix(finalL,fogL,clamp(fog,0.0,0.88)),1.0);
+  float hFog=exp(-max(vW.y+0.8,0.0)*0.42)*0.12*clamp(dist*0.035,0.0,1.0);
+  o=vec4(mix(finalL,fogL,clamp(fog+hFog,0.0,0.88)),1.0);
 }"#;
 
 /// Pass 2c: Additive volumetric VFX shader (sparks, streaks, shockwave rings, plumes).
@@ -542,7 +555,8 @@ void main(){
     s+=texture(uSrc,vUv+vec2( uStep.x,-uStep.y)).rgb;
     s+=texture(uSrc,vUv+vec2(-uStep.x,-uStep.y)).rgb;
     s+=texture(uSrc,vUv).rgb;
-    o=vec4(s*0.20,1.0);
+    vec3 w=texture(uSrc,vUv+vec2(uStep.x*2.6,0.0)).rgb+texture(uSrc,vUv-vec2(uStep.x*2.6,0.0)).rgb;
+    o=vec4(s*0.15+w*0.125,1.0);
   }
 }"#;
 
@@ -585,15 +599,16 @@ void main(){
   vec3 c=sc+texture(uBloom,vUv).rgb*uBloomS;
   c*=uExp;
   float hi=max(c.r,max(c.g,c.b));
-  c=mix(c,vec3(hi),smoothstep(1.8,5.5,hi)*0.42);
+  c=mix(c,vec3(hi),smoothstep(1.5,4.8,hi)*0.48);
   c=aces(c);
-  c=mix(c*vec3(0.95,0.98,1.04),c*vec3(1.03,1.00,0.97),smoothstep(0.18,0.82,dot(c,vec3(0.299,0.587,0.114))));
+  c=pow(max(c,0.0),vec3(1.06));
+  c=mix(c*vec3(0.90,0.96,1.06),c*vec3(1.02,1.01,1.00),smoothstep(0.16,0.82,dot(c,vec3(0.299,0.587,0.114))));
   float lum=dot(c,vec3(0.299,0.587,0.114));
-  c=mix(vec3(lum),c,1.14);
+  c=mix(vec3(lum),c,1.12);
   c*=1.0-dot(q,q)*uVig*1.55;
   c+=vec3(uFlash*0.24);
   float ign=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(0.06711056,0.00583715))));
-  c+=(ign-0.5)/255.0;
+  c+=(ign-0.5)*0.010;
   o=vec4(pow(max(c,0.0),vec3(1.0/2.2)),1.0);
 }"#;
 

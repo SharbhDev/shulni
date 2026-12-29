@@ -205,9 +205,9 @@ impl Default for PostFxParams {
     fn default() -> Self {
         Self {
             bloom_threshold: 1.12,
-            bloom_strength: 0.42,
-            exposure: 1.24,
-            vignette: 0.38,
+            bloom_strength: 0.46,
+            exposure: 1.26,
+            vignette: 0.42,
             flash_intensity: 0.0,
             chroma_aberration: 0.0,
             reduced_motion: false,
@@ -647,10 +647,10 @@ pub fn neon_palette(cvd_safe: bool) -> [[f32; 3]; 4] {
         ]
     } else {
         [
-            [0.10, 0.90, 1.0],
-            [1.0, 0.56, 0.12],
-            [1.0, 0.20, 0.44],
-            [0.18, 0.96, 0.62],
+            [0.20, 0.90, 1.0],
+            [1.0, 0.48, 0.06],
+            [1.0, 0.10, 0.15],
+            [0.76, 0.95, 1.0],
         ]
     }
 }

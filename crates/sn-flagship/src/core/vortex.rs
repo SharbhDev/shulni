@@ -6,9 +6,8 @@ use crate::core::protocol::{
     OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame,
-    ShockRing, Spark, emit_sparks, neon_palette, pack_header_flags, push_ring, step_rings,
-    step_sparks,
+    HudSnapshot, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame, ShockRing, Spark,
+    emit_sparks, neon_palette, pack_header_flags, push_ring, step_rings, step_sparks,
 };
 use crate::core::sim::{FlagshipGame, VortexMutator, WorldPack};
 
@@ -528,18 +527,18 @@ impl<W: WorldPack> FlagshipGame for VortexGame<W> {
         let claw_pos = lane_center_pos(self.lane, 0.0, self.stage);
         frame.push_light([claw_pos[0], claw_pos[1], 1.2], 7.0, pal[0], 1.6);
 
-        // Radial web ribs & depth rings.
+        // Converging TRON: Legacy obsidian tunnel ribs & plasma filaments.
         for l in 0..LANES {
             let active = l == self.lane;
             let shock = self.lane_electrified(l);
             let rgb = if shock {
-                pal[1]
+                pal[2]
             } else if active {
-                [1.0, 0.96, 0.42]
+                pal[3]
             } else {
                 pal[0]
             };
-            let em = if shock || active { 1.4 } else { 0.42 };
+            let em = if shock || active { 1.35 } else { 0.65 };
             let p0 = vertex_pos(l, 0.0, self.stage);
             let p1 = vertex_pos(l, 1.0, self.stage);
             let mid = [
@@ -551,10 +550,22 @@ impl<W: WorldPack> FlagshipGame for VortexGame<W> {
             let dy = p1[1] - p0[1];
             let dz = p1[2] - p0[2];
             let len = (dx * dx + dy * dy + dz * dz).sqrt();
-            frame.mat_trs(
-                MeshId::Rail,
+            let yaw = dx.atan2(dz);
+            let pitch = (-dy).atan2(dx.hypot(dz));
+            frame.mat_trrs(
+                MeshId::BevelCube,
                 mid,
-                [if active { 0.14 } else { 0.08 }, 0.08, len],
+                [yaw, pitch, 0.0],
+                [0.12, 0.10, len],
+                [0.035, 0.045, 0.070],
+                0.0,
+                MAT_CARBON,
+            );
+            frame.mat_trrs(
+                MeshId::BevelCube,
+                mid,
+                [yaw, pitch, 0.0],
+                [if active { 0.065 } else { 0.035 }, 0.045, len],
                 rgb,
                 em,
                 MAT_ENERGY,
@@ -562,21 +573,33 @@ impl<W: WorldPack> FlagshipGame for VortexGame<W> {
         }
         for step in 0..=4 {
             let d = (step as f32) * 0.25;
-            let col = if step == 0 { pal[2] } else { pal[0] };
             for l in 0..LANES {
                 let a = vertex_pos(l, d, self.stage);
                 let b = vertex_pos((l + 1) % LANES, d, self.stage);
                 let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, a[2]];
                 let seg_len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
-                frame.mat_trrs(
-                    MeshId::Slab,
-                    mid,
-                    [0.0, 0.0, (b[1] - a[1]).atan2(b[0] - a[0])],
-                    [seg_len, if step == 0 { 0.14 } else { 0.07 }, 0.09],
-                    col,
-                    if step == 0 { 1.1 } else { 0.35 },
-                    MAT_BRUSHED_STEEL,
-                );
+                let roll = (b[1] - a[1]).atan2(b[0] - a[0]);
+                if step == 0 {
+                    frame.mat_trrs(
+                        MeshId::BevelCube,
+                        mid,
+                        [0.0, 0.0, roll],
+                        [seg_len + 0.06, 0.14, 0.10],
+                        pal[0],
+                        0.95,
+                        MAT_ENERGY,
+                    );
+                } else {
+                    frame.mat_trrs(
+                        MeshId::BevelCube,
+                        mid,
+                        [0.0, 0.0, roll],
+                        [seg_len + 0.06, 0.075, 0.10],
+                        [0.04, 0.05, 0.08],
+                        0.0,
+                        MAT_CARBON,
+                    );
+                }
             }
         }
 
@@ -633,7 +656,7 @@ impl<W: WorldPack> FlagshipGame for VortexGame<W> {
             );
         }
 
-        // Player rim claw.
+        // Player obsidian rim claw + glowing ice-cyan canopy core.
         let ang = ((self.lane as f32) + 0.5) * (std::f32::consts::TAU / LANES as f32)
             - std::f32::consts::FRAC_PI_2;
         frame.mat_trrs(
@@ -641,9 +664,17 @@ impl<W: WorldPack> FlagshipGame for VortexGame<W> {
             claw_pos,
             [0.0, 0.0, ang + std::f32::consts::FRAC_PI_2],
             [0.68, 0.34, 0.72],
-            [0.86, 0.92, 1.0],
-            0.35,
+            [0.03, 0.04, 0.065],
+            0.0,
             MAT_CARBON,
+        );
+        frame.mat_trs(
+            MeshId::Orb,
+            [claw_pos[0], claw_pos[1], claw_pos[2] + 0.08],
+            [0.24, 0.24, 0.24],
+            pal[0],
+            1.45,
+            MAT_ENERGY,
         );
         if self.mut_t > 0.0 {
             frame.mat_trs(

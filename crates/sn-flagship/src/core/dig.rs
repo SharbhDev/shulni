@@ -603,23 +603,23 @@ impl<W: WorldPack> FlagshipGame for DigGame<W> {
         );
         frame.push_light([self.px, self.py, 2.5], 6.5, pal[0], 1.5);
 
-        // Dark backwall.
+        // Dark obsidian backwall (vertical BevelCube, not horizontal Slab).
         frame.mat_trs(
-            MeshId::Slab,
+            MeshId::BevelCube,
             [0.0, 0.0, -0.68],
-            [COLS as f32 + 0.6, ROWS as f32 + 0.6, 0.2],
-            [0.06, 0.07, 0.12],
-            0.03,
+            [COLS as f32 + 0.8, ROWS as f32 + 0.8, 0.24],
+            [0.024, 0.032, 0.052],
+            0.0,
             MAT_CARBON,
         );
         // Mineral strata blocks colored by depth band.
         for r in 1..ROWS {
             let band = ((r - 1) * 4) / (ROWS - 1);
             let rgb = match band {
-                0 => [0.28, 0.62, 0.48],
-                1 => [0.76, 0.56, 0.22],
-                2 => [0.72, 0.28, 0.32],
-                _ => [0.34, 0.22, 0.54],
+                0 => [0.16, 0.36, 0.32],
+                1 => [0.46, 0.30, 0.12],
+                2 => [0.44, 0.14, 0.18],
+                _ => [0.20, 0.12, 0.34],
             };
             for c in 0..COLS {
                 if !self.carved[idx(c, r)] {
@@ -628,7 +628,7 @@ impl<W: WorldPack> FlagshipGame for DigGame<W> {
                         [cell_x(c), cell_y(r), 0.0],
                         [0.98, 0.98, 0.72],
                         rgb,
-                        0.06,
+                        0.02,
                         MAT_BRUSHED_STEEL,
                     );
                 }

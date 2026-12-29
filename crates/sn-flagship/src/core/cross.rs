@@ -216,10 +216,10 @@ impl<W: WorldPack> CrossGame<W> {
             ]
         } else {
             [
-                [0.08, 0.88, 1.0],
-                [1.0, 0.54, 0.10],
-                [1.0, 0.18, 0.46],
-                [0.16, 0.96, 0.62],
+                [0.22, 0.92, 1.0],
+                [1.0, 0.48, 0.06],
+                [1.0, 0.10, 0.15],
+                [0.76, 0.95, 1.0],
             ]
         }
     }
@@ -491,7 +491,7 @@ impl<W: WorldPack> FlagshipGame for CrossGame<W> {
             0.009,
             self.world.runner_light(),
             [-0.34, 0.88, 0.36],
-            0.35,
+            0.72,
         );
         frame.ortho_light(
             [-12.0, 12.0, -12.0, 12.0, 0.5, 38.0],
@@ -505,13 +505,13 @@ impl<W: WorldPack> FlagshipGame for CrossGame<W> {
         for (r, &cfg) in LANES.iter().enumerate() {
             let rz = Self::row_z(r);
             let (col, mat, em) = if Self::is_river(r) {
-                ([0.04, 0.22, 0.38], MAT_ENERGY, 0.36)
+                ([0.012, 0.055, 0.12], MAT_ASPHALT_WET, 0.08)
             } else if Self::is_traffic(r) {
-                ([0.06, 0.07, 0.11], MAT_ASPHALT_WET, 0.04)
+                ([0.022, 0.028, 0.044], MAT_ASPHALT_WET, 0.0)
             } else if r == ROWS - 1 {
-                (pal[3], MAT_BRUSHED_STEEL, 0.30)
+                (pal[3], MAT_BRUSHED_STEEL, 0.18)
             } else {
-                ([0.09, 0.13, 0.19], MAT_CARBON, 0.08)
+                ([0.032, 0.042, 0.062], MAT_CARBON, 0.0)
             };
             frame.mat_trs(
                 MeshId::Slab,
@@ -535,12 +535,20 @@ impl<W: WorldPack> FlagshipGame for CrossGame<W> {
                 let ex = self.entity_x(r, idx);
                 if Self::is_river(r) {
                     frame.mat_trs(
-                        MeshId::Hoverboard,
+                        MeshId::BevelCube,
                         [ex, -0.02, rz],
-                        [cfg.span * 0.95, 0.26, 0.95],
+                        [cfg.span * 0.96, 0.16, 0.92],
+                        [0.038, 0.048, 0.072],
+                        0.0,
+                        MAT_CARBON,
+                    );
+                    frame.mat_trs(
+                        MeshId::BevelCube,
+                        [ex, 0.075, rz],
+                        [cfg.span * 0.84, 0.045, 0.10],
                         pal[1],
-                        0.45,
-                        MAT_BRUSHED_STEEL,
+                        0.95,
+                        MAT_ENERGY,
                     );
                 } else {
                     let mesh = if r == 12 {
@@ -550,20 +558,25 @@ impl<W: WorldPack> FlagshipGame for CrossGame<W> {
                     };
                     let dir = if cfg.speed >= 0.0 { 1.0_f32 } else { -1.0_f32 };
                     let yaw = dir * FRAC_PI_2;
+                    let accent = if self.freeze_t > 0.0 { pal[0] } else { pal[2] };
                     frame.instances.push(InstanceDraw::contact_shadow(
                         [ex, -0.086, rz],
                         cfg.span * 1.15,
                         0.86,
-                        [0.06, 0.07, 0.11],
-                        0.74,
+                        [0.02, 0.03, 0.05],
+                        0.80,
                     ));
                     frame.mat_trrs(
                         mesh,
                         [ex, -0.06, rz],
                         [yaw, 0.0, 0.0],
                         [0.44, 0.44, cfg.span * 0.45],
-                        if self.freeze_t > 0.0 { pal[0] } else { pal[2] },
-                        if self.freeze_t > 0.0 { 0.85 } else { 0.52 },
+                        if self.freeze_t > 0.0 {
+                            pal[0]
+                        } else {
+                            [0.026, 0.032, 0.048]
+                        },
+                        if self.freeze_t > 0.0 { 0.45 } else { 0.0 },
                         MAT_LACQUER,
                     );
                     if r != 12 {
@@ -571,22 +584,31 @@ impl<W: WorldPack> FlagshipGame for CrossGame<W> {
                             MeshId::BevelCube,
                             [ex, 0.24, rz],
                             [yaw, 0.0, 0.0],
-                            [0.38, 0.14, cfg.span * 0.44],
-                            [0.04, 0.06, 0.11],
-                            0.04,
+                            [0.36, 0.12, cfg.span * 0.42],
+                            [0.014, 0.020, 0.034],
+                            0.0,
                             MAT_LACQUER,
                         );
+                        frame.mat_trrs(
+                            MeshId::BevelCube,
+                            [ex, 0.31, rz],
+                            [yaw, 0.0, 0.0],
+                            [0.08, 0.04, cfg.span * 0.46],
+                            accent,
+                            1.15,
+                            MAT_ENERGY,
+                        );
                         for (off, col) in [
-                            (dir * cfg.span * 0.68, [0.98, 0.97, 0.88]),
-                            (-dir * cfg.span * 0.68, [1.0, 0.18, 0.22]),
+                            (dir * cfg.span * 0.68, [0.90, 0.98, 1.0]),
+                            (-dir * cfg.span * 0.68, [1.0, 0.10, 0.15]),
                         ] {
                             frame.mat_trrs(
                                 MeshId::BevelCube,
                                 [ex + off, 0.08, rz],
                                 [yaw, 0.0, 0.0],
-                                [0.46, 0.09, 0.09],
+                                [0.46, 0.07, 0.07],
                                 col,
-                                1.25,
+                                1.45,
                                 MAT_ENERGY,
                             );
                         }
@@ -641,15 +663,20 @@ impl<W: WorldPack> FlagshipGame for CrossGame<W> {
         let body_mat = if self.shield_t > 0.0 {
             MAT_CHROME
         } else {
-            MAT_LACQUER
+            MAT_CARBON
         };
-        let body_em = if self.shield_t > 0.0 { 1.15 } else { 0.55 };
+        let body_col = if self.shield_t > 0.0 {
+            pal[0]
+        } else {
+            [0.028, 0.038, 0.062]
+        };
+        let body_em = if self.shield_t > 0.0 { 1.15 } else { 0.04 };
         frame.instances.push(InstanceDraw::contact_shadow(
             [self.px, sy, pz],
             sr,
             sr,
-            [0.06, 0.08, 0.13],
-            0.72,
+            [0.02, 0.03, 0.05],
+            0.80,
         ));
         // Twin hopping legs.
         for side in [-0.14_f32, 0.14_f32] {
@@ -662,20 +689,29 @@ impl<W: WorldPack> FlagshipGame for CrossGame<W> {
                 ],
                 [self.face_yaw, -hop_s * 0.35, 0.0],
                 [0.24, 0.32, 0.24],
-                [0.22, 0.28, 0.38],
-                0.12,
+                [0.08, 0.11, 0.17],
+                0.0,
                 MAT_BRUSHED_STEEL,
             );
         }
-        // Sculpted torso.
+        // Sculpted obsidian Light-Suit torso + glowing identity ring.
         frame.mat_trrs(
             MeshId::BevelCube,
             [self.px, by + 0.44, pz],
             [self.face_yaw, 0.0, 0.0],
             [0.38 * sq, 0.40 * stretch, 0.30 * sq],
-            pal[0],
+            body_col,
             body_em,
             body_mat,
+        );
+        frame.mat_trrs(
+            MeshId::BevelCube,
+            [self.px + fx * 0.15, by + 0.46, pz + fz * 0.15],
+            [self.face_yaw, 0.0, 0.0],
+            [0.22, 0.06, 0.05],
+            pal[0],
+            1.45,
+            MAT_ENERGY,
         );
         // Thruster backpack + glowing core.
         frame.mat_trrs(
@@ -683,16 +719,16 @@ impl<W: WorldPack> FlagshipGame for CrossGame<W> {
             [self.px - fx * 0.18, by + 0.44, pz - fz * 0.18],
             [self.face_yaw, 0.0, 0.0],
             [0.26, 0.28, 0.14],
-            [0.18, 0.24, 0.32],
-            0.14,
+            [0.06, 0.08, 0.12],
+            0.0,
             MAT_BRUSHED_STEEL,
         );
         frame.mat_trs(
             MeshId::Orb,
             [self.px - fx * 0.25, by + 0.40, pz - fz * 0.25],
             [0.15, 0.15, 0.15],
-            pal[1],
-            1.20,
+            pal[0],
+            1.35,
             MAT_ENERGY,
         );
         // Helmeted head + glowing forward visor.
@@ -700,7 +736,7 @@ impl<W: WorldPack> FlagshipGame for CrossGame<W> {
             MeshId::Orb,
             [self.px, by + 0.74, pz],
             [0.36 * sq, 0.34 * stretch, 0.36 * sq],
-            pal[0],
+            body_col,
             body_em * 0.9,
             body_mat,
         );
@@ -708,9 +744,9 @@ impl<W: WorldPack> FlagshipGame for CrossGame<W> {
             MeshId::BevelCube,
             [self.px + fx * 0.17, by + 0.75, pz + fz * 0.17],
             [self.face_yaw, 0.0, 0.0],
-            [0.24, 0.10, 0.08],
-            [0.92, 0.98, 1.0],
-            1.30,
+            [0.25, 0.08, 0.07],
+            [0.90, 0.99, 1.0],
+            1.65,
             MAT_ENERGY,
         );
         if self.shield_t > 0.0 {

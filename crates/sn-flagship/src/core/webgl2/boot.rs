@@ -238,7 +238,8 @@ function exec(ptr,len){{
       gl.uniform1i(gl.getUniformLocation(bp,"uSrc"),0);gl.uniform1f(gl.getUniformLocation(bp,"uThresh"),bt);gl.drawArrays(4,0,3);
       gl.uniform1f(gl.getUniformLocation(bp,"uThresh"),0);
       for(let k=0;k<4;k++){{
-        const s=0.8+k*1.1;gl.uniform2f(gl.getUniformLocation(bp,"uStep"),s/bw,s/bh);
+        const sx=k<2?(0.75+k*0.85)/bw:(1.5+k*1.75)/bw,sy=k<2?(0.75+k*0.85)/bh:(0.50+k*0.20)/bh;
+        gl.uniform2f(gl.getUniformLocation(bp,"uStep"),sx,sy);
         gl.bindFramebuffer(36160,(k&1)?fboB0:fboB1);gl.bindTexture(3553,(k&1)?texB1:texB0);gl.drawArrays(4,0,3);
       }}
       const fp=progs[5];gl.useProgram(fp);gl.bindFramebuffer(36160,null);gl.viewport(0,0,fullW,fullH);

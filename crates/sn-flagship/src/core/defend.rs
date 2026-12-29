@@ -709,11 +709,11 @@ impl<W: WorldPack> FlagshipGame for DefendGame<W> {
         }
         // Upper-sky 3D minimap scanner strip.
         frame.mat_trs(
-            MeshId::Slab,
+            MeshId::BevelCube,
             [0.0, SKY_TOP + 0.65, 0.1],
-            [11.2, 1.25, 0.16],
-            [0.04, 0.06, 0.14],
-            0.08,
+            [11.2, 1.05, 0.14],
+            [0.025, 0.036, 0.065],
+            0.0,
             MAT_CARBON,
         );
         frame.mat_trs(
