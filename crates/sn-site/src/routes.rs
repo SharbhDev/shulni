@@ -50,6 +50,7 @@ pub struct UrlResolver {
     pub origin: String,
     pub base_path: String,
     pub asset_versions: BTreeMap<String, String>,
+    pub css_asset_names: BTreeMap<String, String>,
 }
 
 impl UrlResolver {
@@ -65,11 +66,17 @@ impl UrlResolver {
             origin: clean_origin,
             base_path: clean_base,
             asset_versions: BTreeMap::new(),
+            css_asset_names: BTreeMap::new(),
         }
     }
 
     pub fn with_asset_versions(mut self, versions: BTreeMap<String, String>) -> Self {
         self.asset_versions = versions;
+        self
+    }
+
+    pub fn with_css_asset_names(mut self, names: BTreeMap<String, String>) -> Self {
+        self.css_asset_names = names;
         self
     }
 
@@ -104,6 +111,12 @@ impl UrlResolver {
 
     pub fn asset(&self, rel: &str) -> String {
         let clean = rel.trim_start_matches('/');
+        if let Some(hashed) = self.css_asset_names.get(clean) {
+            return self.href(&format!("/assets/{hashed}"));
+        }
+        if !clean.contains('/') && crate::theme::parse_hashed_css_name(clean).is_some() {
+            return self.href(&format!("/assets/{clean}"));
+        }
         let base = self.href(&format!("/assets/{clean}"));
         match self.asset_versions.get(clean) {
             Some(ver) => format!("{base}?v={ver}"),
@@ -1143,9 +1156,25 @@ pub fn emit_site(
                 html_escape(&resolver.asset("arcade/sn_arcade.wasm")),
                 html_escape(&assets.wasm_sri),
             );
+            let acss = format!(
+                "<link rel=\"stylesheet\" href=\"{}\">\n",
+                html_escape(&resolver.asset("arcade.css"))
+            );
             pending_arcade_pages.push((
                 route.clone(),
-                page_shell(&ctx, &route, &d.title, &d.subtitle, &body, &script, true),
+                page_shell_with_meta(
+                    &ctx,
+                    &route,
+                    &d.title,
+                    &d.subtitle,
+                    &body,
+                    ShellMeta {
+                        extra_head: &acss,
+                        extra_script: &script,
+                        arcade_active: true,
+                        ..ShellMeta::default()
+                    },
+                ),
             ));
         } else {
             insert(&route, &d.title, &d.subtitle, &classic);
@@ -4491,6 +4520,7 @@ mod feed_tests {
             origin: "https://shulni.dev".to_owned(),
             base_path: "/".to_owned(),
             asset_versions: BTreeMap::new(),
+            css_asset_names: BTreeMap::new(),
         };
         let xml = render_changelog_rss(&md, &resolver, "0.0.1");
         assert!(xml.contains("<pubDate>Fri, 25 Dec 2026 00:00:00 +0000</pubDate>"));
@@ -4515,5 +4545,32 @@ mod feed_tests {
         ));
         assert!(tag.contains("\"codeRepository\":\"https://github.com/Tantrh/shulni\""));
         assert!(tag.contains("\"author\":{\"@type\":\"Person\",\"name\":\"Sarvex Jatasra\"}"));
+    }
+
+    #[test]
+    fn url_resolver_emits_hashed_css_without_query_and_keeps_query_for_non_css() {
+        let mut versions = BTreeMap::new();
+        versions.insert("prefs.js".to_owned(), "deadbeef1234".to_owned());
+        versions.insert(
+            "site.0123456789ab.css".to_owned(),
+            "0123456789ab".to_owned(),
+        );
+        let mut css_names = BTreeMap::new();
+        css_names.insert("site.css".to_owned(), "site.0123456789ab.css".to_owned());
+        let resolver = UrlResolver::new("https://shulni.dev", "/shulni")
+            .with_asset_versions(versions)
+            .with_css_asset_names(css_names);
+        assert_eq!(
+            resolver.asset("site.css"),
+            "/shulni/assets/site.0123456789ab.css"
+        );
+        assert_eq!(
+            resolver.asset("site.0123456789ab.css"),
+            "/shulni/assets/site.0123456789ab.css"
+        );
+        assert_eq!(
+            resolver.asset("prefs.js"),
+            "/shulni/assets/prefs.js?v=deadbeef1234"
+        );
     }
 }

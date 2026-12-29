@@ -4,6 +4,14 @@ use std::env;
 use std::path::Path;
 use std::process::Command;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CssAssetManifestEntry {
+    pub path: String,
+    pub raw_bytes: u64,
+    pub gzip_bytes: u64,
+    pub sha256: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct ModuleManifestEntry {
     pub slug: String,
@@ -35,6 +43,9 @@ pub struct BuildManifest {
     pub toolchain_target_count: usize,
     pub cli_commands: usize,
     pub diagnostics: usize,
+    pub nx_css_sha256: String,
+    pub tier1_js_bytes: u64,
+    pub css_assets: Vec<CssAssetManifestEntry>,
     pub arcade_wasm_gzip_bytes: Option<usize>,
     pub arcade_boot_js_gzip_bytes: Option<usize>,
     pub flagship_wasm_gzip_bytes: Option<usize>,
@@ -45,7 +56,7 @@ pub struct BuildManifest {
 impl BuildManifest {
     pub fn to_json_string(&self) -> String {
         let mut s = String::from("{\n");
-        push_num(&mut s, "schema_version", 1, true);
+        push_num(&mut s, "schema_version", 2, true);
         push_str(&mut s, "pillar", "shulni", true);
         push_str(&mut s, "license", "Apache-2.0", true);
         push_str(&mut s, "maturity", "pre_ga", true);
@@ -96,6 +107,25 @@ impl BuildManifest {
         );
         push_num(&mut s, "cli_commands", self.cli_commands as u64, true);
         push_num(&mut s, "diagnostics", self.diagnostics as u64, true);
+        push_str(&mut s, "nx_css_sha256", &self.nx_css_sha256, true);
+        push_num(&mut s, "tier1_js_bytes", self.tier1_js_bytes, true);
+        s.push_str("  \"css_assets\": [\n");
+        for (idx, a) in self.css_assets.iter().enumerate() {
+            s.push_str("    {\n");
+            s.push_str(&format!("      \"path\": \"{}\",\n", json_escape(&a.path)));
+            s.push_str(&format!("      \"raw_bytes\": {},\n", a.raw_bytes));
+            s.push_str(&format!("      \"gzip_bytes\": {},\n", a.gzip_bytes));
+            s.push_str(&format!(
+                "      \"sha256\": \"{}\"\n",
+                json_escape(&a.sha256)
+            ));
+            s.push_str(if idx + 1 < self.css_assets.len() {
+                "    },\n"
+            } else {
+                "    }\n"
+            });
+        }
+        s.push_str("  ],\n");
         if let Some(gz) = self.arcade_wasm_gzip_bytes {
             push_num(&mut s, "arcade_wasm_gzip_bytes", gz as u64, true);
         }
@@ -357,7 +387,7 @@ mod tests {
     }
 
     #[test]
-    fn build_manifest_emits_additive_pillar_keys_and_preserves_schema_v1() {
+    fn build_manifest_emits_schema_v2_and_preserves_additive_pillar_keys() {
         let m = BuildManifest {
             target: "website".to_owned(),
             security_header_mode: "http_headers".to_owned(),
@@ -378,6 +408,14 @@ mod tests {
             toolchain_target_count: 6,
             cli_commands: 25,
             diagnostics: 113,
+            nx_css_sha256: "0".repeat(64),
+            tier1_js_bytes: 512,
+            css_assets: vec![CssAssetManifestEntry {
+                path: "assets/site.0123456789ab.css".to_owned(),
+                raw_bytes: 1000,
+                gzip_bytes: 250,
+                sha256: "a".repeat(64),
+            }],
             arcade_wasm_gzip_bytes: None,
             arcade_boot_js_gzip_bytes: None,
             flagship_wasm_gzip_bytes: None,
@@ -386,7 +424,7 @@ mod tests {
         };
         let json = m.to_json_string();
         for needle in [
-            "\"schema_version\": 1",
+            "\"schema_version\": 2",
             "\"pillar\": \"shulni\"",
             "\"license\": \"Apache-2.0\"",
             "\"maturity\": \"pre_ga\"",
@@ -395,6 +433,12 @@ mod tests {
             "\"json_ld_enabled\": true",
             "\"cli_commands\": 25",
             "\"diagnostics\": 113",
+            "\"nx_css_sha256\":",
+            "\"tier1_js_bytes\": 512",
+            "\"css_assets\": [",
+            "\"path\": \"assets/site.0123456789ab.css\"",
+            "\"raw_bytes\": 1000",
+            "\"gzip_bytes\": 250",
         ] {
             assert!(json.contains(needle), "missing {needle} in {json}");
         }

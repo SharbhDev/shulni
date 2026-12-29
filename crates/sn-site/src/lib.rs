@@ -35,7 +35,7 @@ pub mod webfont;
 use crate::cli::{BuildOptions, CheckOptions, SiteTarget};
 use crate::error::SiteError;
 use crate::ingest::ingest_repo;
-use crate::manifest::{BuildManifest, ModuleManifestEntry, resolve_git_sha};
+use crate::manifest::{BuildManifest, CssAssetManifestEntry, ModuleManifestEntry, resolve_git_sha};
 use crate::routes::{ArcadeAssets, FlagshipAssets, IslandAssets, UrlResolver, emit_site};
 use crate::theme::{prune_unreferenced_brand_assets, write_theme_and_assets};
 use crate::verify::{
@@ -423,6 +423,8 @@ fn stage_arcade_assets(arcade_dir: &Path, out_dir: &Path) -> Result<ArcadeAssets
     ensure_real_dir(&dst_dir)?;
     write_regular_atomic(&dst_dir.join("sn_arcade.wasm"), &wasm_bytes)?;
     write_regular_atomic(&dst_dir.join("boot.js"), &boot_bytes)?;
+    let arcade_css = crate::theme::strip_css_comments_and_blank_lines(crate::theme::ARCADE_CSS);
+    crate::theme::emit_immutable_css(&out_dir.join("assets"), "arcade", &arcade_css)?;
     Ok(ArcadeAssets {
         wasm_sri: sha256_sri(&wasm_bytes),
         boot_sri: sha256_sri(&boot_bytes),
@@ -520,10 +522,7 @@ fn stage_flagship_assets(flagship_dir: &Path, out_dir: &Path) -> Result<Flagship
     ensure_real_dir(&dst_dir)?;
     write_regular_atomic(&dst_dir.join(&wasm_name), &wasm_bytes)?;
     write_regular_atomic(&dst_dir.join(&boot_name), &boot_bytes)?;
-    write_regular_atomic(
-        &out_dir.join("assets/flagship.css"),
-        FLAGSHIP_CSS.as_bytes(),
-    )?;
+    crate::theme::emit_immutable_css(&out_dir.join("assets"), "flagship", FLAGSHIP_CSS)?;
     Ok(FlagshipAssets {
         wasm_rel: format!("flagship/{wasm_name}"),
         boot_rel: format!("flagship/{boot_name}"),
@@ -575,9 +574,12 @@ pub fn build_site(opts: &BuildOptions) -> Result<BuildManifest, SiteError> {
         (SiteTarget::Website, Some(dir)) => Some(stage_flagship_assets(dir, &opts.out)?),
         _ => None,
     };
-    let asset_versions = compute_asset_versions(&opts.out.join("assets"))?;
-    let resolver =
-        UrlResolver::new(&opts.origin, &opts.base_path).with_asset_versions(asset_versions);
+    let assets_dir = opts.out.join("assets");
+    let asset_versions = compute_asset_versions(&assets_dir)?;
+    let (css_assets, css_asset_names) = compute_css_assets_and_names(&assets_dir)?;
+    let resolver = UrlResolver::new(&opts.origin, &opts.base_path)
+        .with_asset_versions(asset_versions)
+        .with_css_asset_names(css_asset_names);
     let git_sha = resolve_git_sha(&opts.repo);
     let sitemap_lastmod = crate::manifest::resolve_sitemap_lastmod(&opts.repo, &data.changelog_md);
     let route_count = emit_site(
@@ -641,6 +643,9 @@ pub fn build_site(opts: &BuildOptions) -> Result<BuildManifest, SiteError> {
         toolchain_target_count: data.toolchains.len(),
         cli_commands: data.ref_facts.cmds.len(),
         diagnostics: data.ref_facts.diags.len(),
+        nx_css_sha256: crate::sha256::sha256_hex(crate::theme::NX_CSS.as_bytes()),
+        tier1_js_bytes: crate::theme::PREFS_JS.len() as u64,
+        css_assets,
         arcade_wasm_gzip_bytes: arcade.as_ref().map(|a| a.wasm_gzip_bytes),
         arcade_boot_js_gzip_bytes: arcade.as_ref().map(|a| a.boot_js_gzip_bytes),
         flagship_wasm_gzip_bytes: flagship.as_ref().map(|a| a.wasm_gzip_bytes),
@@ -699,6 +704,85 @@ pub fn deploy_site(
     opts: &crate::pages_deploy::DeployOptions,
 ) -> Result<crate::pages_deploy::DeployReport, SiteError> {
     crate::pages_deploy::deploy_pages(opts)
+}
+
+fn compute_css_assets_and_names(
+    assets_dir: &Path,
+) -> Result<(Vec<CssAssetManifestEntry>, BTreeMap<String, String>), SiteError> {
+    let mut entries = Vec::new();
+    let mut seen_stems = BTreeMap::new();
+    let mut css_asset_names = BTreeMap::new();
+    let dir_meta = match fs::symlink_metadata(assets_dir) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((entries, css_asset_names));
+        }
+        Err(e) => return Err(SiteError::Io(e)),
+    };
+    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+        return Err(SiteError::SecurityViolation(format!(
+            "asset directory '{}' must be a regular non-symlink directory",
+            assets_dir.display()
+        )));
+    }
+    let mut dir_entries = Vec::new();
+    for entry in fs::read_dir(assets_dir)? {
+        if dir_entries.len() >= MAX_ASSET_SCAN_ENTRIES {
+            return Err(SiteError::BudgetExceeded(format!(
+                "asset scan exceeded {MAX_ASSET_SCAN_ENTRIES} entries at '{}'",
+                assets_dir.display()
+            )));
+        }
+        dir_entries.push(entry?);
+    }
+    dir_entries.sort_by_key(|e| e.file_name());
+    for entry in dir_entries {
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_symlink() {
+            return Err(SiteError::SecurityViolation(format!(
+                "asset entry '{}' must not be a symlink",
+                path.display()
+            )));
+        }
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !name.to_ascii_lowercase().ends_with(".css") {
+            continue;
+        }
+        let Some((stem, hash)) = crate::theme::parse_hashed_css_name(&name) else {
+            return Err(SiteError::SecurityViolation(format!(
+                "top-level CSS asset 'assets/{name}' must use immutable <stem>.<sha12>.css naming"
+            )));
+        };
+        if seen_stems.insert(stem.to_owned(), name.clone()).is_some() {
+            return Err(SiteError::SecurityViolation(format!(
+                "duplicate immutable CSS stem '{stem}' under assets/"
+            )));
+        }
+        let bytes = read_regular_capped(&path, MAX_HASH_ASSET_BYTES)?;
+        let sha256 = crate::sha256::sha256_hex(&bytes);
+        if &sha256[..12] != hash {
+            return Err(SiteError::SecurityViolation(format!(
+                "immutable CSS hash mismatch for 'assets/{name}': expected '{}'",
+                &sha256[..12]
+            )));
+        }
+        let gzip_bytes = deterministic_gzip_len(&bytes)? as u64;
+        entries.push(CssAssetManifestEntry {
+            path: format!("assets/{name}"),
+            raw_bytes: bytes.len() as u64,
+            gzip_bytes,
+            sha256,
+        });
+        css_asset_names.insert(format!("{stem}.css"), name);
+    }
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok((entries, css_asset_names))
 }
 
 fn compute_asset_versions(assets_dir: &Path) -> Result<BTreeMap<String, String>, SiteError> {

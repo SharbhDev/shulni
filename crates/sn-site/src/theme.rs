@@ -815,6 +815,110 @@ fn emit_cvd_vars(out: &mut String, sel: &str, mode: &ShulniThemeMode) {
     out.push_str("}\n");
 }
 
+/// Strips CSS `/* ... */` comments outside quoted strings and removes blank lines.
+pub fn strip_css_comments_and_blank_lines(css: &str) -> String {
+    let bytes = css.as_bytes();
+    let mut no_comments = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    let mut in_quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_quote {
+            no_comments.push(b);
+            if b == b'\\' && i + 1 < bytes.len() {
+                no_comments.push(bytes[i + 1]);
+                i += 2;
+                continue;
+            }
+            if b == q {
+                in_quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            in_quote = Some(b);
+            no_comments.push(b);
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = if i + 1 < bytes.len() {
+                i + 2
+            } else {
+                bytes.len()
+            };
+            continue;
+        }
+        no_comments.push(b);
+        i += 1;
+    }
+    let cleaned = String::from_utf8_lossy(&no_comments);
+    let mut out = String::with_capacity(cleaned.len());
+    let mut quote: Option<u8> = None;
+    for raw_line in cleaned.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let was_in_quote = quote.is_some();
+        let lb = line.as_bytes();
+        let mut j = 0usize;
+        while j < lb.len() {
+            let b = lb[j];
+            if let Some(q) = quote {
+                if b == b'\\' && j + 1 < lb.len() {
+                    j += 2;
+                    continue;
+                }
+                if b == q {
+                    quote = None;
+                }
+            } else if b == b'"' || b == b'\'' {
+                quote = Some(b);
+            }
+            j += 1;
+        }
+        if !was_in_quote && line.trim().is_empty() {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// Parses a top-level `<stem>.<12-lowercase-hex>.css` filename into `(stem, sha12)`.
+pub(crate) fn parse_hashed_css_name(filename: &str) -> Option<(&str, &str)> {
+    if filename.contains('/') || filename.contains('\\') {
+        return None;
+    }
+    let without_ext = filename.strip_suffix(".css")?;
+    let (stem, hash) = without_ext.rsplit_once('.')?;
+    if stem.is_empty()
+        || hash.len() != 12
+        || !hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return None;
+    }
+    Some((stem, hash))
+}
+
+/// Writes `assets/<stem>.<sha12>.css` atomically and returns its filename.
+pub(crate) fn emit_immutable_css(
+    assets_dir: &Path,
+    stem: &str,
+    css: &str,
+) -> Result<String, SiteError> {
+    let sha12 = crate::sha256_hex12(css.as_bytes());
+    let name = format!("{stem}.{sha12}.css");
+    write_regular_atomic(&assets_dir.join(&name), css.as_bytes())?;
+    Ok(name)
+}
+
 pub fn write_theme_and_assets(
     repo_root: &Path,
     out_dir: &Path,
@@ -836,13 +940,9 @@ pub fn write_theme_and_assets(
     css.push_str(BASE_CSS);
     css.push('\n');
     css.push_str(NX_CSS);
-    css.push('\n');
-    css.push_str(ARCADE_CSS);
-    write_regular_atomic(&assets_dir.join("site.css"), css.as_bytes())?;
-    write_regular_atomic(
-        &assets_dir.join("themes.css"),
-        emit_community_themes_css().as_bytes(),
-    )?;
+    let site_css = strip_css_comments_and_blank_lines(&css);
+    emit_immutable_css(&assets_dir, "site", &site_css)?;
+    emit_immutable_css(&assets_dir, "themes", &emit_community_themes_css())?;
     write_regular_atomic(&assets_dir.join("prefs.js"), PREFS_JS.as_bytes())?;
 
     let brand_src = repo_root.join("brand/assets");
@@ -1439,5 +1539,43 @@ mod hardening_tests {
         ));
         assert!(asset.exists());
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn strip_css_comments_and_blank_lines_preserves_quoted_strings() {
+        let raw = "/* top banner\n * multi-line */\n\nbody { color: #fff; } /* trailing */\n\n  \n.a::before { content: \"/* keep double */\"; }\n.b::after { content: '/* keep single */'; }\n.c::after { content: \"esc \\\"/* kept */\\\" end\"; }\n/* unclosed tail";
+        let out = strip_css_comments_and_blank_lines(raw);
+        assert!(!out.contains("top banner"), "{out}");
+        assert!(!out.contains("trailing"), "{out}");
+        assert!(!out.contains("unclosed tail"), "{out}");
+        assert!(out.contains("content: \"/* keep double */\";"), "{out}");
+        assert!(out.contains("content: '/* keep single */';"), "{out}");
+        assert!(
+            out.contains("content: \"esc \\\"/* kept */\\\" end\";"),
+            "{out}"
+        );
+        assert!(
+            out.lines().all(|l| !l.trim().is_empty()),
+            "blank line remained in {out:?}"
+        );
+    }
+
+    #[test]
+    fn parse_hashed_css_name_validates_stem_and_lowercase_sha12() {
+        assert_eq!(
+            parse_hashed_css_name("site.0123456789ab.css"),
+            Some(("site", "0123456789ab"))
+        );
+        for bad in [
+            "site.css",
+            ".0123456789ab.css",
+            "site.0123456789AB.css",
+            "site.0123456789a.css",
+            "site.0123456789abc.css",
+            "sub/site.0123456789ab.css",
+            "site.0123456789ab.js",
+        ] {
+            assert_eq!(parse_hashed_css_name(bad), None, "must reject {bad}");
+        }
     }
 }

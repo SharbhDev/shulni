@@ -23,6 +23,36 @@ fn temp_out(label: &str) -> PathBuf {
     std::env::temp_dir().join(format!("sn-site-test-{label}-{nanos}"))
 }
 
+fn read_hashed_css(out: &std::path::Path, stem: &str) -> Result<(String, String), String> {
+    let assets = out.join("assets");
+    assert!(
+        !assets.join(format!("{stem}.css")).exists(),
+        "unhashed assets/{stem}.css must not exist"
+    );
+    let mut matches = Vec::new();
+    for entry in fs::read_dir(&assets).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(rest) = name.strip_prefix(&format!("{stem}."))
+            && let Some(hash) = rest.strip_suffix(".css")
+            && hash.len() == 12
+            && hash
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            matches.push(name);
+        }
+    }
+    if matches.len() != 1 {
+        return Err(format!(
+            "expected exactly 1 immutable {stem}.<sha12>.css in assets/, found {matches:?}"
+        ));
+    }
+    let name = matches.remove(0);
+    let content = fs::read_to_string(assets.join(&name)).map_err(|e| e.to_string())?;
+    Ok((name, content))
+}
+
 #[test]
 fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     let repo = repo_root();
@@ -52,14 +82,52 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     assert!(out.join("_headers").is_file());
     assert!(out.join("_redirects").is_file());
     assert!(!out.join("investors/index.html").exists());
-    let site_css = fs::read_to_string(out.join("assets/site.css")).map_err(|e| e.to_string())?;
+    let (site_css_name, site_css) = read_hashed_css(&out, "site")?;
+    let (themes_css_name, _themes_css) = read_hashed_css(&out, "themes")?;
     assert!(
         site_css.contains(".brand-link .nav-pill-hide"),
-        "assets/site.css missing high-specificity .brand-link .nav-pill-hide rule"
+        "assets/{site_css_name} missing high-specificity .brand-link .nav-pill-hide rule"
     );
     assert!(
         site_css.contains("grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr)"),
-        "assets/site.css missing 3-track desktop header grid tracks"
+        "assets/{site_css_name} missing 3-track desktop header grid tracks"
+    );
+    assert!(
+        !site_css.contains("/*"),
+        "assets/{site_css_name} must strip CSS comments"
+    );
+    assert!(
+        site_css.lines().all(|l| !l.trim().is_empty()),
+        "assets/{site_css_name} must strip blank lines"
+    );
+    let manifest_raw =
+        fs::read_to_string(out.join("build-manifest.json")).map_err(|e| e.to_string())?;
+    assert!(manifest_raw.contains("\"schema_version\": 2"));
+    assert!(manifest_raw.contains(&format!(
+        "\"nx_css_sha256\": \"{}\"",
+        sn_site::sha256::sha256_hex(sn_site::theme::NX_CSS.as_bytes())
+    )));
+    assert!(manifest_raw.contains(&format!(
+        "\"tier1_js_bytes\": {}",
+        sn_site::theme::PREFS_JS.len()
+    )));
+    assert!(manifest_raw.contains(&format!("\"path\": \"assets/{site_css_name}\"")));
+    assert!(manifest_raw.contains(&format!("\"path\": \"assets/{themes_css_name}\"")));
+    let css_paths: Vec<&str> = manifest
+        .css_assets
+        .iter()
+        .map(|c| c.path.as_str())
+        .collect();
+    let mut sorted_css_paths = css_paths.clone();
+    sorted_css_paths.sort();
+    assert_eq!(css_paths, sorted_css_paths);
+    assert_eq!(
+        manifest.nx_css_sha256,
+        sn_site::sha256::sha256_hex(sn_site::theme::NX_CSS.as_bytes())
+    );
+    assert_eq!(
+        manifest.tier1_js_bytes,
+        sn_site::theme::PREFS_JS.len() as u64
     );
     let contracts_html =
         fs::read_to_string(out.join("learn/contracts/index.html")).map_err(|e| e.to_string())?;
@@ -328,11 +396,27 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     let sitemap_xml = fs::read_to_string(out.join("sitemap.xml")).map_err(|e| e.to_string())?;
     assert!(sitemap_xml.contains("<lastmod>"));
     let prefs_js = fs::read_to_string(out.join("assets/prefs.js")).map_err(|e| e.to_string())?;
+    let prefs_ver = sn_site::sha256_hex12(prefs_js.as_bytes());
+    assert!(
+        home_html.contains(&format!("href=\"/assets/{site_css_name}\"")),
+        "index.html missing immutable {site_css_name} link without ?v="
+    );
+    assert!(
+        home_html.contains(&format!("href=\"/assets/{themes_css_name}\"")),
+        "index.html missing immutable {themes_css_name} link without ?v="
+    );
+    assert!(
+        !home_html.contains(&format!("{site_css_name}?v=")),
+        "immutable CSS must not append ?v="
+    );
+    assert!(
+        home_html.contains(&format!("src=\"/assets/prefs.js?v={prefs_ver}\"")),
+        "non-CSS prefs.js must keep SHA-256 ?v= query string"
+    );
     for key in ["sn_morph", "sn_theme_v3", "sn_density", "sn_vision"] {
         assert!(prefs_js.contains(key), "prefs.js missing {key}");
     }
     assert!(!prefs_js.contains("srx_"));
-    let site_css = fs::read_to_string(out.join("assets/site.css")).map_err(|e| e.to_string())?;
     for line in site_css.lines() {
         if line.contains("--sn-header-bg:") {
             assert!(
@@ -525,6 +609,7 @@ fn arcade_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
     assert_eq!(manifest.wasm_file_count, 1);
     assert!(manifest.arcade_wasm_gzip_bytes.is_some());
     assert!(manifest.arcade_boot_js_gzip_bytes.is_some());
+    let (arcade_css_name, _) = read_hashed_css(&web_out, "arcade")?;
 
     for (rel, gid) in [
         ("learn/effects/index.html", "1"),
@@ -535,6 +620,10 @@ fn arcade_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
         ("learn/pqc/index.html", "6"),
     ] {
         let html = fs::read_to_string(web_out.join(rel)).map_err(|e| e.to_string())?;
+        assert!(
+            html.contains(&format!("href=\"/assets/{arcade_css_name}\"")),
+            "{rel} missing immutable {arcade_css_name} link"
+        );
         assert!(html.contains("data-wasm-integrity=\"sha256-"), "{rel}");
         assert!(html.contains("integrity=\"sha256-"), "{rel}");
         assert!(html.contains(&format!("data-game-id=\"{gid}\"")), "{rel}");
@@ -714,7 +803,7 @@ fn dual_targets_surface_wallpapers_appropriately() -> Result<(), String> {
     assert!(web_brand.contains("social-preview.png"));
     assert!(web_brand.contains("wp-stage"));
     assert!(web_brand.contains("id=\"origin\""));
-    let web_css = fs::read_to_string(web_out.join("assets/site.css")).map_err(|e| e.to_string())?;
+    let (_, web_css) = read_hashed_css(&web_out, "site")?;
     assert!(web_css.contains("@keyframes brand-marquee"));
     let web_readme =
         fs::read_to_string(web_out.join("docs/readme/index.html")).map_err(|e| e.to_string())?;
@@ -900,7 +989,7 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
         fs::read_to_string(out.join("build-manifest.json")).map_err(|e| e.to_string())?;
     assert!(manifest_json.contains("\"pillar\": \"shulni\""));
     assert!(manifest_json.contains("\"json_ld_enabled\": true"));
-    let css = fs::read_to_string(out.join("assets/site.css")).map_err(|e| e.to_string())?;
+    let (_, css) = read_hashed_css(&out, "site")?;
     assert!(css.contains("border: 1px dashed var(--sn-border-strong)"));
     assert!(css.contains("--sn-r-sm: 2px"));
     assert!(css.contains("color-mix(in srgb, var(--sn-panel) 88%, transparent)"));
@@ -969,7 +1058,7 @@ fn standardized_nx_components_render_zero_js_on_shulni_site() -> Result<(), Stri
     })
     .map_err(|e| e.to_string())?;
     let index = fs::read_to_string(out.join("index.html")).map_err(|e| e.to_string())?;
-    let css = fs::read_to_string(out.join("assets/site.css")).map_err(|e| e.to_string())?;
+    let (_, css) = read_hashed_css(&out, "site")?;
     for cls in [
         "nx-stepper",
         "nx-compare",
@@ -1224,7 +1313,7 @@ fn webfonts_woff1_csp_and_mono_promotion_verify_cleanly() -> Result<(), String> 
         })
         .map_err(|e| e.to_string())?;
 
-        let css = fs::read_to_string(out.join("assets/site.css")).map_err(|e| e.to_string())?;
+        let (_, css) = read_hashed_css(&out, "site")?;
         assert!(css.contains("@font-face"));
         assert!(css.contains("--sn-font-mono: \"Sharbh Mono Nerd Font\""));
         let woffs: Vec<_> = fs::read_dir(out.join("assets/fonts"))
@@ -1286,7 +1375,7 @@ fn flagship_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     assert_eq!(m.js_file_count, 2);
     assert_eq!(m.wasm_file_count, 1);
-    assert!(out.join("assets/flagship.css").is_file());
+    let (flagship_css_name, _) = read_hashed_css(&out, "flagship")?;
 
     let hub = fs::read_to_string(out.join("learn/index.html")).map_err(|e| e.to_string())?;
     assert!(
@@ -1301,6 +1390,7 @@ fn flagship_airlock_pins_sri_and_blocks_tampering() -> Result<(), String> {
 
     let forge =
         fs::read_to_string(out.join("learn/forge/index.html")).map_err(|e| e.to_string())?;
+    assert!(forge.contains(&format!("href=\"/assets/{flagship_css_name}\"")));
     let crucible =
         fs::read_to_string(out.join("learn/crucible/index.html")).map_err(|e| e.to_string())?;
     let wasm_sri = sn_site::sha256_sri(wasm);
@@ -1376,7 +1466,7 @@ fn minimal_opencode_default_f2_and_density_modes_on_shulni_site() -> Result<(), 
             .is_ok()
         );
         assert!(index.contains("type=\"application/ld+json\""));
-        let css = fs::read_to_string(out.join("assets/site.css")).map_err(|e| e.to_string())?;
+        let (_, css) = read_hashed_css(&out, "site")?;
         assert!(!css.contains(":root:not(:has(.theme-radio))"));
         assert!(css.contains(":root:has(#density-compact:checked)"));
         assert!(css.contains(":root:has(#density-comfortable:checked)"));
