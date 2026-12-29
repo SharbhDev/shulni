@@ -25,10 +25,22 @@ fn is_valid_cache_key(key: &str) -> bool {
 }
 
 fn is_valid_verdict(v: &str) -> bool {
-    matches!(
-        v,
-        "proved" | "refuted" | "unknown" | "unsupported" | "unavailable"
-    )
+    matches!(v, "proved" | "refuted" | "unknown" | "unsupported")
+}
+
+fn is_consistent_cached_verdict(entry: &CachedVerdict) -> bool {
+    if !is_valid_verdict(&entry.verdict) {
+        return false;
+    }
+    if entry.vacuous {
+        return entry.verdict == "unknown" && entry.proved == 0 && entry.refuted == 0;
+    }
+    match entry.verdict.as_str() {
+        "proved" => entry.refuted == 0 && entry.unknown == 0,
+        "refuted" => entry.refuted > 0,
+        "unknown" | "unsupported" => true,
+        _ => false,
+    }
 }
 
 fn parse_strict_unsigned_usize(val: &str) -> Option<usize> {
@@ -184,7 +196,7 @@ fn load_ext(cache_dir: &Path, key: &str, ext: &str) -> Option<CachedVerdict> {
             _ => return None,
         }
     }
-    Some(CachedVerdict {
+    let entry = CachedVerdict {
         is_no_trap: is_no_trap?,
         verdict: verdict?,
         proved: proved?,
@@ -192,15 +204,19 @@ fn load_ext(cache_dir: &Path, key: &str, ext: &str) -> Option<CachedVerdict> {
         unknown: unknown?,
         vacuous,
         cex,
-    })
+    };
+    if !is_consistent_cached_verdict(&entry) {
+        return None;
+    }
+    Some(entry)
 }
 
 fn store_ext(cache_dir: &Path, key: &str, ext: &str, entry: &CachedVerdict) -> Result<(), String> {
     if !is_valid_cache_key(key) {
         return Err("invalid cache key".to_owned());
     }
-    if !is_valid_verdict(&entry.verdict) {
-        return Err("invalid cached verdict".to_owned());
+    if !is_consistent_cached_verdict(entry) {
+        return Err("invalid or inconsistent cached verdict".to_owned());
     }
     let safe_cex = sanitize_cex(&entry.cex);
     let body = format!(
@@ -437,6 +453,70 @@ mod tests {
         let mut oversized = sample_verdict();
         oversized.cex = "x".repeat(MAX_CACHE_BYTES as usize);
         assert!(store(&dir, &key, &oversized).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn cache_rejects_unavailable_and_inconsistent_verdicts_on_store_and_load() -> Result<(), String>
+    {
+        let dir = unique_temp_dir("inconsistent");
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let key = "f".repeat(64);
+        let p = dir.join(format!("{key}.v1"));
+
+        let bad_entries = [
+            CachedVerdict {
+                verdict: "unavailable".to_owned(),
+                proved: 0,
+                refuted: 0,
+                unknown: 1,
+                ..sample_verdict()
+            },
+            CachedVerdict {
+                verdict: "proved".to_owned(),
+                proved: 1,
+                refuted: 1,
+                unknown: 0,
+                ..sample_verdict()
+            },
+            CachedVerdict {
+                verdict: "proved".to_owned(),
+                proved: 1,
+                refuted: 0,
+                unknown: 1,
+                ..sample_verdict()
+            },
+            CachedVerdict {
+                verdict: "proved".to_owned(),
+                vacuous: true,
+                ..sample_verdict()
+            },
+            CachedVerdict {
+                verdict: "refuted".to_owned(),
+                proved: 0,
+                refuted: 0,
+                unknown: 0,
+                ..sample_verdict()
+            },
+        ];
+        for bad in bad_entries {
+            assert!(
+                store(&dir, &key, &bad).is_err(),
+                "store must reject {bad:?}"
+            );
+        }
+
+        for raw in [
+            "no_trap=true\nverdict=unavailable\nproved=0\nrefuted=0\nunknown=1\nvacuous=false\ncex=\n",
+            "no_trap=true\nverdict=proved\nproved=0\nrefuted=1\nunknown=0\nvacuous=false\ncex=\n",
+            "no_trap=true\nverdict=proved\nproved=1\nrefuted=0\nunknown=0\nvacuous=true\ncex=\n",
+            "no_trap=false\nverdict=refuted\nproved=0\nrefuted=0\nunknown=0\nvacuous=false\ncex=\n",
+        ] {
+            fs::write(&p, raw).map_err(|e| e.to_string())?;
+            assert!(load(&dir, &key).is_none(), "load must reject {raw:?}");
+        }
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
