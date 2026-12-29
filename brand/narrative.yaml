@@ -13,7 +13,7 @@ site:
 positioning:
   headline: "Explicit systems code with zero hidden state."
   tagline: "Shulni is a programming language with explicit effects and lexical arenas that compiles to ISO C11 and WASI 0.3 for boards, MCUs, Prangri UIs, and local AI."
-  subhead: "Shulni replaces lifetimes and macros with lexical arenas and explicit effects. The compiler emits strict ISO C11 and WASI 0.3 with opaque secrets, contracts, and atomic function patches."
+  subhead: "Lexical arenas and explicit effects compile to strict ISO C11 and WASI 0.3 with opaque secrets and verified contracts."
 
 maturity:
   stage: "pre_ga"

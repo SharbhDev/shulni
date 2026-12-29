@@ -11,7 +11,7 @@
 <!-- srx:sync:start:one_liner -->
 <p align="center">
   <strong>Explicit systems code with zero hidden state.</strong><br />
-  Shulni replaces lifetimes and macros with lexical arenas and explicit effects. The compiler emits strict ISO C11 and WASI 0.3 with opaque secrets, contracts, and atomic function patches.
+  Lexical arenas and explicit effects compile to strict ISO C11 and WASI 0.3 with opaque secrets and verified contracts.
 </p>
 <!-- srx:sync:end:one_liner -->
 

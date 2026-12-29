@@ -144,6 +144,16 @@ struct ShellMeta<'a> {
     arcade_active: bool,
 }
 
+fn is_dense_route(route: &str) -> bool {
+    route.starts_with("/docs/")
+        || route.starts_with("/tools/")
+        || route.starts_with("/crates/")
+        || route.starts_with("/waves/")
+        || route.starts_with("/gates/")
+        || route.starts_with("/reference/")
+        || route.starts_with("/matrix/")
+}
+
 fn page_shell(
     ctx: &ShellCtx<'_>,
     route: &str,
@@ -274,6 +284,18 @@ fn page_shell_with_meta(
 <input class=\"morph-radio\" type=\"radio\" name=\"sn-morph\" id=\"morph-f4\">\
 <input class=\"morph-radio\" type=\"radio\" name=\"sn-morph\" id=\"morph-f5\">\n";
 
+    let dense_route = is_dense_route(route);
+    let body_tag = if dense_route {
+        "<body class=\"page-dense\">"
+    } else {
+        "<body>"
+    };
+    let backdrop_html = if dense_route {
+        ""
+    } else {
+        "<div class=\"page-backdrop\" aria-hidden=\"true\"></div>\n"
+    };
+
     format!(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n\
 <meta charset=\"utf-8\">\n\
@@ -306,7 +328,7 @@ fn page_shell_with_meta(
 <link rel=\"stylesheet\" href=\"{}\">\n\
 <link rel=\"stylesheet\" href=\"{}\">\n\
 <link rel=\"stylesheet\" href=\"{}\">\n\
-{extra_head}</head>\n<body>\n\
+{extra_head}</head>\n{body_tag}\n\
 <a class=\"skip-link\" href=\"#content\">Skip to content</a>\n\
 <input class=\"theme-radio\" type=\"radio\" name=\"sn-mode\" id=\"sn-mode-light\">\
 <input class=\"theme-radio\" type=\"radio\" name=\"sn-mode\" id=\"sn-mode-auto\" checked>\
@@ -316,20 +338,17 @@ fn page_shell_with_meta(
 <input class=\"density-radio\" type=\"radio\" name=\"sn-density\" id=\"density-normal\" checked>\
 <input class=\"density-radio\" type=\"radio\" name=\"sn-density\" id=\"density-comfortable\">\n\
 {}\
-<div class=\"page-backdrop\" aria-hidden=\"true\"></div>\n\
+{backdrop_html}\
 <header class=\"site-header\"><div class=\"header-inner\">\n\
 <a class=\"brand-link\" href=\"{}\"><img class=\"brand-mark\" src=\"{}\" alt=\"\" width=\"30\" height=\"30\"><span>SHULNI</span><span class=\"status-pill status-pill--info nav-pill-hide\">v{} &middot; {}</span></a>\n\
 <nav class=\"nav-primary\" aria-label=\"Primary\">{nav_links}</nav>\n\
 <div class=\"nav-actions\">\n\
-<button type=\"button\" class=\"morph-trigger\" popovertarget=\"morph-popover\" title=\"Effects\" aria-label=\"Effects\">{}<span class=\"morph-trigger-dot\" aria-hidden=\"true\"></span><span class=\"sr-only\">FX</span></button>\n\
-<button type=\"button\" class=\"density-trigger\" popovertarget=\"density-popover\" title=\"Spacing\" aria-label=\"Spacing\">{}<span class=\"sr-only\">Spacing</span></button>\n\
-<button type=\"button\" class=\"pal-trigger\" popovertarget=\"pal-popover\" title=\"Color theme\" aria-label=\"Color theme\">{}<span class=\"pal-trigger-dot\" aria-hidden=\"true\"></span><span class=\"sr-only\">Themes</span></button>\n\
 <div class=\"mode-switch\" role=\"group\" aria-label=\"Page preview color mode\">\
 <label class=\"mode-opt\" for=\"sn-mode-light\" title=\"Light mode (page preview)\">{}<span class=\"sr-only\">Light</span></label>\
 <label class=\"mode-opt\" for=\"sn-mode-auto\" title=\"Follow system theme\">{}<span class=\"sr-only\">System</span></label>\
 <label class=\"mode-opt\" for=\"sn-mode-dark\" title=\"Dark mode (page preview)\">{}<span class=\"sr-only\">Dark</span></label>\
 </div>\n\
-<label class=\"cvd-toggle\" for=\"sn-cvd\" title=\"Color vision palette (Vision)\" aria-label=\"Color vision palette\">{}<span class=\"sr-only\">Vision</span></label>\n\
+<button type=\"button\" class=\"appearance-trigger\" popovertarget=\"appearance-popover\" title=\"Appearance\" aria-label=\"Appearance\">{}<span class=\"appearance-trigger-dot\" aria-hidden=\"true\"></span><span class=\"sr-only\">Appearance</span></button>\n\
 <a class=\"nav-icon-btn\" href=\"https://github.com/Tantrh/shulni\" rel=\"noopener noreferrer\" title=\"GitHub Repository\" aria-label=\"GitHub Repository\">{}</a>\n\
 <button type=\"button\" class=\"mobile-menu-btn\" popovertarget=\"mobile-nav\" title=\"Menu\" aria-label=\"Open menu\"><svg class=\"icon\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M4 7h16M4 12h16M4 17h16\"/></svg><span class=\"sr-only\">Menu</span></button>\n\
 </div></div><div class=\"read-progress\" aria-hidden=\"true\"></div></header>\n\
@@ -341,18 +360,18 @@ fn page_shell_with_meta(
 <label class=\"mode-opt\" for=\"sn-mode-auto\">{} System</label>\
 <label class=\"mode-opt\" for=\"sn-mode-dark\">{} Dark</label>\
 </div>\
-<label class=\"cvd-toggle mobile-cvd-btn\" for=\"sn-cvd\" aria-label=\"Color vision palette\">{} Color vision palette (Vision)</label>\
+<label class=\"cvd-toggle mobile-cvd-btn\" for=\"sn-cvd\" aria-label=\"Color vision palette\">{} Color vision palette</label>\
 <div class=\"mobile-fx-block\">\
-<div class=\"density-head\"><strong>Effects</strong> <span class=\"muted\">This page only</span></div>\\
+<div class=\"density-head\"><strong>Effects</strong> <span class=\"muted\">This page only</span></div>\
 <div class=\"morph-auto-row\"><label class=\"morph-auto-pill\" for=\"morph-auto\" title=\"Auto adaptive fidelity\">Auto</label><span class=\"morph-auto-meta\">Active: <strong class=\"morph-trigger-val\"></strong></span></div>\
-<div class=\"morph-slider\" role=\"group\" aria-label=\"Morph fidelity level\">\
+<div class=\"morph-slider\" role=\"group\" aria-label=\"Visual fidelity level\">\
 <span class=\"morph-thumb\" aria-hidden=\"true\"></span>\
-<label class=\"morph-opt\" for=\"morph-f0\" title=\"F0 Plain\">F0</label>\
-<label class=\"morph-opt\" for=\"morph-f1\" title=\"F1 Solid\">F1</label>\
-<label class=\"morph-opt\" for=\"morph-f2\" title=\"F2 Flat\">F2</label>\
-<label class=\"morph-opt\" for=\"morph-f3\" title=\"F3 Balanced\">F3</label>\
-<label class=\"morph-opt\" for=\"morph-f4\" title=\"F4 Layered\">F4</label>\
-<label class=\"morph-opt\" for=\"morph-f5\" title=\"F5 Optical\">F5</label>\
+<label class=\"morph-opt\" for=\"morph-f0\" title=\"Plain\">Plain</label>\
+<label class=\"morph-opt\" for=\"morph-f1\" title=\"Solid\">Solid</label>\
+<label class=\"morph-opt\" for=\"morph-f2\" title=\"Flat\">Flat</label>\
+<label class=\"morph-opt\" for=\"morph-f3\" title=\"Balanced\">Bal</label>\
+<label class=\"morph-opt\" for=\"morph-f4\" title=\"Layered\">Layer</label>\
+<label class=\"morph-opt\" for=\"morph-f5\" title=\"Optical\">Opt</label>\
 </div>\
 </div>\
 <div class=\"mobile-density-block\">\
@@ -365,42 +384,48 @@ fn page_shell_with_meta(
 </div>\
 {}\
 </nav>\n\
-<div id=\"morph-popover\" class=\"morph-popover\" popover=\"auto\" aria-label=\"Morph fidelity level\">\n\
-<div class=\"pop-head\"><span><strong>Effects</strong> <span class=\"muted\">This page only</span></span><button type=\"button\" class=\"pop-close\" popovertarget=\"morph-popover\" popovertargetaction=\"hide\">Esc</button></div>\n\
+<div id=\"appearance-popover\" class=\"appearance-popover\" popover=\"auto\" aria-label=\"Appearance\">\n\
+<div class=\"pop-head\"><span><strong>Appearance</strong> <span class=\"muted\">This page only</span></span><button type=\"button\" class=\"pop-close\" popovertarget=\"appearance-popover\" popovertargetaction=\"hide\">Esc</button></div>\n\
+<div class=\"appearance-section appearance-section--first\">\n\
+<div class=\"density-head\"><strong>Effects</strong> <span class=\"muted\">This page only</span></div>\n\
 <div class=\"morph-auto-row\">\n\
 <label class=\"morph-auto-pill\" for=\"morph-auto\" title=\"Auto adaptive fidelity\">Auto</label>\n\
 <span class=\"morph-auto-meta\">Active: <strong class=\"morph-trigger-val\"></strong></span>\n\
 </div>\n\
-<div class=\"morph-slider\" role=\"group\" aria-label=\"Morph fidelity level\">\n\
+<div class=\"morph-slider\" role=\"group\" aria-label=\"Visual fidelity level\">\n\
 <span class=\"morph-thumb\" aria-hidden=\"true\"></span>\n\
-<label class=\"morph-opt\" for=\"morph-f0\" title=\"F0 Plain\">F0</label>\n\
-<label class=\"morph-opt\" for=\"morph-f1\" title=\"F1 Solid\">F1</label>\n\
-<label class=\"morph-opt\" for=\"morph-f2\" title=\"F2 Flat\">F2</label>\n\
-<label class=\"morph-opt\" for=\"morph-f3\" title=\"F3 Balanced\">F3</label>\n\
-<label class=\"morph-opt\" for=\"morph-f4\" title=\"F4 Layered\">F4</label>\n\
-<label class=\"morph-opt\" for=\"morph-f5\" title=\"F5 Optical\">F5</label>\n\
+<label class=\"morph-opt\" for=\"morph-f0\" title=\"Plain\">Plain</label>\n\
+<label class=\"morph-opt\" for=\"morph-f1\" title=\"Solid\">Solid</label>\n\
+<label class=\"morph-opt\" for=\"morph-f2\" title=\"Flat\">Flat</label>\n\
+<label class=\"morph-opt\" for=\"morph-f3\" title=\"Balanced\">Bal</label>\n\
+<label class=\"morph-opt\" for=\"morph-f4\" title=\"Layered\">Layer</label>\n\
+<label class=\"morph-opt\" for=\"morph-f5\" title=\"Optical\">Opt</label>\n\
 </div>\n\
 <p class=\"morph-caption\">\n\
-<span class=\"morph-cap morph-cap--auto\">Auto (default) adapts to system motion, contrast, color gamut, and display capabilities.</span>\n\
-<span class=\"morph-cap morph-cap--f0\">F0 Plain uses monospace wireframe with 0 px corners, dashed borders, and zero motion.</span>\n\
-<span class=\"morph-cap morph-cap--f1\">F1 Solid uses static flat recessed panels with zero backdrop blur.</span>\n\
-<span class=\"morph-cap morph-cap--f2\">F2 Flat uses crisp solid surfaces, 1 px hairlines, zero blur, and zero shadows.</span>\n\
-<span class=\"morph-cap morph-cap--f3\">F3 Balanced keeps subtle depth with static borders.</span>\n\
-<span class=\"morph-cap morph-cap--f4\">F4 Layered unlocks frosted glass cards, Display-P3 accents, and a finite 280 ms settle pass.</span>\n\
-<span class=\"morph-cap morph-cap--f5\">F5 Optical unlocks specular glass, HDR/P3 highlights, radiant auras, and full visual fidelity.</span>\n\
+<span class=\"morph-cap morph-cap--auto\">Auto adapts to system motion, contrast, color gamut, and display capabilities.</span>\n\
+<span class=\"morph-cap morph-cap--f0\">Plain uses monospace wireframe with 0 px corners, dashed borders, and zero motion.</span>\n\
+<span class=\"morph-cap morph-cap--f1\">Solid uses static flat recessed panels with zero backdrop blur.</span>\n\
+<span class=\"morph-cap morph-cap--f2\">Flat uses crisp solid surfaces, 1 px hairlines, zero blur, and zero shadows.</span>\n\
+<span class=\"morph-cap morph-cap--f3\">Balanced keeps subtle depth with static borders.</span>\n\
+<span class=\"morph-cap morph-cap--f4\">Layered unlocks frosted glass cards, Display-P3 accents, and a finite 280 ms settle pass.</span>\n\
+<span class=\"morph-cap morph-cap--f5\">Optical unlocks specular glass, HDR/P3 highlights, radiant auras, and full visual fidelity.</span>\n\
 </p>\n\
-<a class=\"morph-pop-link\" href=\"{}\">Morph Fidelity Showcase &rarr;</a>\n\
 </div>\n\
-<div id=\"density-popover\" class=\"density-popover\" popover=\"auto\" aria-label=\"Spacing density\">\n\
-<div class=\"pop-head\"><span><strong>Spacing</strong> <span class=\"muted\">This page only</span></span><button type=\"button\" class=\"pop-close\" popovertarget=\"density-popover\" popovertargetaction=\"hide\">Esc</button></div>\n\
-<div class=\"density-slider\" role=\"group\" aria-label=\"Spacing density\">\
-<label class=\"density-opt\" for=\"density-compact\" title=\"Compact spacing\">Compact</label>\
-<label class=\"density-opt\" for=\"density-normal\" title=\"Normal spacing\">Normal</label>\
-<label class=\"density-opt\" for=\"density-comfortable\" title=\"Comfortable spacing\">Comfortable</label>\
+<div class=\"appearance-section\">\n\
+<div class=\"density-head\"><strong>Spacing</strong> <span class=\"muted\">This page only</span></div>\n\
+<div class=\"density-slider\" role=\"group\" aria-label=\"Spacing density\">\n\
+<label class=\"density-opt\" for=\"density-compact\" title=\"Compact spacing\">Compact</label>\n\
+<label class=\"density-opt\" for=\"density-normal\" title=\"Normal spacing\">Normal</label>\n\
+<label class=\"density-opt\" for=\"density-comfortable\" title=\"Comfortable spacing\">Comfortable</label>\n\
 </div>\n\
 <p class=\"morph-caption\">Adjust card padding, grid gaps, and vertical section rhythm on this page only.</p>\n\
 </div>\n\
 {}\
+<div class=\"appearance-section\">\n\
+<label class=\"cvd-toggle appearance-cvd-btn\" for=\"sn-cvd\" aria-label=\"Color vision palette\">{} Color vision palette</label>\n\
+<a class=\"morph-pop-link\" href=\"{}\">Visual Fidelity Showcase &rarr;</a>\n\
+</div>\n\
+</div>\n\
 <main id=\"content\"><div class=\"container\">\n<!--email_off-->\n{body_html}\n<!--/email_off-->\n</div></main>\n\
 <footer class=\"site-footer\"><!--email_off--><div class=\"footer-cols\">\
 <div class=\"footer-col\"><h4>Shulni</h4><ul>\
@@ -465,21 +490,19 @@ fn page_shell_with_meta(
         html_escape(&ctx.resolver.asset("brand/icon.jpg")),
         html_escape(ctx.version),
         html_escape(ctx.nav_maturity),
-        icon("sparkles"),
-        icon("sliders"),
-        icon("palette"),
         icon("sun"),
         icon("monitor"),
         icon("moon"),
-        icon("eye"),
+        icon("sliders"),
         icon("github"),
         icon("sun"),
         icon("monitor"),
         icon("moon"),
         icon("eye"),
         crate::theme::community_theme_mobile_block(),
+        crate::theme::community_theme_section(),
+        icon("eye"),
         html_escape(&ctx.resolver.href("/showcase/")),
-        crate::theme::community_theme_popover(),
         html_escape(&ctx.resolver.href("/")),
         html_escape(&ctx.resolver.href("/waves/")),
         html_escape(&ctx.resolver.href("/reference/")),
@@ -1759,32 +1782,31 @@ fn render_home(
         "<section class=\"home-band hero-band\" data-band=\"1\">\n\
 <div class=\"hero-bg\" aria-hidden=\"true\"></div>\n\
 <div class=\"hero-center\">\n\
-<img class=\"hero-mark\" src=\"{}\" alt=\"Shulni 3D Foundry emblem\" width=\"72\" height=\"72\">\n\
+<img class=\"hero-mark\" src=\"{}\" alt=\"Shulni 3D Foundry emblem\" width=\"48\" height=\"48\">\n\
 <div class=\"hero-badge\"><span class=\"beacon-dot\"></span><span>SHULNI</span><span class=\"hero-sep\" aria-hidden=\"true\">&middot;</span><span>SYSTEMS &amp; UI LANGUAGE</span><span class=\"hero-sep\" aria-hidden=\"true\">&middot;</span><span>v{}</span><span class=\"hero-sep\" aria-hidden=\"true\">&middot;</span><span>{}</span></div>\n\
 <h1 class=\"gradient-text\">{}</h1>\n\
 <p class=\"lead\">{}</p>\n\
 <div class=\"btn-row\">\
 <a class=\"btn btn-primary\" href=\"#quick-start\">{} Quick Start {}</a>\
 <a class=\"btn\" href=\"{}\">{} Inspect Compiled Examples</a>\
-<a class=\"btn\" href=\"{third_cta_href}\">{third_cta_label}</a>\
 </div>\n\
-<div class=\"cli-strip\">\
-<div class=\"cli-strip-head\"><span class=\"cli-strip-label\">Select command</span><span class=\"cli-strip-note\">Source build &middot; Rust stable required</span></div>\
-<pre class=\"cli-strip-pre\"><code>cargo run -p srx-sn -- check probes/blood/main.sn</code></pre>\
-</div>\n\
-<div class=\"forge-beam\"><div class=\"stage-card\">\
+<div class=\"forge-beam\"><div class=\"stage-shell\">\
 <input class=\"tab-radio\" type=\"radio\" name=\"hs\" id=\"hs-1\" checked>\
 <input class=\"tab-radio\" type=\"radio\" name=\"hs\" id=\"hs-2\">\
 <input class=\"tab-radio\" type=\"radio\" name=\"hs\" id=\"hs-3\">\
 <input class=\"tab-radio\" type=\"radio\" name=\"hs\" id=\"hs-4\">\
-<div class=\"stage-bar\">\
-<div class=\"stage-meta\"><div class=\"stage-dots\"><span class=\"stage-dot stage-dot--a\"></span><span class=\"stage-dot stage-dot--b\"></span><span class=\"stage-dot stage-dot--c\"></span></div><span class=\"status-pill status-pill--accent stage-maturity\">Prototype &middot; v{hero_ver} Pre-GA</span></div>\
+<div class=\"stage-topbar\">\
+<div class=\"cli-strip cli-strip--docked\">\
+<span class=\"cli-strip-label sr-only\">Select command</span>\
+<pre class=\"cli-strip-pre\"><code>cargo run -p srx-sn -- check probes/blood/main.sn</code></pre>\
+</div>\
 <div class=\"stage-tabs\">\
 <label class=\"stage-tab\" for=\"hs-1\">Shulni Source</label>\
 <label class=\"stage-tab\" for=\"hs-2\">edit-CAS Sidecar</label>\
 <label class=\"stage-tab\" for=\"hs-3\">Emitted ISO C11</label>\
 <label class=\"stage-tab\" for=\"hs-4\">Effect Row</label>\
 </div></div>\
+<div class=\"stage-panes\">\
 <div class=\"stage-pane stage-pane-1\">{blood_sn}</div>\
 <div class=\"stage-pane stage-pane-2\">{blood_sidecar}</div>\
 <div class=\"stage-pane stage-pane-3\">{blood_c11}</div>\
@@ -1809,8 +1831,19 @@ fn render_home(
 <div class=\"pop-head\"><strong>How Shulni Effect Rows Work</strong><button type=\"button\" class=\"pop-close\" popovertarget=\"pop-sn-effects\" popovertargetaction=\"hide\">Esc</button></div>\
 <p>Every public function lists its exact capabilities inside <code>! {{ ... }}</code>. Reviewers and local agents see immediately whether a patch touches I/O, timers, arenas, or secret keys.</p>\
 </div></div></div>\
-<p class=\"stage-note\">Build-time verified snapshot from the Shulni compiler. {runtime_note}</p>\
+</div>\
+<div class=\"stage-note-row\"><p class=\"stage-note\">Build-time verified snapshot from the Shulni compiler. {runtime_note}</p><span class=\"status-pill status-pill--accent stage-maturity\">Prototype &middot; v{hero_ver} Pre-GA</span></div>\
 </div></div>\n\
+</div>\n\
+<div class=\"hero-lanes\">\
+<a class=\"card-link\" href=\"{waves_href}\"><div><div class=\"eyebrow\">LANE 01 &middot; COMPILE</div><h3>ISO C11 &amp; WASI 0.3</h3><p class=\"muted\">Inspect verified Wave modules lowered with byte-exact ABI headers.</p></div><span class=\"card-foot\">Browse /waves/ &rarr;</span></a>\
+<a class=\"card-link\" href=\"{gates_href}\"><div><div class=\"eyebrow\">LANE 02 &middot; VERIFY</div><h3>Contracts &amp; Gates</h3><p class=\"muted\">Review measured G0, G2, and G5 receipts plus rejection proofs.</p></div><span class=\"card-foot\">Open /gates/ &rarr;</span></a>\
+<a class=\"card-link\" href=\"{third_cta_href}\"><div><div class=\"eyebrow\">LANE 03 &middot; TRY</div><h3>{third_cta_label}</h3><p class=\"muted\">Explore interactive language checks and drills right in the browser.</p></div><span class=\"card-foot\">Launch &rarr;</span></a>\
+</div>\n\
+<div class=\"hero-sublink\">\
+<a href=\"{third_cta_href}\">{third_cta_label} &rarr;</a>\
+<a href=\"{docs_href}\">Read Docs &rarr;</a>\
+<a href=\"{ref_href}\">Language Reference &rarr;</a>\
 </div>\n\
 <div class=\"telemetry-rail\"><div class=\"rail-grid\">\
 <div class=\"rail-cell\"><span class=\"rail-num\">{}</span><span class=\"rail-lbl\">Workspace Crates</span></div>\
@@ -2130,21 +2163,23 @@ fn render_wave_module_page(
 <span>Max Frame: <strong>{} B</strong></span>\
 <span>Effects: <code>{}</code></span>\
 </div>\n\
-<div class=\"stage-card\">\
+<div class=\"stage-shell\">\
 <input class=\"tab-radio\" type=\"radio\" name=\"wv\" id=\"wv-1\" checked>\
 <input class=\"tab-radio\" type=\"radio\" name=\"wv\" id=\"wv-2\">\
 <input class=\"tab-radio\" type=\"radio\" name=\"wv\" id=\"wv-3\">\
 <input class=\"tab-radio\" type=\"radio\" name=\"wv\" id=\"wv-4\">\
-<div class=\"stage-bar\"><div class=\"stage-tabs\">\
+<div class=\"stage-topbar\"><div class=\"stage-tabs\">\
 <label class=\"stage-tab\" for=\"wv-1\">Shulni Source</label>\
 <label class=\"stage-tab\" for=\"wv-2\">ISO C11 (.c)</label>\
 <label class=\"stage-tab\" for=\"wv-3\">ABI Header (.h)</label>\
 <label class=\"stage-tab\" for=\"wv-4\">Map &amp; Sidecar</label>\
 </div><span class=\"muted\">SHA-256: <code>{}</code></span></div>\
+<div class=\"stage-panes\">\
 <div class=\"stage-pane stage-pane-1\">{sn_html}</div>\
 <div class=\"stage-pane stage-pane-2\">{c11_html}</div>\
 <div class=\"stage-pane stage-pane-3\">{h_html}</div>\
 <div class=\"stage-pane stage-pane-4\">{map_html}</div>\
+</div>\
 </div>\n\
 <nav class=\"doc-pager\" aria-label=\"Module pagination\">{prev_link}{next_link}</nav>\n",
         resolver.href("/"),

@@ -248,16 +248,16 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         .find("</div></div><div class=\"read-progress\"")
         .ok_or("missing end of .nav-actions")?;
     let nav_slice = &home_html[nav_start..nav_start + nav_end];
-    assert!(nav_slice.contains("<span class=\"sr-only\">FX</span>"));
-    assert!(nav_slice.contains("density-trigger"));
-    assert!(nav_slice.contains("<span class=\"sr-only\">Spacing</span>"));
+    assert!(nav_slice.contains("class=\"mode-switch\""));
+    assert!(nav_slice.contains("class=\"appearance-trigger\""));
+    assert!(nav_slice.contains("popovertarget=\"appearance-popover\""));
+    assert!(nav_slice.contains("class=\"nav-icon-btn\""));
     assert!(nav_slice.contains("title=\"Follow system theme\""));
     assert!(nav_slice.contains("<span class=\"sr-only\">System</span>"));
-    assert!(nav_slice.contains("<span class=\"sr-only\">Vision</span>"));
-    assert!(!nav_slice.contains("<span>FX</span>"));
-    assert!(!nav_slice.contains("<span>Density</span>"));
-    assert!(!nav_slice.contains("<span>Vision</span>"));
-    assert!(!nav_slice.contains("density-trigger-val"));
+    assert!(!nav_slice.contains("morph-trigger"));
+    assert!(!nav_slice.contains("density-trigger"));
+    assert!(!nav_slice.contains("pal-trigger"));
+    assert!(!nav_slice.contains("cvd-toggle"));
     assert!(!nav_slice.contains("style=\""));
     assert!(
         home_html.contains(
@@ -386,10 +386,16 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
             "primary nav must exclude {removed}"
         );
     }
-    assert!(home_html.contains("<span class=\"sr-only\">Vision</span>"));
     assert!(home_html.contains("aria-label=\"Color vision palette\""));
     assert!(!home_html.contains("<span>CVD</span>"));
     assert!(home_html.contains("class=\"hero-bg\""));
+    assert!(home_html.contains("class=\"hero-lanes\""));
+    assert!(home_html.contains("class=\"hero-sublink\""));
+    assert!(!home_html.contains("class=\"stage-card\""));
+    assert!(!home_html.contains("class=\"stage-bar\""));
+    assert!(home_html.contains("class=\"stage-shell\""));
+    assert!(home_html.contains("class=\"stage-topbar\""));
+    assert!(home_html.contains("class=\"stage-panes\""));
     assert!(
         home_html.contains("rel=\"preload\" as=\"image\" href=\"/assets/brand/foundry-hero.jpg")
     );
@@ -948,29 +954,31 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
     let index = fs::read_to_string(out.join("index.html")).map_err(|e| e.to_string())?;
     assert!(index.contains("name=\"sn-morph\""));
     assert!(index.contains("id=\"morph-auto\" checked"));
-    assert!(index.contains("id=\"morph-popover\""));
-    assert!(index.contains("popovertarget=\"morph-popover\""));
-    assert!(index.contains("id=\"density-popover\""));
-    assert!(index.contains("popovertarget=\"density-popover\""));
-    assert!(index.contains("class=\"density-trigger\""));
+    assert!(index.contains("id=\"appearance-popover\""));
+    assert!(index.contains("popovertarget=\"appearance-popover\""));
+    assert!(index.contains("class=\"appearance-trigger\""));
+    assert!(!index.contains("id=\"morph-popover\""));
+    assert!(!index.contains("id=\"density-popover\""));
+    assert!(!index.contains("id=\"pal-popover\""));
     let pop_start = index
-        .find("id=\"morph-popover\"")
-        .ok_or("missing #morph-popover")?;
+        .find("id=\"appearance-popover\"")
+        .ok_or("missing #appearance-popover")?;
     let pop_end = index[pop_start..]
-        .find("</div>\n<div id=\"density-popover\"")
-        .ok_or("missing end of #morph-popover")?;
-    let pop_slice = &index[pop_start..pop_start + pop_end];
-    assert!(!pop_slice.contains("for=\"density-compact\""));
-    let dpop_start = index
-        .find("id=\"density-popover\"")
-        .ok_or("missing #density-popover")?;
-    let dpop_end = index[dpop_start..]
         .find("</div>\n<main")
-        .ok_or("missing end of #density-popover")?;
-    let dpop_slice = &index[dpop_start..dpop_start + dpop_end];
-    assert!(dpop_slice.contains("for=\"density-compact\""));
-    assert!(dpop_slice.contains("for=\"density-normal\""));
-    assert!(dpop_slice.contains("for=\"density-comfortable\""));
+        .ok_or("missing end of #appearance-popover")?;
+    let pop_slice = &index[pop_start..pop_start + pop_end];
+    assert!(pop_slice.contains("for=\"density-compact\""));
+    assert!(pop_slice.contains("for=\"density-normal\""));
+    assert!(pop_slice.contains("for=\"density-comfortable\""));
+    assert!(pop_slice.contains("for=\"morph-f5\""));
+    assert!(pop_slice.contains("for=\"pal-default\""));
+    assert!(pop_slice.contains("for=\"sn-cvd\""));
+    for internal in ["F0", "F1", "F2", "F3", "F4", "F5", "SEAM-04"] {
+        assert!(
+            !pop_slice.contains(internal),
+            "#appearance-popover must not expose internal ID {internal}"
+        );
+    }
     let mnav_start = index
         .find("id=\"mobile-nav\"")
         .ok_or("missing #mobile-nav")?;
@@ -980,6 +988,12 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
     let mnav_slice = &index[mnav_start..mnav_start + mnav_end];
     assert!(mnav_slice.contains("for=\"morph-f5\""));
     assert!(mnav_slice.contains("for=\"density-compact\""));
+    for internal in ["F0", "F1", "F2", "F3", "F4", "F5", "SEAM-04"] {
+        assert!(
+            !mnav_slice.contains(internal),
+            "#mobile-nav must not expose internal ID {internal}"
+        );
+    }
     assert!(index.contains("morph-pop-link"));
     assert!(!index.contains("assets/prefs.js"));
     assert!(index.contains("This page only"));
@@ -1000,11 +1014,50 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
     assert!(css.contains("--sn-r-sm: 2px"));
     assert!(css.contains("color-mix(in srgb, var(--sn-panel) 88%, transparent)"));
     assert!(css.contains("clip-path: inset(50%);"));
+    assert!(css.contains("main .alert { border-left: 4px solid var(--sn-info);"));
+    assert!(css.contains(".page-dense .page-backdrop { display: none; background-image: none; }"));
+    assert!(css.contains("background-image: none;\n  background-color: var(--sn-bg);"));
     assert!(index.contains("Prototype &middot; v0.0.1 Pre-GA"));
-    assert!(index.contains("class=\"cli-strip\""));
+    assert!(index.contains("class=\"cli-strip cli-strip--docked\""));
     assert!(index.contains("Select command"));
     assert!(index.contains("cargo run -p srx-sn -- check probes/blood/main.sn"));
     assert!(index.contains("class=\"proof-receipt\""));
+    let hero_btn_start = index
+        .find("class=\"hero-center\"")
+        .and_then(|s| index[s..].find("<div class=\"btn-row\">").map(|o| s + o))
+        .ok_or("missing hero .btn-row")?;
+    let hero_btn_end = index[hero_btn_start..]
+        .find("</div>")
+        .ok_or("unclosed hero .btn-row")?;
+    let hero_btns = &index[hero_btn_start..hero_btn_start + hero_btn_end];
+    assert_eq!(
+        hero_btns.matches("<a ").count(),
+        2,
+        "hero .btn-row must contain exactly 2 CTAs: {hero_btns}"
+    );
+    let hero_lead_start = index
+        .find("class=\"hero-center\"")
+        .and_then(|s| index[s..].find("<p class=\"lead\">").map(|o| s + o + 16))
+        .ok_or("missing hero .lead")?;
+    let hero_lead_end = index[hero_lead_start..]
+        .find("</p>")
+        .ok_or("unclosed hero .lead")?;
+    let hero_lead = index[hero_lead_start..hero_lead_start + hero_lead_end].trim();
+    assert_eq!(
+        hero_lead.matches(". ").count(),
+        0,
+        "hero lead must be 1 sentence: {hero_lead}"
+    );
+    assert!(
+        hero_lead.split_whitespace().count() <= 22,
+        "hero lead exceeds 22 words: {hero_lead}"
+    );
+    let docs_html = fs::read_to_string(out.join("docs/index.html")).map_err(|e| e.to_string())?;
+    assert!(docs_html.contains("class=\"page-dense\""));
+    assert!(!docs_html.contains("class=\"page-backdrop\""));
+    let waves_html = fs::read_to_string(out.join("waves/index.html")).map_err(|e| e.to_string())?;
+    assert!(waves_html.contains("class=\"page-dense\""));
+    assert!(!waves_html.contains("class=\"page-backdrop\""));
     assert!(!index.contains("Copy command"));
     assert!(css.contains("animation: orbit-beam 280ms ease-out 1"));
     assert!(!css.contains("orbit-beam 5.5s linear infinite"));
@@ -1476,10 +1529,9 @@ fn minimal_opencode_default_f2_and_density_modes_on_shulni_site() -> Result<(), 
         let index = fs::read_to_string(out.join("index.html")).map_err(|e| e.to_string())?;
         assert!(index.contains("name=\"sn-morph\""));
         assert!(index.contains("id=\"morph-auto\" checked"));
-        assert!(index.contains("id=\"morph-popover\""));
-        assert!(index.contains("popovertarget=\"morph-popover\""));
-        assert!(index.contains("id=\"density-popover\""));
-        assert!(index.contains("class=\"density-trigger\""));
+        assert!(index.contains("id=\"appearance-popover\""));
+        assert!(index.contains("popovertarget=\"appearance-popover\""));
+        assert!(index.contains("class=\"appearance-trigger\""));
         assert!(index.contains("name=\"sn-density\""));
         assert!(index.contains("id=\"density-compact\""));
         assert!(index.contains("id=\"density-normal\" checked"));

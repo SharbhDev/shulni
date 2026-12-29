@@ -695,6 +695,7 @@ pub fn verify_site_all(
                 path.display()
             )));
         }
+        verify_m4_html_invariants(path, &rel_out, &html)?;
         if target == SiteTarget::GhPages
             && (!lower.contains("http-equiv=\"content-security-policy\"")
                 || !lower.contains("script-src 'none'"))
@@ -2013,10 +2014,13 @@ fn verify_top_level_css_assets(
                 check_duplicate_keyframes_into(&path, &css, &mut seen_keyframes)?;
                 let gz_len = deterministic_gzip_len(css.as_bytes())?;
                 match stem {
-                    "site" if gz_len > SITE_CSS_GZIP_HARD_CAP => {
-                        return Err(SiteError::BudgetExceeded(format!(
-                            "assets/{name} gzip size {gz_len} B exceeds {SITE_CSS_GZIP_HARD_CAP} B cap."
-                        )));
+                    "site" => {
+                        if gz_len > SITE_CSS_GZIP_HARD_CAP {
+                            return Err(SiteError::BudgetExceeded(format!(
+                                "assets/{name} gzip size {gz_len} B exceeds {SITE_CSS_GZIP_HARD_CAP} B cap."
+                            )));
+                        }
+                        verify_m4_site_css_invariants(&path, &css)?;
                     }
                     "nx" => {
                         nx_css_count += 1;
@@ -2178,7 +2182,7 @@ mod p0_tests {
         let _ = fs::remove_dir_all(&dir);
         assert!(fs::create_dir_all(&assets).is_ok());
 
-        let css_a = b"body{color:#000}\n";
+        let css_a = b"body{color:#000}main .alert{border-left:4px solid var(--sn-info);}\n";
         let hash_a = crate::sha256_hex12(css_a);
         let ok_file = assets.join(format!("site.{hash_a}.css"));
         assert!(fs::write(&ok_file, css_a).is_ok());
@@ -2580,7 +2584,7 @@ mod tests {
         fs::remove_file(assets.join("site.0123456789ab.css")).map_err(|e| e.to_string())?;
 
         // Duplicate @keyframes across two valid hashed CSS files must be rejected.
-        let css_a = "@keyframes shared-spin { from { opacity: 0; } to { opacity: 1; } }\n";
+        let css_a = "@keyframes shared-spin { from { opacity: 0; } to { opacity: 1; } } main .alert{border-left:4px solid var(--sn-info);}\n";
         let css_b = "@keyframes shared-spin { from { opacity: 1; } to { opacity: 0; } }\n";
         let name_a = format!("site.{}.css", crate::sha256_hex12(css_a.as_bytes()));
         let name_b = format!("themes.{}.css", crate::sha256_hex12(css_b.as_bytes()));
@@ -2982,6 +2986,123 @@ pub fn verify_tier1_no_executable_scripts(path: &Path, html: &str) -> Result<(),
     if lower.contains("<script") {
         return Err(SiteError::SecurityViolation(format!(
             "{}: forbidden executable or non-canonical <script> tag detected.",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn is_dense_rel_out(rel_out: &str) -> bool {
+    rel_out.starts_with("docs/")
+        || rel_out.starts_with("tools/")
+        || rel_out.starts_with("crates/")
+        || rel_out.starts_with("waves/")
+        || rel_out.starts_with("gates/")
+        || rel_out.starts_with("reference/")
+        || rel_out.starts_with("matrix/")
+}
+
+fn html_has_class_token(html: &str, token: &str) -> bool {
+    let mut rest = html;
+    while let Some(pos) = rest.find("class=\"") {
+        let after = &rest[pos + 7..];
+        let Some(end) = after.find('"') else {
+            break;
+        };
+        if after[..end].split_whitespace().any(|c| c == token) {
+            return true;
+        }
+        rest = &after[end + 1..];
+    }
+    false
+}
+
+fn verify_m4_html_invariants(path: &Path, rel_out: &str, html: &str) -> Result<(), SiteError> {
+    for class_tok in [
+        "btn--primary",
+        "ade-stage",
+        "ade-topbar",
+        "ade-tab",
+        "stage-frame",
+        "cli-strip-lbl",
+        "cli-label",
+        "stage-card",
+        "stage-bar",
+    ] {
+        if html_has_class_token(html, class_tok) {
+            return Err(SiteError::SecurityViolation(format!(
+                "{}: dangling legacy class '{class_tok}' detected.",
+                path.display()
+            )));
+        }
+    }
+    for attr_tok in [
+        "id=\"main\"",
+        "id=\"morph-popover\"",
+        "id=\"density-popover\"",
+        "id=\"pal-popover\"",
+    ] {
+        if html.contains(attr_tok) {
+            return Err(SiteError::SecurityViolation(format!(
+                "{}: dangling legacy selector token '{attr_tok}' detected.",
+                path.display()
+            )));
+        }
+    }
+    if is_dense_rel_out(rel_out) && html.contains("class=\"page-backdrop\"") {
+        return Err(SiteError::SecurityViolation(format!(
+            "{}: dense subpage '{rel_out}' must not emit .page-backdrop.",
+            path.display()
+        )));
+    }
+    if let Some(start) = html.find("id=\"appearance-popover\"")
+        && let Some(end) = html[start..].find("</div>\n<main")
+    {
+        let pop = &html[start..start + end];
+        for internal in ["F0", "F1", "F2", "F3", "F4", "F5", "SEAM-04"] {
+            if pop.contains(internal) {
+                return Err(SiteError::SecurityViolation(format!(
+                    "{}: #appearance-popover exposes internal ID '{internal}'.",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn verify_m4_site_css_invariants(path: &Path, css: &str) -> Result<(), SiteError> {
+    for legacy in [
+        ".btn--primary",
+        ".ade-stage",
+        ".ade-topbar",
+        ".ade-tab",
+        ".stage-frame",
+        ".cli-strip-lbl",
+        ".cli-label",
+        ".stage-card",
+        ".stage-bar",
+        ".pal-trigger",
+        ".pal-popover",
+        ".morph-trigger:",
+        ".morph-trigger ",
+        ".morph-popover",
+        ".density-trigger",
+        ".density-popover",
+        "#main",
+    ] {
+        if css.contains(legacy) {
+            return Err(SiteError::SecurityViolation(format!(
+                "{}: dangling legacy CSS selector '{legacy}' detected.",
+                path.display()
+            )));
+        }
+    }
+    if !css.contains("main .alert{border-left:4px solid")
+        && !css.contains("main .alert { border-left: 4px solid")
+    {
+        return Err(SiteError::SecurityViolation(format!(
+            "{}: missing higher-specificity main .alert border-left accent rule.",
             path.display()
         )));
     }
