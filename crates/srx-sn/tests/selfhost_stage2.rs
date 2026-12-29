@@ -5,19 +5,59 @@
 //! `Backend Tier 2` (`wasm32` / `WASI 0.3`), asserts identical `(code, out_len, m61_digest)`
 //! across all 66 samples, compiles & executes the
 //! emitted ISO C11 output under strict `-std=c11 -pedantic-errors -Wall -Wextra -Werror`, and
-//! self-compiles verbatim `lex.sn` core functions, 60 repository `.sn` files (including
-//! 100% of all 5 stdlib crates: full `stdlib/sn-base/src/*.sn` (7/7), full `stdlib/sn-sys/src/*.sn` (5/5),
-//! full `stdlib/sn-bridge/src/*.sn` (4/4), full `stdlib/sharbh-core/src/*.sn` (8/8),
-//! full `stdlib/prangri-core/src/*.sn` (11/11), `tools/sn-verify/src/*.sn` (6/6),
-//! `compiler/srx-sn/src/*.sn` (4/4), `tools/sn-cli/src/main.sn` (1/1),
-//! and `wave4/stage2/*.sn` (5/5)), plus the full 4-module `lex.sn + parse.sn + check.sn + emit.sn`
-//! compiler with deterministic SHA-256, byte-exact Stage 1 vs Stage 2 `emit_c11_buf` parity,
-//! and a `Stage 2a -> Stage 2b == Stage 2c` bootstrap fixed point.
+//! self-compiles verbatim `lex.sn` core functions, 67/67 (100%) repository `.sn` files (including
+//! 63 self-compiled and executed files: 100% of all 5 stdlib crates — `stdlib/sn-base/src/*.sn` (7/7),
+//! `stdlib/sn-sys/src/*.sn` (5/5), `stdlib/sn-bridge/src/*.sn` (4/4),
+//! `stdlib/sharbh-core/src/*.sn` (8/8), `stdlib/prangri-core/src/*.sn` (11/11) — plus
+//! `tools/sn-verify/src/*.sn` (6/6), `compiler/srx-sn/src/*.sn` (4/4), `tools/sn-cli/src/main.sn` (1/1),
+//! `probes/` and `wave1/`/`wave3/` (5/5), `wave4/stage2/*.sn` (5/5), `learn/katas/*/solution/main.sn` (3/3),
+//! and the 4 compiler modules `wave4/selfhost/src/{lex,parse,check,emit}.sn`; 3/3
+//! `learn/katas/*/starter/main.sn` deterministically rejected with exact `ERR_*` codes; and
+//! `wave4/selfhost/src/lib.sn` verified via Tier 1 C11+UBSan & Tier 2 WASM parity), plus the full
+//! 4-module `lex.sn + parse.sn + check.sn + emit.sn` compiler with deterministic SHA-256,
+//! byte-exact Stage 1 vs Stage 2 `emit_c11_buf` parity, a `Stage 2a -> Stage 2b == Stage 2c`
+//! bootstrap fixed point, and a repo-wide `.sn` coverage completeness guard.
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+fn collect_repo_sn_files_inner(
+    root: &Path,
+    dir: &Path,
+    out: &mut BTreeSet<String>,
+) -> Result<(), String> {
+    let entries = fs::read_dir(dir).map_err(|e| format!("read_dir {}: {e}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("dir entry in {}: {e}", dir.display()))?;
+        let path = entry.path();
+        let ft = entry
+            .file_type()
+            .map_err(|e| format!("file_type {}: {e}", path.display()))?;
+        if ft.is_dir() {
+            let name = entry.file_name();
+            if name == ".git" || name == "target" || name == ".srx" {
+                continue;
+            }
+            collect_repo_sn_files_inner(root, &path, out)?;
+        } else if ft.is_file() && path.extension().and_then(|s| s.to_str()) == Some("sn") {
+            let rel = path
+                .strip_prefix(root)
+                .map_err(|e| format!("strip_prefix {}: {e}", path.display()))?;
+            out.insert(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    Ok(())
+}
+
+fn collect_repo_sn_files(root: &Path) -> Result<BTreeSet<String>, String> {
+    let mut out = BTreeSet::new();
+    collect_repo_sn_files_inner(root, root, &mut out)?;
+    Ok(out)
+}
 
 fn temp_dir(label: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -5475,6 +5515,17 @@ int main(int argc, char **argv) {
         true,
     )?;
 
+    let covered_sn_files: RefCell<BTreeSet<String>> = RefCell::new(BTreeSet::new());
+    let record_covered = |path: &Path| -> Result<(), String> {
+        let rel = path
+            .strip_prefix(&repo_root)
+            .map_err(|e| format!("strip_prefix {}: {e}", path.display()))?;
+        covered_sn_files
+            .borrow_mut()
+            .insert(rel.to_string_lossy().replace('\\', "/"));
+        Ok(())
+    };
+
     let run_full_crate_with_harness = |label: &str,
                                        mods: &[(&str, PathBuf)],
                                        root_path: &std::path::Path,
@@ -5482,10 +5533,12 @@ int main(int argc, char **argv) {
      -> Result<(), String> {
         let mut combined = String::new();
         for (mod_name, path) in mods {
+            record_covered(path)?;
             let src =
                 fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
             combined.push_str(&format!("mod {mod_name} {{\n{src}\n}}\n\n"));
         }
+        record_covered(root_path)?;
         let root_src = fs::read_to_string(root_path)
             .map_err(|e| format!("read {}: {e}", root_path.display()))?;
         combined.push_str(&root_src);
@@ -5709,6 +5762,7 @@ int main(void) {
 
     let run_single_file =
         |label: &str, path: &std::path::Path, harness_src: &str| -> Result<(), String> {
+            record_covered(path)?;
             let src_bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
             let in_path = out_dir.join(format!("single_{label}.sn"));
             let c1 = out_dir.join(format!("single_{label}_1.c"));
@@ -5763,6 +5817,35 @@ int main(void) {
                 exec.status.code(),
                 String::from_utf8_lossy(&exec.stderr)
             );
+            Ok(())
+        };
+
+    let run_single_file_expect_err =
+        |label: &str, path: &std::path::Path, expected_rc: u32| -> Result<(), String> {
+            record_covered(path)?;
+            let src_bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+            let in_path = out_dir.join(format!("single_{label}.sn"));
+            let c1 = out_dir.join(format!("single_{label}_1.c"));
+            let c2 = out_dir.join(format!("single_{label}_2.c"));
+            fs::write(&in_path, &src_bytes).map_err(|e| e.to_string())?;
+            let needle = format!("rc={expected_rc} ovf=0");
+            for out_p in [&c1, &c2] {
+                let run = Command::new(&host_bin)
+                    .arg(&in_path)
+                    .arg(out_p)
+                    .output()
+                    .map_err(|e| format!("run host stage2 on single {label}: {e}"))?;
+                let stderr = String::from_utf8_lossy(&run.stderr);
+                assert!(
+                    !run.status.success(),
+                    "expected rejection ({needle}) for single {label}, got success"
+                );
+                assert!(
+                    stderr.contains(&needle),
+                    "single {label} expected stderr containing `{needle}`, got ({:?}): {stderr}",
+                    run.status.code()
+                );
+            }
             Ok(())
         };
 
@@ -5889,6 +5972,102 @@ int main(void) {
         !fn_cases.contains("            }\n            sn_done = 1u;"),
         "unexpected unreachable trailing sn_done after exhaustive if/else:\n{fn_cases}"
     );
+
+    run_single_file(
+        "kata_01_effect_leak_solution",
+        &repo_root.join("learn/katas/01-effect-leak/solution/main.sn"),
+        r#"
+#include <stdint.h>
+static uint32_t g_pings = 0u;
+void emit_ping(void) { g_pings += 1u; }
+void sn_run_probe(void);
+int main(void) {
+    sn_run_probe();
+    return g_pings == 1u ? 0 : 1;
+}
+"#,
+    )?;
+    run_single_file_expect_err(
+        "kata_01_effect_leak_starter",
+        &repo_root.join("learn/katas/01-effect-leak/starter/main.sn"),
+        24,
+    )?;
+
+    run_single_file(
+        "kata_02_secret_opacity_solution",
+        &repo_root.join("learn/katas/02-secret-opacity/solution/main.sn"),
+        r#"
+#include <stdint.h>
+uint8_t srx_sn_ct_eq(uint64_t a, uint64_t b) { return a == b ? 1u : 0u; }
+uint8_t sn_verify_tag(uint64_t a, uint64_t b);
+int main(void) {
+    if (sn_verify_tag(42ULL, 42ULL) != 1u) return 1;
+    if (sn_verify_tag(42ULL, 43ULL) != 0u) return 2;
+    return 0;
+}
+"#,
+    )?;
+    run_single_file_expect_err(
+        "kata_02_secret_opacity_starter",
+        &repo_root.join("learn/katas/02-secret-opacity/starter/main.sn"),
+        42,
+    )?;
+
+    run_single_file(
+        "kata_03_yield_lock_solution",
+        &repo_root.join("learn/katas/03-yield-lock/solution/main.sn"),
+        r#"
+#include <stdint.h>
+static uint32_t g_seq = 0u;
+void io_flush(void) { g_seq = g_seq * 10u + 1u; }
+uint64_t acquire_lock(void) { g_seq = g_seq * 10u + 2u; return 7ULL; }
+void sn_flush_state(void);
+int main(void) {
+    sn_flush_state();
+    return g_seq == 12u ? 0 : 1;
+}
+"#,
+    )?;
+    run_single_file_expect_err(
+        "kata_03_yield_lock_starter",
+        &repo_root.join("learn/katas/03-yield-lock/starter/main.sn"),
+        46,
+    )?;
+
+    // Register files covered by the sibling selfhost_stage2 tests:
+    // - wave4/stage2/*.sn (cas.sn in Test 1; lexer/parser/checker/emitter.sn in Test 2)
+    // - wave4/selfhost/src/{lex,parse,check,emit}.sn (Tests 2 and 3)
+    // - wave4/selfhost/src/lib.sn (Test 1 Tier 1 C11+UBSan & Tier 2 WASM parity)
+    for rel in [
+        "wave4/stage2/cas.sn",
+        "wave4/stage2/checker.sn",
+        "wave4/stage2/emitter.sn",
+        "wave4/stage2/lexer.sn",
+        "wave4/stage2/parser.sn",
+        "wave4/selfhost/src/check.sn",
+        "wave4/selfhost/src/emit.sn",
+        "wave4/selfhost/src/lex.sn",
+        "wave4/selfhost/src/lib.sn",
+        "wave4/selfhost/src/parse.sn",
+    ] {
+        covered_sn_files.borrow_mut().insert(rel.to_string());
+    }
+
+    let actual_sn_files = collect_repo_sn_files(&repo_root)?;
+    let covered = covered_sn_files.into_inner();
+    if actual_sn_files != covered {
+        let missing: Vec<&str> = actual_sn_files
+            .difference(&covered)
+            .map(String::as_str)
+            .collect();
+        let extra: Vec<&str> = covered
+            .difference(&actual_sn_files)
+            .map(String::as_str)
+            .collect();
+        return Err(format!(
+            "selfhost_stage2 .sn coverage mismatch: missing={missing:?} extra={extra:?}"
+        ));
+    }
 
     let _ = fs::remove_dir_all(&dir);
     Ok(())

@@ -2530,7 +2530,7 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
             }
             spi += 1
         }
-        if uses_secret && !a.fn_is_allow_secret[fi] {
+        if a.fn_is_extern[fi] && uses_secret && !a.fn_is_allow_secret[fi] {
             return ERR_SECRET_LEAK
         }
         if a.fn_is_extern[fi] {
