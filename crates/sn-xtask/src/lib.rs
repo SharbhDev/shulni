@@ -378,6 +378,9 @@ pub(crate) fn is_real_dir(path: &Path) -> bool {
 }
 
 pub(crate) fn read_regular_bytes_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        reject_symlink_ancestors(parent)?;
+    }
     let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return Err(format!(
@@ -456,7 +459,7 @@ pub(crate) fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
     }
 }
 
-fn reject_symlink_ancestors(dir: &Path) -> Result<(), String> {
+pub(crate) fn reject_symlink_ancestors(dir: &Path) -> Result<(), String> {
     for ancestor in dir.ancestors() {
         if ancestor.as_os_str().is_empty()
             || ancestor.parent().is_none()
@@ -480,6 +483,80 @@ fn reject_symlink_ancestors(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn ensure_safe_dir_nofollow(dir: &Path) -> Result<(), String> {
+    if dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let mut to_create: Vec<PathBuf> = Vec::new();
+    let mut cur = dir;
+    loop {
+        match fs::symlink_metadata(cur) {
+            Ok(_) => {
+                reject_symlink_ancestors(cur)?;
+                let dir_ok = if is_system_root_symlink(cur) {
+                    fs::metadata(cur)
+                        .map_err(|e| format!("failed inspecting '{}': {e}", cur.display()))?
+                        .file_type()
+                        .is_dir()
+                } else {
+                    is_real_dir(cur)
+                };
+                if !dir_ok {
+                    return Err(format!(
+                        "directory '{}' must be a regular non-symlink directory",
+                        cur.display()
+                    ));
+                }
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                to_create.push(cur.to_path_buf());
+                match cur.parent() {
+                    Some(parent) if !parent.as_os_str().is_empty() && parent != cur => {
+                        cur = parent;
+                    }
+                    _ => break,
+                }
+            }
+            Err(err) => {
+                return Err(format!("failed inspecting '{}': {err}", cur.display()));
+            }
+        }
+    }
+    for sub in to_create.into_iter().rev() {
+        match fs::create_dir(&sub) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => {
+                return Err(format!("failed creating '{}': {err}", sub.display()));
+            }
+        }
+        reject_symlink_ancestors(&sub)?;
+        if !is_real_dir(&sub) {
+            return Err(format!(
+                "directory '{}' must be a regular non-symlink directory",
+                sub.display()
+            ));
+        }
+    }
+    reject_symlink_ancestors(dir)?;
+    let final_ok = if is_system_root_symlink(dir) {
+        fs::metadata(dir)
+            .map_err(|e| format!("failed inspecting '{}': {e}", dir.display()))?
+            .file_type()
+            .is_dir()
+    } else {
+        is_real_dir(dir)
+    };
+    if !final_ok {
+        return Err(format!(
+            "directory '{}' must be a regular non-symlink directory",
+            dir.display()
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     reject_symlink_or_nonfile(path)?;
@@ -488,7 +565,12 @@ pub(crate) fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), Str
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     reject_symlink_ancestors(parent)?;
-    if !is_real_dir(parent) {
+    let parent_ok = if is_system_root_symlink(parent) {
+        fs::metadata(parent).is_ok_and(|m| m.file_type().is_dir())
+    } else {
+        is_real_dir(parent)
+    };
+    if !parent_ok {
         return Err(format!(
             "parent directory '{}' must be a regular non-symlink directory",
             parent.display()
@@ -805,11 +887,21 @@ mod lib_hardening_tests {
 
             let real_sub = dir.join("real_sub");
             fs::create_dir_all(&real_sub).map_err(|e| e.to_string())?;
+            write_atomic_nofollow(&real_sub.join("inside.txt"), b"secret")?;
+            let existing_sub = real_sub.join("existing_sub");
+            fs::create_dir_all(&existing_sub).map_err(|e| e.to_string())?;
             let link_dir = dir.join("link_dir");
             symlink(&real_sub, &link_dir).map_err(|e| e.to_string())?;
             assert!(write_atomic_nofollow(&link_dir.join("out.txt"), b"nope").is_err());
             assert!(write_atomic_nofollow(&link_dir.join("nested/out.txt"), b"nope").is_err());
+            assert!(read_regular_utf8_capped(&link_dir.join("inside.txt"), 64).is_err());
+            assert!(ensure_safe_dir_nofollow(&link_dir.join("existing_sub")).is_err());
+            assert!(ensure_safe_dir_nofollow(&link_dir.join("existing_sub/new_sub")).is_err());
+            assert!(!existing_sub.join("new_sub").exists());
         }
+        let nested_real = dir.join("a/b/c");
+        ensure_safe_dir_nofollow(&nested_real)?;
+        assert!(is_real_dir(&nested_real));
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }

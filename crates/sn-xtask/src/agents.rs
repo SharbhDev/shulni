@@ -1,6 +1,5 @@
 //! Local zero-dependency `agents render|check` backed by shared `agents_core`.
 
-use std::fs;
 use std::path::Path;
 
 use crate::agents_core::{self, RepoConfig};
@@ -19,18 +18,22 @@ const GROK_MCP_TOML: &str = "[mcp_servers.srx-sn]\ncommand = \"cargo\"\nargs = [
 
 const CURSOR_MCP_JSON: &str = "{\n  \"mcpServers\": {\n    \"srx-sn\": {\n      \"type\": \"stdio\",\n      \"command\": \"cargo\",\n      \"args\": [\"run\", \"--quiet\", \"-p\", \"srx-sn\", \"--\", \"mcp\"]\n    }\n  }\n}\n";
 
+const MAX_MCP_CONFIG_BYTES: u64 = 64 * 1024;
+
 fn write_mcp_file(path: &Path, content: &str) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed creating '{}': {e}", parent.display()))?;
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        crate::ensure_safe_dir_nofollow(parent)?;
     }
-    fs::write(path, content.as_bytes())
-        .map_err(|e| format!("Failed writing '{}': {e}", path.display()))
+    crate::write_atomic_nofollow(path, content.as_bytes())
 }
 
 fn check_mcp_file(path: &Path, expected: &str) -> Result<(), String> {
-    let actual = fs::read_to_string(path)
-        .map_err(|_| format!("{} (missing or unreadable)", path.display()))?;
+    let actual = crate::read_regular_utf8_capped(path, MAX_MCP_CONFIG_BYTES).map_err(|_| {
+        format!(
+            "{} (missing, symlinked, oversized, or unreadable)",
+            path.display()
+        )
+    })?;
     if actual != expected {
         return Err(format!("{} (content drift)", path.display()));
     }
@@ -66,8 +69,11 @@ pub fn agents_core_sha256_matches_expected() -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        EXPECTED_AGENTS_CORE_SHA256, agents_core_sha256, agents_core_sha256_matches_expected,
+        EXPECTED_AGENTS_CORE_SHA256, MAX_MCP_CONFIG_BYTES, agents_core_sha256,
+        agents_core_sha256_matches_expected, check_mcp_file, write_mcp_file,
     };
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     #[test]
     fn agents_core_digest_matches_locked_parity_hash() {
@@ -76,5 +82,56 @@ mod tests {
             "agents_core.rs SHA-256 {} != expected {EXPECTED_AGENTS_CORE_SHA256}",
             agents_core_sha256()
         );
+    }
+
+    #[test]
+    fn mcp_file_io_rejects_symlinks_ancestors_and_oversized_configs() -> Result<(), String> {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sn-xtask-agents-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let cfg = dir.join("nested/mcp.json");
+        write_mcp_file(&cfg, "{}\n")?;
+        check_mcp_file(&cfg, "{}\n")?;
+
+        let big_cfg = dir.join("big.json");
+        let big = "a".repeat((MAX_MCP_CONFIG_BYTES as usize) + 1);
+        write_mcp_file(&big_cfg, &big)?;
+        assert!(check_mcp_file(&big_cfg, &big).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside_file = dir.join("outside.json");
+            write_mcp_file(&outside_file, "keep\n")?;
+            let link_file = dir.join("link.json");
+            symlink(&outside_file, &link_file).map_err(|e| e.to_string())?;
+            assert!(write_mcp_file(&link_file, "overwrite\n").is_err());
+            assert_eq!(
+                fs::read_to_string(&outside_file).map_err(|e| e.to_string())?,
+                "keep\n"
+            );
+            assert!(check_mcp_file(&link_file, "keep\n").is_err());
+
+            let outside_dir = dir.join("outside_dir");
+            let existing_sub = outside_dir.join("existing_sub");
+            fs::create_dir_all(&existing_sub).map_err(|e| e.to_string())?;
+            let inside_cfg = existing_sub.join("mcp.json");
+            write_mcp_file(&inside_cfg, "{}\n")?;
+            let link_dir = dir.join("link_dir");
+            symlink(&outside_dir, &link_dir).map_err(|e| e.to_string())?;
+
+            assert!(write_mcp_file(&link_dir.join("existing_sub/mcp.json"), "bad\n").is_err());
+            assert!(
+                write_mcp_file(&link_dir.join("existing_sub/new_sub/mcp.json"), "bad\n").is_err()
+            );
+            assert!(!existing_sub.join("new_sub").exists());
+            assert!(check_mcp_file(&link_dir.join("existing_sub/mcp.json"), "{}\n").is_err());
+        }
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

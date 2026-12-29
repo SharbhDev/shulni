@@ -11,8 +11,7 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{Read, Write};
+use std::fs::{self, DirBuilder};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -49,150 +48,15 @@ fn sanitize_cmd_first_line(raw: &[u8]) -> String {
 }
 
 pub(crate) fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-                return Err(format!(
-                    "path '{}' must be a regular non-symlink file",
-                    path.display()
-                ));
-            }
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("failed inspecting '{}': {e}", path.display())),
-    }
+    crate::reject_symlink_or_nonfile(path)
 }
 
 fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
-    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(format!(
-            "path '{}' must be a regular non-symlink file",
-            path.display()
-        ));
-    }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
-    }
-    let file = opts.open(path).map_err(|e| e.to_string())?;
-    let fmeta = file.metadata().map_err(|e| e.to_string())?;
-    if !fmeta.file_type().is_file() {
-        return Err(format!("path '{}' is not a regular file", path.display()));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if meta.dev() != fmeta.dev() || meta.ino() != fmeta.ino() {
-            return Err(format!("path '{}' changed during open", path.display()));
-        }
-    }
-    if fmeta.len() > max_bytes {
-        return Err(format!(
-            "file '{}' exceeds {max_bytes} byte limit",
-            path.display()
-        ));
-    }
-    let mut buf = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut buf)
-        .map_err(|e| e.to_string())?;
-    if (buf.len() as u64) > max_bytes {
-        return Err(format!(
-            "file '{}' exceeds {max_bytes} byte limit",
-            path.display()
-        ));
-    }
-    String::from_utf8(buf).map_err(|e| format!("invalid UTF-8 in '{}': {e}", path.display()))
+    crate::read_regular_utf8_capped(path, max_bytes)
 }
 
 pub(crate) fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-    reject_symlink_or_nonfile(path)?;
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    if !crate::is_real_dir(parent) {
-        return Err(format!(
-            "parent directory '{}' must be a real non-symlink directory",
-            parent.display()
-        ));
-    }
-    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("bench");
-    let pid = std::process::id();
-
-    let mut created = None;
-    for _ in 0..64 {
-        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = parent.join(format!(".{fname}.tmp.{pid}.{seq}"));
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-            opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
-        }
-        match opts.open(&tmp) {
-            Ok(file) => {
-                created = Some((tmp, file));
-                break;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                return Err(format!(
-                    "failed creating temp file '{}': {e}",
-                    tmp.display()
-                ));
-            }
-        }
-    }
-    let Some((tmp, mut file)) = created else {
-        return Err(format!(
-            "failed creating unique temp file in '{}'",
-            parent.display()
-        ));
-    };
-    let meta = match file.metadata() {
-        Ok(m) => m,
-        Err(e) => {
-            drop(file);
-            let _ = fs::remove_file(&tmp);
-            return Err(format!(
-                "failed inspecting temp file '{}': {e}",
-                tmp.display()
-            ));
-        }
-    };
-    if !meta.file_type().is_file() {
-        drop(file);
-        let _ = fs::remove_file(&tmp);
-        return Err(format!(
-            "temp file '{}' is not a regular file",
-            tmp.display()
-        ));
-    }
-    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-        drop(file);
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("failed writing temp file '{}': {e}", tmp.display()));
-    }
-    drop(file);
-
-    if let Err(e) = reject_symlink_or_nonfile(path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
-    if let Err(e) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("failed replacing '{}': {e}", path.display()));
-    }
-    Ok(())
+    crate::write_atomic_nofollow(path, bytes)
 }
 
 /// Pinned upstream `anomalyco/blood` reference commit (`MIT`, not vendored).
@@ -346,16 +210,7 @@ pub(crate) fn parse_u64_flag(val: &str, flag: &str) -> Result<u64, String> {
 }
 
 pub(crate) fn ensure_real_parent_dir(parent: &Path) -> Result<(), String> {
-    if let Ok(meta) = fs::symlink_metadata(parent)
-        && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
-    {
-        return Err(format!(
-            "parent '{}' must be a real non-symlink directory",
-            parent.display()
-        ));
-    }
-    fs::create_dir_all(parent)
-        .map_err(|e| format!("failed creating dir '{}': {e}", parent.display()))
+    crate::ensure_safe_dir_nofollow(parent)
 }
 
 fn print_bench_usage() {
@@ -1617,6 +1472,20 @@ mod tests {
             assert!(symlink(&file, &link).is_ok());
             assert!(read_regular_utf8_capped(&link, 64).is_err());
             assert!(write_atomic_nofollow(&link, b"nope").is_err());
+
+            let outside = dir.join("outside");
+            let existing_sub = outside.join("existing_sub");
+            assert!(fs::create_dir_all(&existing_sub).is_ok());
+            assert!(write_atomic_nofollow(&existing_sub.join("real.json"), b"{}\n").is_ok());
+            let link_dir = dir.join("link_dir");
+            assert!(symlink(&outside, &link_dir).is_ok());
+            assert!(ensure_real_parent_dir(&link_dir.join("existing_sub")).is_err());
+            assert!(ensure_real_parent_dir(&link_dir.join("existing_sub/new_sub")).is_err());
+            assert!(!existing_sub.join("new_sub").exists());
+            assert!(write_atomic_nofollow(&link_dir.join("existing_sub/r.json"), b"nope").is_err());
+            assert!(
+                read_regular_utf8_capped(&link_dir.join("existing_sub/real.json"), 64).is_err()
+            );
         }
         let _ = fs::remove_dir_all(&dir);
     }
