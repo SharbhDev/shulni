@@ -277,3 +277,56 @@ fn a_bit_operation_has_the_type_that_holds_both_typed_operands() {
         Vec::<String>::new()
     );
 }
+
+#[test]
+fn compound_division_takes_the_operand_rule_of_division() {
+    // `U64` with a signed operand has no arithmetic type, also in `/=` and `%=`.
+    for (name, src, want) in [
+        (
+            "u64_div_signed",
+            "pub fn f(a: U64, b: I8) -> U64 ! {} {\n    let y = a\n    y /= b\n    y\n}\n",
+            "IR_INT_NARROW",
+        ),
+        (
+            "u64_rem_signed",
+            "pub fn f(a: U64, b: I8) -> U64 ! {} {\n    let y = a\n    y %= b\n    y\n}\n",
+            "IR_INT_NARROW",
+        ),
+        (
+            "signed_div_u64",
+            "pub fn f(a: I8, b: U64) -> I8 ! {} {\n    let y = a\n    y /= b\n    y\n}\n",
+            "IR_INT_NARROW",
+        ),
+        (
+            "u64_element",
+            "pub fn f(a: U64, b: I8) -> U64 ! {} {\n    let s: [U64; 2] = [a, 1]\n    s[0] /= b\n    s[0]\n}\n",
+            "IR_INT_NARROW",
+        ),
+        // A literal takes the type of the place, so it must be in range.
+        (
+            "negative_literal",
+            "pub fn f(a: U8) -> U8 ! {} {\n    let y = a\n    y /= -1\n    y\n}\n",
+            "IR_INT_RANGE",
+        ),
+        (
+            "wide_literal",
+            "pub fn f(a: U8) -> U8 ! {} {\n    let y = a\n    y %= 999999\n    y\n}\n",
+            "IR_INT_RANGE",
+        ),
+    ] {
+        assert_eq!(codes(name, src), [want], "{name}");
+    }
+    // Operands with a common type stay valid.
+    let ok = "pub fn f(a: U8, b: I8, c: I16, d: U64) -> I8 ! {} {
+    let x = a
+    x /= b
+    let y = b
+    y %= c
+    y /= -1
+    let z = d
+    z /= 2
+    y
+}
+";
+    assert_eq!(codes("common_type", ok), Vec::<String>::new());
+}

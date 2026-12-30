@@ -2103,6 +2103,12 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         }
     }
 
+    /// Narrows an `i64` value that is already inside an `i32` width, without a mask.
+    fn wrap_in_range(&mut self) {
+        self.code.push(0xA7); // i32.wrap_i64
+        self.narrow_pos = Some(self.code.len() - 1);
+    }
+
     /// Removes a directly preceding in-range `i32.wrap_i64` (see `narrow_pos`).
     /// Returns `true` when the `i64` value is back on the stack.
     fn take_narrow(&mut self) -> bool {
@@ -2493,10 +2499,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                         } else {
                             IrTy::F32
                         }
-                    } else if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
-                        && is_int_ty(&lt)
-                        && is_int_ty(&rt)
-                    {
+                    } else if is_int_ty(&lt) && is_int_ty(&rt) {
                         crate::backend_common::arith_int_ty(
                             &lt,
                             crate::backend_common::is_int_literal_expr(lhs),
@@ -2649,7 +2652,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                                     self.emit_unsigned_i32_assign_op(*op, &inner_ty, value);
                                 } else {
                                     let vty = self.lower_expr(value);
-                                    let rty = self.emit_assign_binop(*op, &inner_ty, &vty);
+                                    let rty = self.emit_assign_binop(*op, &inner_ty, &vty, value);
                                     self.emit_coerce(&rty, &inner_ty);
                                 }
                                 self.emit_store(&inner_ty, 0);
@@ -2684,7 +2687,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                                 self.emit_unsigned_i32_assign_op(*op, &binding.ty, value);
                             } else {
                                 let vty = self.lower_expr(value);
-                                let rty = self.emit_assign_binop(*op, &binding.ty, &vty);
+                                let rty = self.emit_assign_binop(*op, &binding.ty, &vty, value);
                                 self.emit_coerce(&rty, &binding.ty);
                             }
                             self.emit_local_set(binding.local_idx);
@@ -2736,7 +2739,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                                 self.emit_unsigned_i32_assign_op(*op, &field_ty, value);
                             } else {
                                 let vty = self.lower_expr(value);
-                                let rty = self.emit_assign_binop(*op, &field_ty, &vty);
+                                let rty = self.emit_assign_binop(*op, &field_ty, &vty, value);
                                 self.emit_coerce(&rty, &field_ty);
                             }
                             self.emit_store(&field_ty, field_off);
@@ -2809,7 +2812,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                                 self.emit_unsigned_i32_assign_op(*op, &elem_ty, value);
                             } else {
                                 let vty = self.lower_expr(value);
-                                let rty = self.emit_assign_binop(*op, &elem_ty, &vty);
+                                let rty = self.emit_assign_binop(*op, &elem_ty, &vty, value);
                                 self.emit_coerce(&rty, &elem_ty);
                             }
                             self.emit_store(&elem_ty, total_off);
@@ -2876,7 +2879,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                             self.emit_unsigned_i32_assign_op(*op, &elem_ty, value);
                         } else {
                             let vty = self.lower_expr(value);
-                            let rty = self.emit_assign_binop(*op, &elem_ty, &vty);
+                            let rty = self.emit_assign_binop(*op, &elem_ty, &vty, value);
                             self.emit_coerce(&rty, &elem_ty);
                         }
                         self.emit_store(&elem_ty, 0);
@@ -3016,7 +3019,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
     fn emit_unsigned_i32_assign_op(&mut self, op: AssignOp, target_ty: &IrTy, value: &Expr) {
         if matches!(op, AssignOp::Add | AssignOp::Sub | AssignOp::Mul) {
             let vty = self.lower_expr(value);
-            let rty = self.emit_assign_binop(op, target_ty, &vty);
+            let rty = self.emit_assign_binop(op, target_ty, &vty, value);
             self.emit_coerce(&rty, target_ty);
             return;
         }
@@ -3050,7 +3053,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
             self.code.push(opc);
             self.emit_mask_i32(target_ty);
         } else {
-            let rty = self.emit_assign_binop(op, target_ty, &vty);
+            let rty = self.emit_assign_binop(op, target_ty, &vty, value);
             self.emit_coerce(&rty, target_ty);
         }
     }
@@ -3168,7 +3171,13 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         }
     }
 
-    fn emit_assign_binop(&mut self, op: AssignOp, lhs_ty: &IrTy, rhs_ty: &IrTy) -> IrTy {
+    fn emit_assign_binop(
+        &mut self,
+        op: AssignOp,
+        lhs_ty: &IrTy,
+        rhs_ty: &IrTy,
+        value: &Expr,
+    ) -> IrTy {
         let bin = match op {
             AssignOp::Add => BinOp::Add,
             AssignOp::Sub => BinOp::Sub,
@@ -3205,6 +3214,24 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
             self.free_temp(ValType::I64, r64);
             let proven = self.stmt_proven;
             return self.emit_int_arith_i64(bin, lhs_ty, false, proven);
+        }
+        if matches!(bin, BinOp::Div | BinOp::Rem)
+            && is_int_ty(lhs_ty)
+            && is_int_ty(rhs_ty)
+            && (is_signed_int_ty(lhs_ty) || is_signed_int_ty(rhs_ty))
+        {
+            let lit = crate::backend_common::is_int_literal_expr(value);
+            let w = crate::backend_common::arith_int_ty(lhs_ty, false, rhs_ty, lit);
+            let r64 = self.alloc_temp(ValType::I64);
+            self.emit_widen_to_i64(rhs_ty);
+            self.emit_local_set(r64);
+            self.emit_widen_to_i64(lhs_ty);
+            let l64 = self.alloc_temp(ValType::I64);
+            self.emit_local_set(l64);
+            self.emit_signed_div_rem(bin, &w, lhs_ty, l64, r64);
+            self.free_temp(ValType::I64, l64);
+            self.free_temp(ValType::I64, r64);
+            return IrTy::I64;
         }
         self.emit_binop_values(bin, lhs_ty, rhs_ty)
     }
@@ -3293,9 +3320,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         );
         let out = self.emit_int_arith_i64(op, &w, wrap, proven);
         if self.mod_ctx.val_type(&w) == Some(ValType::I32) {
-            // The value is already inside `w`, so a plain wrap narrows it without a mask.
-            self.code.push(0xA7); // i32.wrap_i64
-            self.narrow_pos = Some(self.code.len() - 1);
+            self.wrap_in_range();
         } else {
             self.emit_coerce(&out, &w);
         }
@@ -3393,6 +3418,92 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         self.emit_binop_values(op, &lty, &rty)
     }
 
+    /// Lowers integer `lhs / rhs` or `lhs % rhs` and returns a value of the
+    /// arithmetic type.
+    fn lower_int_div_rem(
+        &mut self,
+        op: BinOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        expected_ty: Option<&IrTy>,
+    ) -> IrTy {
+        let (li, ri) = (self.infer_expr_ty(lhs), self.infer_expr_ty(rhs));
+        let w = crate::backend_common::arith_int_ty(
+            &li,
+            crate::backend_common::is_int_literal_expr(lhs),
+            &ri,
+            crate::backend_common::is_int_literal_expr(rhs),
+        );
+        if !is_signed_int_ty(&li) && !is_signed_int_ty(&ri) {
+            // An unsigned quotient or remainder of operands in `w` lies in `w`.
+            let out = self.lower_plain_bin(op, lhs, rhs, expected_ty);
+            if self.mod_ctx.val_type(&out) != Some(ValType::I32)
+                || self.mod_ctx.val_type(&w) != Some(ValType::I32)
+            {
+                self.emit_coerce(&out, &w);
+            }
+            return w;
+        }
+        let lt = self.lower_expr(lhs);
+        self.emit_widen_to_i64(&lt);
+        let l64 = self.alloc_temp(ValType::I64);
+        self.emit_local_set(l64);
+        let rt = self.lower_expr(rhs);
+        self.emit_widen_to_i64(&rt);
+        let r64 = self.alloc_temp(ValType::I64);
+        self.emit_local_set(r64);
+        self.emit_signed_div_rem(op, &w, &w, l64, r64);
+        self.free_temp(ValType::I64, l64);
+        self.free_temp(ValType::I64, r64);
+        if self.mod_ctx.val_type(&w) == Some(ValType::I32) {
+            self.wrap_in_range();
+        }
+        w
+    }
+
+    /// Leaves the signed quotient or remainder of the `i64` locals `l64` and `r64`
+    /// on the stack. Traps on a zero divisor, on `MIN / -1` or `MIN % -1` of the
+    /// operation width `w`, and on a result that `target` cannot hold.
+    fn emit_signed_div_rem(&mut self, op: BinOp, w: &IrTy, target: &IrTy, l64: u32, r64: u32) {
+        let bounds = |t: &IrTy| {
+            let (lo, hi) = crate::backend_common::int_ty_bounds(t).unwrap_or((0, 0));
+            (
+                i64::try_from(lo).unwrap_or(i64::MIN),
+                i64::try_from(hi).unwrap_or(i64::MAX),
+            )
+        };
+        if is_signed_int_ty(w) {
+            // `i64.rem_s` returns 0 for `MIN % -1`, so both operators check it.
+            self.emit_local_get(l64);
+            self.emit_i64_const(bounds(w).0);
+            self.code.push(0x51); // i64.eq
+            self.emit_local_get(r64);
+            self.emit_i64_const(-1);
+            self.code.push(0x51); // i64.eq
+            self.code.push(0x71); // i32.and
+            self.emit_trap_if();
+        }
+        self.emit_local_get(l64);
+        self.emit_local_get(r64);
+        // Both instructions trap on a zero divisor.
+        self.code
+            .push(if matches!(op, BinOp::Div) { 0x7F } else { 0x81 });
+        if target != w || !is_signed_int_ty(target) {
+            let (lo, hi) = bounds(target);
+            let q = self.alloc_temp(ValType::I64);
+            self.emit_local_tee(q);
+            self.emit_i64_const(lo);
+            self.code.push(0x53); // i64.lt_s
+            self.emit_local_get(q);
+            self.emit_i64_const(hi);
+            self.code.push(0x55); // i64.gt_s
+            self.code.push(0x72); // i32.or
+            self.emit_trap_if();
+            self.emit_local_get(q);
+            self.free_temp(ValType::I64, q);
+        }
+    }
+
     fn is_int_arith(&self, lhs: &Expr, rhs: &Expr) -> bool {
         is_int_ty(&self.infer_expr_ty(lhs)) && is_int_ty(&self.infer_expr_ty(rhs))
     }
@@ -3429,27 +3540,9 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     self.emit_local_set(r64);
                     let l64 = self.alloc_temp(ValType::I64);
                     self.emit_local_set(l64);
-                    // Trap on b == 0 || (a == INT64_MIN && b == -1) matching C11 sn_div_i64/sn_rem_i64.
-                    self.emit_local_get(r64);
-                    self.code.push(0x50); // i64.eqz
-                    self.emit_local_get(l64);
-                    self.emit_i64_const(i64::MIN);
-                    self.code.push(0x51); // i64.eq
-                    self.emit_local_get(r64);
-                    self.emit_i64_const(-1);
-                    self.code.push(0x51); // i64.eq
-                    self.code.push(0x71); // i32.and
-                    self.code.push(0x72); // i32.or
-                    self.code.push(0x04); // if void
-                    self.code.push(0x40);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end
-                    self.emit_local_get(l64);
-                    self.emit_local_get(r64);
+                    self.emit_signed_div_rem(op, &IrTy::I64, &IrTy::I64, l64, r64);
                     self.free_temp(ValType::I64, l64);
                     self.free_temp(ValType::I64, r64);
-                    self.code
-                        .push(if matches!(op, BinOp::Div) { 0x7F } else { 0x81 });
                     return IrTy::I64;
                 }
                 BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
@@ -3544,27 +3637,9 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                         self.emit_local_get(rhs_l);
                         self.emit_widen_to_i64(rhs_ty);
                         self.emit_local_set(r64);
-                        // Trap on b == 0 || (a == INT64_MIN && b == -1) matching C11 sn_div_i64/sn_rem_i64.
-                        self.emit_local_get(r64);
-                        self.code.push(0x50); // i64.eqz
-                        self.emit_local_get(l64);
-                        self.emit_i64_const(i64::MIN);
-                        self.code.push(0x51); // i64.eq
-                        self.emit_local_get(r64);
-                        self.emit_i64_const(-1);
-                        self.code.push(0x51); // i64.eq
-                        self.code.push(0x71); // i32.and
-                        self.code.push(0x72); // i32.or
-                        self.code.push(0x04); // if void
-                        self.code.push(0x40);
-                        self.code.push(0x00); // unreachable
-                        self.code.push(0x0B); // end
-                        self.emit_local_get(l64);
-                        self.emit_local_get(r64);
+                        self.emit_signed_div_rem(op, &IrTy::I64, &IrTy::I64, l64, r64);
                         self.free_temp(ValType::I64, l64);
                         self.free_temp(ValType::I64, r64);
-                        self.code
-                            .push(if matches!(op, BinOp::Div) { 0x7F } else { 0x81 });
                     } else {
                         self.emit_local_get(lhs_l);
                         self.emit_widen_to_i64(lhs_ty);
@@ -3824,6 +3899,9 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 BinOp::Add | BinOp::Sub | BinOp::Mul if self.is_int_arith(lhs, rhs) => {
                     let proven = self.proven.contains(&crate::ir::span_key(*span));
                     self.lower_int_arith(*op, lhs, rhs, false, proven)
+                }
+                BinOp::Div | BinOp::Rem if self.is_int_arith(lhs, rhs) => {
+                    self.lower_int_div_rem(*op, lhs, rhs, expected_ty)
                 }
                 BinOp::And => {
                     let lty = self.lower_expr(lhs);

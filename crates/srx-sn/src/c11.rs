@@ -2951,11 +2951,79 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
         (tmp, w.clone())
     }
 
-    /// Lowers integer `/` or `%`; a zero divisor and `MIN / -1` at 64 bits trap.
+    /// Lowers signed `/` or `%` that computes in `w` and stores into `target`.
+    /// The 64-bit helpers trap on a zero divisor and on `MIN / -1` at 64 bits.
+    /// This also traps on `MIN % -1` of a narrower `w`, and on a quotient that
+    /// `target` cannot hold. Returns the name of the `int64_t` result.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_signed_div_rem(
+        &mut self,
+        op: BinOp,
+        w: &IrTy,
+        target: &IrTy,
+        lval: &str,
+        rval: &str,
+        span: Span,
+        indent: usize,
+    ) -> String {
+        let narrow = |t: &IrTy| matches!(t, IrTy::I8 | IrTy::I16 | IrTy::I32);
+        let (mut a, mut b) = (lval.to_owned(), rval.to_owned());
+        let rem_min = op == BinOp::Rem && narrow(w);
+        if rem_min {
+            // The check below reads each operand again, so evaluate it once.
+            a = self.fresh_tmp();
+            self.writeln(indent, &format!("int64_t {a} = (int64_t)({lval});"));
+            b = self.fresh_tmp();
+            self.writeln(indent, &format!("int64_t {b} = (int64_t)({rval});"));
+        }
+        let helper = if op == BinOp::Div {
+            self.used_helpers.div_i64 = true;
+            "sn_div_i64"
+        } else {
+            self.used_helpers.rem_i64 = true;
+            "sn_rem_i64"
+        };
+        let (mw, sid) = self.alloc_trap_site(0, span);
+        let call = match self.trap_sink {
+            TrapSink::Inline => format!("{helper}((int64_t)({a}), (int64_t)({b}))"),
+            TrapSink::Platform => {
+                format!("{helper}((int64_t)({a}), (int64_t)({b}), 0x{mw:08X}u, 0x{sid:08X}u)")
+            }
+        };
+        let q = self.fresh_tmp();
+        self.writeln(indent, &format!("int64_t {q} = {call};"));
+        let bounds = crate::backend_common::int_ty_bounds;
+        let overflow = if rem_min {
+            bounds(w).map(|(lo, _)| format!("{a} == {} && {b} == -1", c_i64_lit(lo)))
+        } else if op == BinOp::Div && narrow(target) {
+            bounds(target).map(|(_, hi)| format!("{q} > {hi}LL"))
+        } else if op == BinOp::Div && is_int_ty(target) && !is_signed_int_ty(target) {
+            Some(format!("{q} < 0"))
+        } else {
+            None
+        };
+        if let Some(cond) = overflow {
+            let (fw, sid) = self.alloc_trap_site(SnFaultKind::DivOverflow.as_u8(), span);
+            let site = match self.trap_sink {
+                TrapSink::Inline => String::new(),
+                TrapSink::Platform => format!(", 0x{fw:08X}u, 0x{sid:08X}u"),
+            };
+            self.used_helpers.trange_s = true;
+            // `sn_trange_s` traps when the condition is 1.
+            self.writeln(
+                indent,
+                &format!("(void)sn_trange_s((int64_t)({cond}), 0LL{site});"),
+            );
+        }
+        q
+    }
+
+    /// Lowers integer `/` or `%` that computes in `w`; a zero divisor and `MIN / -1` trap.
     #[allow(clippy::too_many_arguments)]
     fn lower_div_rem(
         &mut self,
         op: BinOp,
+        w: &IrTy,
         lval: &str,
         lty: &IrTy,
         rval: &str,
@@ -2964,26 +3032,12 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
         span: Span,
         indent: usize,
     ) -> (String, IrTy) {
+        if is_signed_int_ty(lty) || is_signed_int_ty(rty) {
+            let q = self.emit_signed_div_rem(op, w, w, lval, rval, span, indent);
+            return (q, IrTy::I64);
+        }
         let tmp = self.fresh_tmp();
         let is_div = op == BinOp::Div;
-        if is_signed_int_ty(lty) || is_signed_int_ty(rty) {
-            let helper = if is_div {
-                self.used_helpers.div_i64 = true;
-                "sn_div_i64"
-            } else {
-                self.used_helpers.rem_i64 = true;
-                "sn_rem_i64"
-            };
-            let (mw, sid) = self.alloc_trap_site(0, span);
-            let call = match self.trap_sink {
-                TrapSink::Inline => format!("{helper}((int64_t)({lval}), (int64_t)({rval}))"),
-                TrapSink::Platform => format!(
-                    "{helper}((int64_t)({lval}), (int64_t)({rval}), 0x{mw:08X}u, 0x{sid:08X}u)"
-                ),
-            };
-            self.writeln(indent, &format!("int64_t {tmp} = {call};"));
-            return (tmp, IrTy::I64);
-        }
         let sym = op.as_str();
         if let Expr::Int(k, _) = rhs
             && *k > 0
@@ -3425,7 +3479,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     let (val_expr, val_ty) = self.lower_expr_expected(value, indent, expected);
                     if let Some((lhs_expr, target_ty)) = target_info {
                         self.emit_assign_op(
-                            &lhs_expr, &target_ty, op, &val_expr, &val_ty, indent, *span,
+                            &lhs_expr, &target_ty, op, &val_expr, &val_ty, value, indent, *span,
                         );
                     }
                 }
@@ -3477,7 +3531,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                             let sep = if deref_data { "->" } else { "." };
                             let lhs = format!("{lhs_expr}{sep}data[(size_t){idx_tmp}]");
                             self.emit_assign_op(
-                                &lhs, &elem_ty, op, &val_expr, &val_ty, indent, *span,
+                                &lhs, &elem_ty, op, &val_expr, &val_ty, value, indent, *span,
                             );
                         }
                     } else {
@@ -3603,6 +3657,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
         op: &crate::frontend::AssignOp,
         val_expr: &str,
         val_ty: &IrTy,
+        value: &Expr,
         indent: usize,
         span: Span,
     ) {
@@ -3659,67 +3714,48 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                                 ),
                             );
                             (tmp, out_ty)
+                        } else if matches!(bin_op, BinOp::Div | BinOp::Rem)
+                            && (is_signed_int_ty(target_ty) || is_signed_int_ty(val_ty))
+                        {
+                            let w = if is_int_ty(target_ty) && is_int_ty(val_ty) {
+                                crate::backend_common::arith_int_ty(
+                                    target_ty,
+                                    false,
+                                    val_ty,
+                                    crate::backend_common::is_int_literal_expr(value),
+                                )
+                            } else {
+                                IrTy::I64
+                            };
+                            let q = self.emit_signed_div_rem(
+                                bin_op, &w, target_ty, lhs_expr, val_expr, span, indent,
+                            );
+                            (q, IrTy::I64)
                         } else if is_signed_int_ty(target_ty) || is_signed_int_ty(val_ty) {
                             let tmp = self.fresh_tmp();
-                            let expr_c = match bin_op {
-                                BinOp::Div => {
-                                    self.used_helpers.div_i64 = true;
-                                    match self.trap_sink {
-                                        TrapSink::Inline => {
-                                            let _ = self.alloc_trap_site(0, span);
-                                            format!(
-                                                "sn_div_i64((int64_t)({lhs_expr}), (int64_t)({val_expr}))"
-                                            )
-                                        }
-                                        TrapSink::Platform => {
-                                            let (mw, sid) = self.alloc_trap_site(0, span);
-                                            format!(
-                                                "sn_div_i64((int64_t)({lhs_expr}), (int64_t)({val_expr}), 0x{mw:08X}u, 0x{sid:08X}u)"
-                                            )
-                                        }
+                            let expr_c = {
+                                self.used_helpers.u64_to_i64 = true;
+                                let helper = match bin_op {
+                                    BinOp::Add => {
+                                        self.used_helpers.wrap_add_u64 = true;
+                                        "srx_sn_wrap_add_u64"
                                     }
-                                }
-                                BinOp::Rem => {
-                                    self.used_helpers.rem_i64 = true;
-                                    match self.trap_sink {
-                                        TrapSink::Inline => {
-                                            let _ = self.alloc_trap_site(0, span);
-                                            format!(
-                                                "sn_rem_i64((int64_t)({lhs_expr}), (int64_t)({val_expr}))"
-                                            )
-                                        }
-                                        TrapSink::Platform => {
-                                            let (mw, sid) = self.alloc_trap_site(0, span);
-                                            format!(
-                                                "sn_rem_i64((int64_t)({lhs_expr}), (int64_t)({val_expr}), 0x{mw:08X}u, 0x{sid:08X}u)"
-                                            )
-                                        }
+                                    BinOp::Sub => {
+                                        self.used_helpers.wrap_sub_u64 = true;
+                                        "srx_sn_wrap_sub_u64"
                                     }
-                                }
-                                _ => {
-                                    self.used_helpers.u64_to_i64 = true;
-                                    let helper = match bin_op {
-                                        BinOp::Add => {
-                                            self.used_helpers.wrap_add_u64 = true;
-                                            "srx_sn_wrap_add_u64"
-                                        }
-                                        BinOp::Sub => {
-                                            self.used_helpers.wrap_sub_u64 = true;
-                                            "srx_sn_wrap_sub_u64"
-                                        }
-                                        BinOp::Mul => {
-                                            self.used_helpers.wrap_mul_u64 = true;
-                                            "srx_sn_wrap_mul_u64"
-                                        }
-                                        _ => {
-                                            self.used_helpers.wrap_add_u64 = true;
-                                            "srx_sn_wrap_add_u64"
-                                        }
-                                    };
-                                    format!(
-                                        "sn_u64_to_i64({helper}((uint64_t)(int64_t)({lhs_expr}), (uint64_t)(int64_t)({val_expr})))"
-                                    )
-                                }
+                                    BinOp::Mul => {
+                                        self.used_helpers.wrap_mul_u64 = true;
+                                        "srx_sn_wrap_mul_u64"
+                                    }
+                                    _ => {
+                                        self.used_helpers.wrap_add_u64 = true;
+                                        "srx_sn_wrap_add_u64"
+                                    }
+                                };
+                                format!(
+                                    "sn_u64_to_i64({helper}((uint64_t)(int64_t)({lhs_expr}), (uint64_t)(int64_t)({val_expr})))"
+                                )
                             };
                             self.writeln(indent, &format!("int64_t {tmp} = {expr_c};"));
                             (tmp, IrTy::I64)
@@ -3970,27 +4006,8 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                             return self
                                 .emit_int_arith(*op, &w, &lval, &rval, false, *span, indent);
                         }
-                        let (q, _) =
-                            self.lower_div_rem(*op, &lval, &lty, &rval, &rty, rhs, *span, indent);
-                        if *op == BinOp::Div && matches!(w, IrTy::I8 | IrTy::I16 | IrTy::I32) {
-                            let hi = crate::backend_common::int_ty_bounds(&w).map_or(0, |b| b.1);
-                            let (fw, sid) =
-                                self.alloc_trap_site(SnFaultKind::DivOverflow.as_u8(), *span);
-                            let site = match self.trap_sink {
-                                TrapSink::Inline => String::new(),
-                                TrapSink::Platform => format!(", 0x{fw:08X}u, 0x{sid:08X}u"),
-                            };
-                            self.used_helpers.trange_s = true;
-                            let tmp = self.fresh_tmp();
-                            let out_cty = w.c_name();
-                            self.writeln(
-                                indent,
-                                &format!(
-                                    "{out_cty} {tmp} = ({out_cty})sn_trange_s((int64_t)({q}), {hi}LL{site});"
-                                ),
-                            );
-                            return (tmp, w);
-                        }
+                        let (q, _) = self
+                            .lower_div_rem(*op, &w, &lval, &lty, &rval, &rty, rhs, *span, indent);
                         if !matches!(w, IrTy::U64 | IrTy::I64) {
                             let out_cty = w.c_name();
                             let narrowed = self.fresh_tmp();

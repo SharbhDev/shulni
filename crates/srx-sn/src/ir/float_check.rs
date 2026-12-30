@@ -38,6 +38,7 @@
 //! conversion gave no diagnostic.
 
 use super::int_narrow::{Binding, Env, Narrowing};
+use super::int_range::IntVal;
 use super::{
     IrTy, IrTypeCtx, SpanKey, arm_binding_ty, infer_ir_expr_ty, is_ir_float, is_ir_int,
     is_signed_ir_int, lookup_local_ty, make_diag, span_key,
@@ -211,33 +212,36 @@ impl<'a> FloatCheck<'a> {
             crate::backend_common::is_int_literal_expr(rhs),
         );
         let w = crate::backend_common::arith_int_ty(lt, ll, rt, rl);
-        let Some((wlo, whi)) = crate::backend_common::int_ty_bounds(&w) else {
+        for (operand, lit) in [(lhs, ll), (rhs, rl)] {
+            let v = self.env().int_val(operand);
+            self.arith_operand(v, lit, &w, span);
+        }
+    }
+
+    /// Reports one operand value `v` that does not fit the arithmetic type `w`.
+    fn arith_operand(&mut self, v: Option<IntVal>, lit: bool, w: &IrTy, span: Span) {
+        let (Some(v), Some((wlo, whi))) = (v, crate::backend_common::int_ty_bounds(w)) else {
             return;
         };
-        for (operand, lit) in [(lhs, ll), (rhs, rl)] {
-            let Some(v) = self.env().int_val(operand) else {
-                continue;
-            };
-            if v.lo >= wlo && v.hi <= whi {
-                continue;
-            }
-            let message = match (&v.ty, lit) {
-                (Some(from), _) => format!(
-                    "Operand of type {from:?} does not fit the arithmetic type {w:?}. Convert it explicitly, for example with try_{}(x).",
-                    format!("{w:?}").to_ascii_lowercase()
-                ),
-                (None, _) => format!(
-                    "Integer literal operand {}..={} is out of the range of the arithmetic type {w:?} ({wlo}..={whi}).",
-                    v.lo, v.hi
-                ),
-            };
-            let code = if v.ty.is_some() {
-                crate::catalog::DIAG_IR_INT_NARROW
-            } else {
-                crate::catalog::DIAG_IR_INT_RANGE
-            };
-            self.diag(code, span, message);
+        if v.lo >= wlo && v.hi <= whi {
+            return;
         }
+        let message = match (&v.ty, lit) {
+            (Some(from), _) => format!(
+                "Operand of type {from:?} does not fit the arithmetic type {w:?}. Convert it explicitly, for example with try_{}(x).",
+                format!("{w:?}").to_ascii_lowercase()
+            ),
+            (None, _) => format!(
+                "Integer literal operand {}..={} is out of the range of the arithmetic type {w:?} ({wlo}..={whi}).",
+                v.lo, v.hi
+            ),
+        };
+        let code = if v.ty.is_some() {
+            crate::catalog::DIAG_IR_INT_NARROW
+        } else {
+            crate::catalog::DIAG_IR_INT_RANGE
+        };
+        self.diag(code, span, message);
     }
 
     /// Checks the arguments of an integer builtin call.
@@ -384,6 +388,13 @@ impl<'a> FloatCheck<'a> {
             && !operator_reports_float(value)
         {
             self.float_to_int(&value_ty, target, value.span());
+        }
+        if matches!(bin_op, BinOp::Div | BinOp::Rem) && is_ir_int(target) && is_ir_int(&value_ty) {
+            let lit = crate::backend_common::is_int_literal_expr(value);
+            let w = crate::backend_common::arith_int_ty(target, false, &value_ty, lit);
+            self.arith_operand(IntVal::of_ty(target.clone()), false, &w, value.span());
+            let v = self.env().int_val(value);
+            self.arith_operand(v, lit, &w, value.span());
         }
         let value_can_widen = matches!(
             bin_op,

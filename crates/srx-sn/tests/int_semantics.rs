@@ -815,6 +815,230 @@ fn bitwise_and_shift_results_keep_their_width_on_c11_and_wasm() -> Result<(), St
     assert_backends("bit", BIT_MODULE, &bit_cases())
 }
 
+/// `/`, `%`, `/=`, and `%=` work at the checked width and trap on `MIN / -1`.
+const DIV_MODULE: &str = "\
+pub fn div_add(x: U8) -> U8 ! {} {
+    (x / 1) + 1
+}
+pub fn div_inc(x: U8) -> U8 ! {} {
+    let y = x / 1
+    y += 1
+    y
+}
+pub fn rem_add(x: U8) -> U8 ! {} {
+    (x % 255) + 200
+}
+pub fn div_add_u32(x: U32) -> U32 ! {} {
+    (x / 1) + 1
+}
+pub fn sdiv_inc(x: I8) -> I8 ! {} {
+    let y = x / 1
+    y += 1
+    y
+}
+pub fn quot_i8(a: I8, b: I8) -> I8 ! {} {
+    a / b
+}
+pub fn mod_i8(a: I8, b: I8) -> I8 ! {} {
+    a % b
+}
+pub fn quot_i16(a: I16, b: I16) -> I16 ! {} {
+    a / b
+}
+pub fn mod_i16(a: I16, b: I16) -> I16 ! {} {
+    a % b
+}
+pub fn quot_i32(a: I32, b: I32) -> I32 ! {} {
+    a / b
+}
+pub fn mod_i32(a: I32, b: I32) -> I32 ! {} {
+    a % b
+}
+pub fn quot_i64(a: I64, b: I64) -> I64 ! {} {
+    a / b
+}
+pub fn mod_i64(a: I64, b: I64) -> I64 ! {} {
+    a % b
+}
+pub fn div_lit(a: I8) -> I8 ! {} {
+    a / -1
+}
+pub fn rem_lit(a: I8) -> I8 ! {} {
+    a % -1
+}
+pub fn rem_wide(a: I8, b: I16) -> I16 ! {} {
+    a % b
+}
+pub fn div_mixed(a: U8, b: I8) -> I16 ! {} {
+    a / b
+}
+pub fn div_assign_i8(a: I8, b: I8) -> I8 ! {} {
+    let y = a
+    y /= b
+    y
+}
+pub fn rem_assign_i8(a: I8, b: I8) -> I8 ! {} {
+    let y = a
+    y %= b
+    y
+}
+pub fn div_assign_lit(a: I8) -> I8 ! {} {
+    let y = a
+    y /= -1
+    y
+}
+pub fn rem_assign_lit(a: I8) -> I8 ! {} {
+    let y = a
+    y %= -1
+    y
+}
+pub fn div_assign_i16(a: I16, b: I16) -> I16 ! {} {
+    let y = a
+    y /= b
+    y
+}
+pub fn rem_assign_i32(a: I32, b: I32) -> I32 ! {} {
+    let y = a
+    y %= b
+    y
+}
+pub fn div_assign_i64(a: I64, b: I64) -> I64 ! {} {
+    let y = a
+    y /= b
+    y
+}
+pub fn rem_assign_i64(a: I64, b: I64) -> I64 ! {} {
+    let y = a
+    y %= b
+    y
+}
+pub fn div_assign_wide(a: I8, b: I16) -> I8 ! {} {
+    let y = a
+    y /= b
+    y
+}
+pub fn rem_assign_wide(a: I8, b: I16) -> I8 ! {} {
+    let y = a
+    y %= b
+    y
+}
+pub fn div_assign_mixed(a: U8, b: I8) -> U8 ! {} {
+    let y = a
+    y /= b
+    y
+}
+pub fn rem_assign_mixed(a: U8, b: I8) -> U8 ! {} {
+    let y = a
+    y %= b
+    y
+}
+pub fn div_assign_u8(a: U8, b: U16) -> U8 ! {} {
+    let y = a
+    y /= b
+    y
+}
+pub struct Cell {
+    v: I8,
+}
+pub fn div_assign_field(a: I8) -> I8 ! {} {
+    let c = Cell { v: a }
+    c.v /= -1
+    c.v
+}
+pub fn rem_assign_field(a: I8) -> I8 ! {} {
+    let c = Cell { v: a }
+    c.v %= -1
+    c.v
+}
+pub fn div_assign_elem(a: I8) -> I8 ! {} {
+    let s: [I8; 2] = [a, 1]
+    s[0] /= -1
+    s[0]
+}
+pub fn rem_assign_elem(a: I8) -> I8 ! {} {
+    let s: [I8; 2] = [a, 1]
+    s[0] %= -1
+    s[0]
+}
+";
+
+fn div_cases() -> Vec<(String, usize, Vec<i128>, Option<i128>)> {
+    let ty = |name: &str| INT_TYS.iter().position(|t| t.0 == name).unwrap_or(0);
+    let (u8t, u32t) = (ty("u8"), ty("u32"));
+    let (i8t, i16t, i32t, i64t) = (ty("i8"), ty("i16"), ty("i32"), ty("i64"));
+    let mut cases = Vec::new();
+    let mut c = |f: &str, t: usize, args: &[i128], want: Option<i128>| {
+        cases.push((f.to_owned(), t, args.to_vec(), want));
+    };
+    for f in ["div_add", "div_inc"] {
+        c(f, u8t, &[255], None);
+        c(f, u8t, &[40], Some(41));
+    }
+    c("rem_add", u8t, &[100], None);
+    c("rem_add", u8t, &[20], Some(220));
+    c("div_add_u32", u32t, &[u32::MAX.into()], None);
+    c("div_add_u32", u32t, &[7], Some(8));
+    c("sdiv_inc", i8t, &[127], None);
+    c("sdiv_inc", i8t, &[-7], Some(-6));
+    for (suffix, t, min) in [
+        ("i8", i8t, i128::from(i8::MIN)),
+        ("i16", i16t, i16::MIN.into()),
+        ("i32", i32t, i32::MIN.into()),
+        ("i64", i64t, i64::MIN.into()),
+    ] {
+        let (div, rem) = (format!("quot_{suffix}"), format!("mod_{suffix}"));
+        c(&div, t, &[min, -1], None);
+        c(&div, t, &[min + 1, -1], Some(-(min + 1)));
+        c(&div, t, &[-7, 2], Some(-3));
+        c(&div, t, &[1, 0], None);
+        c(&rem, t, &[min, -1], None);
+        c(&rem, t, &[min + 1, -1], Some(0));
+        c(&rem, t, &[-7, 2], Some(-1));
+        c(&rem, t, &[1, 0], None);
+    }
+    c("div_lit", i8t, &[-128], None);
+    c("div_lit", i8t, &[-127], Some(127));
+    c("rem_lit", i8t, &[-128], None);
+    c("rem_lit", i8t, &[-127], Some(0));
+    // A `%` of `I8` and `I16` computes in `I16`, where `-128 % -1` does not overflow.
+    c("rem_wide", i16t, &[-128, -1], Some(0));
+    c("div_mixed", i16t, &[200, -1], Some(-200));
+    c("div_assign_i8", i8t, &[-128, -1], None);
+    c("div_assign_i8", i8t, &[-127, -1], Some(127));
+    c("rem_assign_i8", i8t, &[-128, -1], None);
+    c("rem_assign_i8", i8t, &[-7, 2], Some(-1));
+    c("div_assign_lit", i8t, &[-128], None);
+    c("div_assign_lit", i8t, &[5], Some(-5));
+    c("rem_assign_lit", i8t, &[-128], None);
+    c("rem_assign_lit", i8t, &[5], Some(0));
+    c("div_assign_i16", i16t, &[i16::MIN.into(), -1], None);
+    c("rem_assign_i32", i32t, &[i32::MIN.into(), -1], None);
+    c("div_assign_i64", i64t, &[i64::MIN.into(), -1], None);
+    c("rem_assign_i64", i64t, &[i64::MIN.into(), -1], None);
+    c("div_assign_wide", i8t, &[-128, -1], None);
+    c("div_assign_wide", i8t, &[-128, 2], Some(-64));
+    c("rem_assign_wide", i8t, &[-128, -1], Some(0));
+    // The quotient of a mixed pair must fit the unsigned target.
+    c("div_assign_mixed", u8t, &[200, -1], None);
+    c("div_assign_mixed", u8t, &[200, 2], Some(100));
+    c("rem_assign_mixed", u8t, &[200, -3], Some(2));
+    c("div_assign_u8", u8t, &[200, 300], Some(0));
+    for f in ["div_assign_field", "div_assign_elem"] {
+        c(f, i8t, &[-128], None);
+        c(f, i8t, &[-127], Some(127));
+    }
+    for f in ["rem_assign_field", "rem_assign_elem"] {
+        c(f, i8t, &[-128], None);
+        c(f, i8t, &[-127], Some(0));
+    }
+    cases
+}
+
+#[test]
+fn division_and_remainder_keep_their_width_on_c11_and_wasm() -> Result<(), String> {
+    assert_backends("divrem", DIV_MODULE, &div_cases())
+}
+
 #[test]
 fn if_and_match_arm_tails_keep_their_width_on_c11_and_wasm() -> Result<(), String> {
     assert_backends("arm", ARM_MODULE, &arm_cases())
