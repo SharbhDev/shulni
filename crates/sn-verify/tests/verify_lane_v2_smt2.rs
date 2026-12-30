@@ -878,3 +878,44 @@ pub fn shr(x: U64) -> U64 ! {} requires x > 1 ensures result > 0 {
     }
     Ok(())
 }
+
+#[test]
+fn emit_smt2_emits_no_overflow_trap_guards_and_keeps_wrap_modular() -> Result<(), String> {
+    let src = "\
+pub fn u8_add_ge_ops(x: U8, y: U8) -> U8 ! {} ensures result >= x && result >= y {
+    x + y
+}
+
+pub fn u8_wrap_add_mod(x: U8) -> U8 ! {} requires x == 255 ensures result == 0 {
+    wrap_add(x, 1)
+}
+";
+    let report = emit_source_smt2("trap_guards.sn", src, TargetProfile::default(), false)
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    let add_ensures = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "u8_add_ge_ops" && o.kind == ObligationKind::Ensures)
+        .ok_or("missing u8_add_ge_ops Ensures")?;
+    assert_valid_smt2(&add_ensures.script);
+    assert!(
+        add_ensures.script.contains("; No-overflow trap guards")
+            && add_ensures.script.contains("bvuge (bvadd"),
+        "expected no-overflow guard in u8_add_ge_ops:\n{}",
+        add_ensures.script
+    );
+
+    let wrap_ensures = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "u8_wrap_add_mod" && o.kind == ObligationKind::Ensures)
+        .ok_or("missing u8_wrap_add_mod Ensures")?;
+    assert_valid_smt2(&wrap_ensures.script);
+    assert!(
+        !wrap_ensures.script.contains("; No-overflow trap guards"),
+        "wrap_add must stay modular without trap guards:\n{}",
+        wrap_ensures.script
+    );
+    Ok(())
+}

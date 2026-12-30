@@ -524,7 +524,7 @@ impl<'a> Analyzer<'a> {
         if env.unreachable {
             return;
         }
-        let ret_mutates = self.expr_has_mutation(ret_expr);
+        let ret_mutates = env.definite_trap || self.expr_has_mutation(ret_expr);
         match &self.func.ret_ty {
             IrTy::Result(ok_ty, _) => {
                 if let Expr::Call { callee, args, .. } = ret_expr
@@ -822,7 +822,7 @@ impl<'a> Analyzer<'a> {
             return;
         };
         let n_i = i128::try_from(n).unwrap_or(i128::MAX / 4);
-        let ok = !iv.is_empty() && iv.lo >= 0 && iv.hi < n_i;
+        let ok = !env.definite_trap && !iv.is_empty() && iv.lo >= 0 && iv.hi < n_i;
         self.obligations.push(ObligationReport {
             kind: ObligationKind::Bounds,
             line,
@@ -953,7 +953,7 @@ impl<'a> Analyzer<'a> {
             }
             _ => !wrapped_rhs.contains(0),
         };
-        let status = if nz {
+        let status = if nz && !env.definite_trap {
             // Also check signed MIN / -1 overflow across every signed integer width,
             // including narrow `I8`/`I16`/`I32` division (`srx_sn_trange_s`) and 64-bit `/` or `%`.
             let (li, _) = env.eval_interval(lhs, &self.consts);
@@ -1033,7 +1033,7 @@ impl<'a> Analyzer<'a> {
             return;
         };
         let (ri, _) = env.eval_interval(rhs, &self.consts);
-        let ok = !ri.is_empty() && ri.lo >= 0 && ri.hi < width;
+        let ok = !env.definite_trap && !ri.is_empty() && ri.lo >= 0 && ri.hi < width;
         self.obligations.push(ObligationReport {
             kind: ObligationKind::ShiftRange,
             line,
@@ -1058,8 +1058,13 @@ impl<'a> Analyzer<'a> {
         }
         let ret_eval = ret_expr
             .filter(|re| !self.expr_has_mutation(re))
-            .map(|re| env.eval_interval(re, &self.consts));
+            .map(|re| env.eval_interval_checked(re, &self.consts));
         let mut r_env = env.clone();
+        if let Some((_, _, true)) = ret_eval
+            && !r_env.unreachable
+        {
+            r_env.definite_trap = true;
+        }
         let saved_result = if self.func.ret_ty != IrTy::Unit {
             let saved_tys: Vec<(String, IrTy)> = self
                 .var_tys
@@ -1077,11 +1082,15 @@ impl<'a> Analyzer<'a> {
             let ret_ty_iv = Interval::from_ir_ty(&self.func.ret_ty);
             if let Some(iv) = ret_ty_iv {
                 r_env.set_ty_bound("result", iv);
-                if let Some((ret_iv, form)) = ret_eval {
-                    match convert_to_ty(ret_iv, &self.func.ret_ty) {
-                        Some((conv_iv, true)) => r_env.set_var("result", conv_iv, form),
-                        Some((conv_iv, false)) => r_env.set_var("result", conv_iv, None),
-                        None => r_env.set_var("result", ret_iv, form),
+                if let Some((ret_iv, form, traps)) = ret_eval {
+                    if traps {
+                        r_env.set_var("result", iv, None);
+                    } else {
+                        match convert_to_ty(ret_iv, &self.func.ret_ty) {
+                            Some((conv_iv, true)) => r_env.set_var("result", conv_iv, form),
+                            Some((conv_iv, false)) => r_env.set_var("result", conv_iv, None),
+                            None => r_env.set_var("result", ret_iv, form),
+                        }
                     }
                 } else {
                     r_env.set_var("result", iv, None);
@@ -1098,7 +1107,8 @@ impl<'a> Analyzer<'a> {
             if ct.kind == ContractKind::Ensures {
                 let mutates = self.expr_has_mutation(&ct.expr);
                 let _ = self.eval_expr(&mut r_env, &ct.expr);
-                let proved = !mutates && r_env.proves_cond(&ct.expr, &self.consts);
+                let proved =
+                    !mutates && !r_env.definite_trap && r_env.proves_cond(&ct.expr, &self.consts);
                 self.obligations.push(ObligationReport {
                     kind: ObligationKind::Ensures,
                     line: ct.span.line,
@@ -1361,10 +1371,36 @@ impl<'a> Analyzer<'a> {
                         };
                         let mut next = if self.expr_has_mutation(value) {
                             Interval::top()
+                        } else if matches!(
+                            bop,
+                            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+                        ) {
+                            let (iv, _, traps) = env.eval_interval_checked(&compound, &self.consts);
+                            if !env.unreachable && traps {
+                                env.definite_trap = true;
+                            }
+                            iv
                         } else {
                             env.eval_interval(&compound, &self.consts).0
                         };
-                        if let Some((conv_iv, _)) = self
+                        if matches!(
+                            bop,
+                            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+                        ) {
+                            if let Some(ty_iv) = self
+                                .resolve_path_ty(name, fields)
+                                .and_then(|t| Interval::from_ir_ty(unwrap_ref_ty(&t)))
+                            {
+                                if !next.is_empty() && next.intersect(ty_iv).is_empty() {
+                                    if !env.unreachable {
+                                        env.definite_trap = true;
+                                    }
+                                    next = ty_iv;
+                                } else {
+                                    next = next.intersect(ty_iv);
+                                }
+                            }
+                        } else if let Some((conv_iv, _)) = self
                             .resolve_path_ty(name, fields)
                             .and_then(|t| convert_to_ty(next, &t))
                         {
@@ -1772,7 +1808,11 @@ impl<'a> Analyzer<'a> {
                 if self.expr_has_mutation(lhs) || self.expr_has_mutation(rhs) {
                     (Interval::top(), None)
                 } else {
-                    env.eval_interval(expr, &self.consts)
+                    let (iv, form, traps) = env.eval_interval_checked(expr, &self.consts);
+                    if !env.unreachable && traps {
+                        env.definite_trap = true;
+                    }
+                    (iv, form)
                 }
             }
             Expr::Unary { expr: inner, .. } => {
@@ -1780,7 +1820,11 @@ impl<'a> Analyzer<'a> {
                 if self.expr_has_mutation(inner) {
                     (Interval::top(), None)
                 } else {
-                    env.eval_interval(expr, &self.consts)
+                    let (iv, form, traps) = env.eval_interval_checked(expr, &self.consts);
+                    if !env.unreachable && traps {
+                        env.definite_trap = true;
+                    }
+                    (iv, form)
                 }
             }
             Expr::Call { callee, args, .. } => {

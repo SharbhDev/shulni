@@ -2281,8 +2281,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.43");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.40");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.44");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.41");
 
     let src = "\
 @trusted_extern
@@ -6162,5 +6162,140 @@ pub fn sar_not_logical(x: I64) -> I64 ! {} requires x == -8 ensures result >= 0 
         .find_fn("sar_not_logical")
         .ok_or("missing sar_not_logical")?;
     assert_eq!(bad.verdict, VerifyVerdict::Refuted, "{bad:#?}");
+    Ok(())
+}
+
+#[test]
+fn v1_trap_on_overflow_blocks_wrapped_proofs_and_proves_returning_paths() -> Result<(), String> {
+    let src = "\
+pub fn u8_add_trap_wrap(x: U8) -> U8 ! {} requires x == 255 ensures result == 0 {
+    x + 1
+}
+
+pub fn u8_add_assign_trap_wrap(x: U8) -> U8 ! {} requires x == 255 ensures result == 0 {
+    let y: U8 = x
+    y += 1
+    y
+}
+
+pub fn u8_sub_trap_wrap(x: U8) -> U8 ! {} requires x == 0 ensures result == 255 {
+    x - 1
+}
+
+pub fn u64_sub_trap_wrap(x: U64) -> U64 ! {} requires x == 0 ensures result == 18446744073709551615 {
+    x - 1
+}
+
+pub fn i8_neg_trap_wrap(x: I8) -> I8 ! {} requires x == -128 ensures result == -128 {
+    -x
+}
+
+pub fn u8_masked_add_trap_wrap(x: U8) -> U8 ! {} requires (x & 255) == 255 ensures result == 0 {
+    x + 1
+}
+
+pub fn u8_trap_bounds(a: [U64; 2], x: U8) -> U64 ! {} requires x == 255 {
+    a[x + 1]
+}
+
+pub fn u8_wrap_add_ok(x: U8) -> U8 ! {} requires x == 255 ensures result == 0 {
+    wrap_add(x, 1)
+}
+
+pub fn as_u8_wrap_ok(x: U64) -> U8 ! {} requires x == 256 ensures result == 0 {
+    as_u8_wrap(x)
+}
+
+pub fn u8_add_gt(x: U8) -> U8 ! {} ensures result > x {
+    x + 1
+}
+
+pub fn u8_add_let_gt(x: U8) -> U8 ! {} ensures result > x {
+    let y: U8 = x + 1
+    y
+}
+
+pub fn i8_add_gt(x: I8) -> I8 ! {} ensures result > x {
+    x + 1
+}
+
+pub fn u64_add_gt(x: U64) -> U64 ! {} ensures result > x {
+    x + 1
+}
+
+pub fn i64_add_gt(x: I64) -> I64 ! {} ensures result > x {
+    x + 1
+}
+
+pub fn u8_sub_lt(x: U8) -> U8 ! {} ensures result < x {
+    x - 1
+}
+
+pub fn dead_branch_trap_ok(x: U8) -> U8 ! {} requires x < 10 ensures result == 0 {
+    if x == 255 {
+        return x + 1
+    }
+    0
+}
+
+pub fn short_circuit_and_ok(x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    if false && (x + 1) == 0 {
+        return 0
+    }
+    1
+}
+";
+    let rep = verify_source("v1_trap_ovf.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "u8_add_trap_wrap",
+        "u8_add_assign_trap_wrap",
+        "u8_sub_trap_wrap",
+        "u64_sub_trap_wrap",
+        "i8_neg_trap_wrap",
+        "u8_trap_bounds",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Unknown,
+            "expected Unknown (no wrapped proof, no counterexample) for {name}, got {f:#?}"
+        );
+    }
+
+    let masked = rep
+        .find_fn("u8_masked_add_trap_wrap")
+        .ok_or("missing u8_masked_add_trap_wrap")?;
+    assert_ne!(
+        masked.verdict,
+        VerifyVerdict::Proved,
+        "must not prove u8_masked_add_trap_wrap: {masked:#?}"
+    );
+    assert_ne!(
+        masked.verdict,
+        VerifyVerdict::Refuted,
+        "must not refute u8_masked_add_trap_wrap: {masked:#?}"
+    );
+
+    for name in [
+        "u8_wrap_add_ok",
+        "as_u8_wrap_ok",
+        "u8_add_gt",
+        "u8_add_let_gt",
+        "i8_add_gt",
+        "u64_add_gt",
+        "i64_add_gt",
+        "u8_sub_lt",
+        "dead_branch_trap_ok",
+        "short_circuit_and_ok",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected Proved for {name}, got {f:#?}"
+        );
+    }
     Ok(())
 }

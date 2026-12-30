@@ -600,12 +600,36 @@ pub fn refine_function_with_v2_outcome(
     let mut had_transient_failure = false;
     let mut saw_non_unavailable = false;
     let mut unsat_per_coord: BTreeMap<(&'static str, usize, usize), usize> = BTreeMap::new();
-    for q in &queries {
+    for (idx, q) in queries.iter().enumerate() {
         let coord = (q.kind.as_str(), q.line, q.col);
         match run_smt2_query(cvc5_bin, &q.script, rlimit, timeout_ms) {
             SolverAnswer::Unsat => {
                 saw_non_unavailable = true;
-                *unsat_per_coord.entry(coord).or_insert(0) += 1;
+                let non_vacuous = if let Some(Some(tc)) = smt_res.trap_checks.get(idx) {
+                    match run_smt2_query(cvc5_bin, &tc.non_trapping_sat, rlimit, timeout_ms) {
+                        SolverAnswer::Sat(_) => true,
+                        SolverAnswer::Unsat => {
+                            match run_smt2_query(cvc5_bin, &tc.base_path_sat, rlimit, timeout_ms) {
+                                SolverAnswer::Unsat => true,
+                                SolverAnswer::Sat(_) | SolverAnswer::Unknown => false,
+                                SolverAnswer::Timeout | SolverAnswer::Unavailable(_) => {
+                                    had_transient_failure = true;
+                                    false
+                                }
+                            }
+                        }
+                        SolverAnswer::Unknown => false,
+                        SolverAnswer::Timeout | SolverAnswer::Unavailable(_) => {
+                            had_transient_failure = true;
+                            false
+                        }
+                    }
+                } else {
+                    true
+                };
+                if non_vacuous {
+                    *unsat_per_coord.entry(coord).or_insert(0) += 1;
+                }
             }
             SolverAnswer::Sat(model) => {
                 saw_non_unavailable = true;

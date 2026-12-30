@@ -170,6 +170,7 @@ struct EncTerm {
 struct FnCtx {
     decls: Vec<String>,
     asserts: Vec<String>,
+    trap_guards: Vec<String>,
     ssa: BTreeMap<String, (String, SmtSort)>,
     var_tys: BTreeMap<String, IrTy>,
     declared_syms: BTreeSet<String>,
@@ -184,6 +185,7 @@ impl FnCtx {
         Self {
             decls: Vec::new(),
             asserts: Vec::new(),
+            trap_guards: Vec::new(),
             ssa: BTreeMap::new(),
             var_tys: BTreeMap::new(),
             declared_syms: BTreeSet::new(),
@@ -191,6 +193,12 @@ impl FnCtx {
             shadowed_names: BTreeSet::new(),
             next_ssa: 0,
             next_fresh: 0,
+        }
+    }
+
+    fn push_trap_guard(&mut self, guard: String) {
+        if !self.trap_guards.contains(&guard) {
+            self.trap_guards.push(guard);
         }
     }
 
@@ -266,6 +274,7 @@ struct SmtEmitter<'a> {
     const_sorts: BTreeMap<String, SmtSort>,
     target_unknown: Option<BTreeSet<(&'static str, usize, usize)>>,
     obligations: Vec<Smt2Obligation>,
+    trap_checks: Vec<Option<TrapReachabilityScripts>>,
     skipped_unsupported: usize,
     skipped_coords: BTreeSet<(&'static str, usize, usize)>,
     used_filenames: BTreeMap<String, usize>,
@@ -293,6 +302,7 @@ impl<'a> SmtEmitter<'a> {
             const_sorts,
             target_unknown,
             obligations: Vec::new(),
+            trap_checks: Vec::new(),
             skipped_unsupported: 0,
             skipped_coords: BTreeSet::new(),
             used_filenames: BTreeMap::new(),
@@ -366,12 +376,48 @@ impl<'a> SmtEmitter<'a> {
             script.push_str(asrt);
             script.push_str(")\n");
         }
+        if !ctx.trap_guards.is_empty() {
+            script.push_str("; No-overflow trap guards\n");
+            for guard in &ctx.trap_guards {
+                script.push_str("(assert ");
+                script.push_str(guard);
+                script.push_str(")\n");
+            }
+        }
         script.push_str("; Negated obligation (unsat proves safety)\n");
         script.push_str("(assert ");
         script.push_str(negated);
         script.push_str(")\n");
         script.push_str("(check-sat)\n");
         script.push_str("(get-model)\n");
+
+        let trap_check = if ctx.trap_guards.is_empty() {
+            None
+        } else {
+            let mut base = String::new();
+            base.push_str("(set-logic QF_BV)\n");
+            for decl in &ctx.decls {
+                base.push_str(decl);
+                base.push('\n');
+            }
+            for asrt in &ctx.asserts {
+                base.push_str("(assert ");
+                base.push_str(asrt);
+                base.push_str(")\n");
+            }
+            let mut non_trapping = base.clone();
+            for guard in &ctx.trap_guards {
+                non_trapping.push_str("(assert ");
+                non_trapping.push_str(guard);
+                non_trapping.push_str(")\n");
+            }
+            non_trapping.push_str("(check-sat)\n");
+            base.push_str("(check-sat)\n");
+            Some(TrapReachabilityScripts {
+                non_trapping_sat: non_trapping,
+                base_path_sat: base,
+            })
+        };
 
         self.obligations.push(Smt2Obligation {
             fn_name: self.func.name.clone(),
@@ -381,6 +427,7 @@ impl<'a> SmtEmitter<'a> {
             filename,
             script,
         });
+        self.trap_checks.push(trap_check);
     }
 
     fn declare_ty(&self, ctx: &mut FnCtx, path: &str, ty: &IrTy, depth: usize) {
@@ -818,6 +865,20 @@ impl<'a> SmtEmitter<'a> {
         expr: &Expr,
         expected_sort: Option<SmtSort>,
     ) -> Option<EncTerm> {
+        let saved_guards = ctx.trap_guards.len();
+        let res = self.encode_expr_expected_inner(ctx, expr, expected_sort);
+        if res.is_none() {
+            ctx.trap_guards.truncate(saved_guards);
+        }
+        res
+    }
+
+    fn encode_expr_expected_inner(
+        &self,
+        ctx: &mut FnCtx,
+        expr: &Expr,
+        expected_sort: Option<SmtSort>,
+    ) -> Option<EncTerm> {
         match expr {
             Expr::Bool(b, _) => Some(EncTerm {
                 expr: if *b {
@@ -1012,6 +1073,12 @@ impl<'a> SmtEmitter<'a> {
                         if !is_int_literal_expr(inner)
                             && matches!(t.sort, SmtSort::Bv { signed: true, .. })
                         {
+                            if t.is_lit.is_none()
+                                && let Some(bits) = t.sort.bits()
+                            {
+                                let min_bv = bv_signed_min(bits);
+                                ctx.push_trap_guard(format!("(distinct {} {min_bv})", t.expr));
+                            }
                             return Some(EncTerm {
                                 expr: format!("(bvneg {})", t.expr),
                                 sort: t.sort,
@@ -1023,6 +1090,10 @@ impl<'a> SmtEmitter<'a> {
                             signed: true,
                         };
                         let coerced = coerce_term_to_sort(&t, target)?;
+                        if t.is_lit.is_none() {
+                            let min_bv = bv_signed_min(64);
+                            ctx.push_trap_guard(format!("(distinct {coerced} {min_bv})"));
+                        }
                         Some(EncTerm {
                             expr: format!("(bvneg {coerced})"),
                             sort: target,
@@ -1052,10 +1123,24 @@ impl<'a> SmtEmitter<'a> {
             }
             Expr::Bin { op, lhs, rhs, .. } => {
                 let lt = self.encode_expr(ctx, lhs)?;
-                let rt = self.encode_expr(ctx, rhs)?;
                 if matches!(op, BinOp::And | BinOp::Or) {
-                    if lt.sort != SmtSort::Bool || rt.sort != SmtSort::Bool {
+                    if lt.sort != SmtSort::Bool {
                         return None;
+                    }
+                    let guard_mark = ctx.trap_guards.len();
+                    let rt = self.encode_expr(ctx, rhs)?;
+                    if rt.sort != SmtSort::Bool {
+                        return None;
+                    }
+                    let rhs_guards = ctx.trap_guards.split_off(guard_mark);
+                    if !rhs_guards.is_empty() {
+                        let cond = if *op == BinOp::And {
+                            lt.expr.clone()
+                        } else {
+                            format!("(not {})", lt.expr)
+                        };
+                        let body = conjoin_smt_bools(rhs_guards);
+                        ctx.push_trap_guard(format!("(=> {cond} {body})"));
                     }
                     let smt_op = if *op == BinOp::And { "and" } else { "or" };
                     return Some(EncTerm {
@@ -1064,6 +1149,7 @@ impl<'a> SmtEmitter<'a> {
                         is_lit: None,
                     });
                 }
+                let rt = self.encode_expr(ctx, rhs)?;
                 if lt.sort == SmtSort::Bool && rt.sort == SmtSort::Bool {
                     return match op {
                         BinOp::Eq => Some(EncTerm {
@@ -1110,9 +1196,21 @@ impl<'a> SmtEmitter<'a> {
                 .flatten();
                 let bits_of = |term: String| truncate_term(term, bit_res.clone(), common_sort);
                 let (expr, sort) = match op {
-                    BinOp::Add => (format!("(bvadd {le} {re})"), common_sort),
-                    BinOp::Sub => (format!("(bvsub {le} {re})"), common_sort),
-                    BinOp::Mul => (format!("(bvmul {le} {re})"), common_sort),
+                    BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                        if let SmtSort::Bv { bits, signed } = common_sort
+                            && let Some(guard) =
+                                bv_arith_no_overflow_guard(*op, &le, &re, bits, signed)
+                        {
+                            ctx.push_trap_guard(guard);
+                        }
+                        let smt_op = match op {
+                            BinOp::Add => "bvadd",
+                            BinOp::Sub => "bvsub",
+                            BinOp::Mul => "bvmul",
+                            _ => return None,
+                        };
+                        (format!("({smt_op} {le} {re})"), common_sort)
+                    }
                     BinOp::BitAnd => bits_of(format!("(bvand {le} {re})")),
                     BinOp::BitOr => bits_of(format!("(bvor {le} {re})")),
                     BinOp::BitXor => bits_of(format!("(bvxor {le} {re})")),
@@ -1186,8 +1284,20 @@ impl<'a> SmtEmitter<'a> {
                     return None;
                 }
                 let target = expected_sort.or_else(|| self.infer_expr_sort(ctx, expr))?;
+                let t_mark = ctx.trap_guards.len();
                 let tt = self.encode_expr_expected(ctx, te, Some(target))?;
+                let t_guards = ctx.trap_guards.split_off(t_mark);
+                let e_mark = ctx.trap_guards.len();
                 let et = self.encode_expr_expected(ctx, ee, Some(target))?;
+                let e_guards = ctx.trap_guards.split_off(e_mark);
+                if !t_guards.is_empty() {
+                    let body = conjoin_smt_bools(t_guards);
+                    ctx.push_trap_guard(format!("(=> {} {body})", ct.expr));
+                }
+                if !e_guards.is_empty() {
+                    let body = conjoin_smt_bools(e_guards);
+                    ctx.push_trap_guard(format!("(=> (not {}) {body})", ct.expr));
+                }
                 let tc = coerce_term_to_sort(&tt, target)?;
                 let ec = coerce_term_to_sort(&et, target)?;
                 Some(EncTerm {
@@ -1500,9 +1610,25 @@ impl<'a> SmtEmitter<'a> {
                         self.walk_expr(ctx, rhs);
                         self.emit_shift(ctx, lhs, rhs, span.line, span.col);
                     }
+                    BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                        self.walk_expr(ctx, rhs);
+                        if !self.expr_has_mutation(expr) {
+                            let _ = self.encode_expr(ctx, expr);
+                        }
+                    }
                     _ => {
                         self.walk_expr(ctx, rhs);
                     }
+                }
+            }
+            Expr::Unary {
+                op: UnOp::Neg,
+                expr: inner,
+                ..
+            } => {
+                self.walk_expr(ctx, inner);
+                if !self.expr_has_mutation(expr) {
+                    let _ = self.encode_expr(ctx, expr);
                 }
             }
             Expr::Unary { expr: inner, .. }
@@ -1749,6 +1875,12 @@ impl<'a> SmtEmitter<'a> {
                         };
                         let enc = self.encode_expr(ctx, &compound);
                         if let Some(sort) = ctx.ssa.get(&path).map(|(_, s)| *s) {
+                            if matches!(bop, BinOp::Add | BinOp::Sub | BinOp::Mul)
+                                && let Some(ref et) = enc
+                                && let Some(guard) = bv_fits_sort_guard(et, sort)
+                            {
+                                ctx.push_trap_guard(guard);
+                            }
                             let sym = ctx.fresh_sym(&path, sort);
                             if let Some(ref et) = enc
                                 && let Some(coerced) = coerce_term_to_sort(et, sort)
@@ -2337,10 +2469,19 @@ fn sanitize_filename(raw: &str) -> String {
     if out.is_empty() { "fn".to_owned() } else { out }
 }
 
+/// Optional non-trapping and base-path reachability checks emitted alongside
+/// an obligation whose path contains trapping integer arithmetic.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TrapReachabilityScripts {
+    pub non_trapping_sat: String,
+    pub base_path_sat: String,
+}
+
 /// Per-function `SMT-LIB 2.6` emission result, tracking coordinates where any path was skipped.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FnSmt2Result {
     pub obligations: Vec<Smt2Obligation>,
+    pub trap_checks: Vec<Option<TrapReachabilityScripts>>,
     pub skipped_unsupported: usize,
     pub skipped_coords: BTreeSet<(&'static str, usize, usize)>,
     pub initial_syms: BTreeMap<String, String>,
@@ -2356,6 +2497,7 @@ pub(crate) fn emit_function_smt2(
     emitter.run();
     FnSmt2Result {
         obligations: emitter.obligations,
+        trap_checks: emitter.trap_checks,
         skipped_unsupported: emitter.skipped_unsupported,
         skipped_coords: emitter.skipped_coords,
         initial_syms: emitter.initial_syms,
@@ -2409,7 +2551,7 @@ pub(crate) fn emit_requires_sat_smt2(module: &ModuleIr, func: &FnIr) -> Option<S
             }
         }
     }
-    if ctx.asserts.is_empty() {
+    if ctx.asserts.is_empty() && ctx.trap_guards.is_empty() {
         return None;
     }
     let safe_fn = scrub_secret_text(&func.name).replace(['\n', '\r'], " ");
@@ -2426,6 +2568,11 @@ pub(crate) fn emit_requires_sat_smt2(module: &ModuleIr, func: &FnIr) -> Option<S
     for asrt in &ctx.asserts {
         script.push_str("(assert ");
         script.push_str(asrt);
+        script.push_str(")\n");
+    }
+    for guard in &ctx.trap_guards {
+        script.push_str("(assert ");
+        script.push_str(guard);
         script.push_str(")\n");
     }
     script.push_str("(check-sat)\n");
@@ -2519,6 +2666,98 @@ pub fn write_smt2_report(report: &Smt2EmitReport, out_dir: &Path) -> Result<Vec<
     }
     written.sort();
     Ok(written)
+}
+
+/// Exact `QF_BV` no-overflow predicate for trapping `+`, `-`, and `*`.
+fn bv_arith_no_overflow_guard(
+    op: BinOp,
+    le: &str,
+    re: &str,
+    bits: u32,
+    signed: bool,
+) -> Option<String> {
+    if bits == 0 || bits > 64 {
+        return None;
+    }
+    let bits_m1 = bits - 1;
+    Some(match (op, signed) {
+        (BinOp::Add, false) => format!("(bvuge (bvadd {le} {re}) {le})"),
+        (BinOp::Sub, false) => format!("(bvuge {le} {re})"),
+        (BinOp::Mul, false) => {
+            let hi = 2 * bits - 1;
+            format!(
+                "(= ((_ extract {hi} {bits}) (bvmul ((_ zero_extend {bits}) {le}) ((_ zero_extend {bits}) {re}))) (_ bv0 {bits}))"
+            )
+        }
+        (BinOp::Add, true) => format!(
+            "(let ((sn_ovf (bvadd ((_ sign_extend 1) {le}) ((_ sign_extend 1) {re})))) (= ((_ extract {bits} {bits}) sn_ovf) ((_ extract {bits_m1} {bits_m1}) sn_ovf)))"
+        ),
+        (BinOp::Sub, true) => format!(
+            "(let ((sn_ovf (bvsub ((_ sign_extend 1) {le}) ((_ sign_extend 1) {re})))) (= ((_ extract {bits} {bits}) sn_ovf) ((_ extract {bits_m1} {bits_m1}) sn_ovf)))"
+        ),
+        (BinOp::Mul, true) => format!(
+            "(let ((sn_ovf (bvmul ((_ sign_extend {bits}) {le}) ((_ sign_extend {bits}) {re})))) (= sn_ovf ((_ sign_extend {bits}) ((_ extract {bits_m1} 0) sn_ovf))))"
+        ),
+        _ => return None,
+    })
+}
+
+/// Exact `QF_BV` predicate asserting that `term` fits in `dst` without wrapping.
+fn bv_fits_sort_guard(term: &EncTerm, dst: SmtSort) -> Option<String> {
+    if term.sort == dst {
+        return None;
+    }
+    let SmtSort::Bv {
+        bits: src_bits,
+        signed: src_signed,
+    } = term.sort
+    else {
+        return None;
+    };
+    let SmtSort::Bv {
+        bits: dst_bits,
+        signed: dst_signed,
+    } = dst
+    else {
+        return None;
+    };
+    if src_bits < dst_bits && (src_signed == dst_signed || (!src_signed && dst_signed)) {
+        return None;
+    }
+    let expr = &term.expr;
+    match (src_signed, dst_signed) {
+        (false, false) => {
+            let max_dst = bv_lit_u128((1u128 << dst_bits) - 1, src_bits);
+            Some(format!("(bvule {expr} {max_dst})"))
+        }
+        (false, true) => {
+            let max_dst = bv_lit_u128((1u128 << (dst_bits - 1)) - 1, src_bits);
+            Some(format!("(bvule {expr} {max_dst})"))
+        }
+        (true, false) => {
+            let zero = bv_lit_i128(0, src_bits);
+            let nonneg = format!("(bvsge {expr} {zero})");
+            if dst_bits >= src_bits {
+                Some(nonneg)
+            } else {
+                let max_dst = bv_lit_u128((1u128 << dst_bits) - 1, src_bits);
+                Some(format!("(and {nonneg} (bvsle {expr} {max_dst}))"))
+            }
+        }
+        (true, true) => {
+            let lo = bv_lit_i128(-(1_i128 << (dst_bits - 1)), src_bits);
+            let hi = bv_lit_i128((1_i128 << (dst_bits - 1)) - 1, src_bits);
+            Some(format!("(and (bvsge {expr} {lo}) (bvsle {expr} {hi}))"))
+        }
+    }
+}
+
+fn conjoin_smt_bools(mut guards: Vec<String>) -> String {
+    if guards.len() == 1 {
+        guards.pop().unwrap_or_else(|| "true".to_owned())
+    } else {
+        format!("(and {})", guards.join(" "))
+    }
 }
 
 /// Discards the bits of a bit operation above the width of its type `ty`.

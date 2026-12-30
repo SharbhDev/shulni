@@ -494,6 +494,7 @@ pub enum LinearForm {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RelEnv {
     pub unreachable: bool,
+    pub definite_trap: bool,
     pub vars: BTreeMap<String, Interval>,
     pub ty_bounds: BTreeMap<String, Interval>,
     pub const_ty_bounds: BTreeMap<String, Interval>,
@@ -513,6 +514,7 @@ impl RelEnv {
     pub fn unreachable() -> Self {
         Self {
             unreachable: true,
+            definite_trap: false,
             ..Self::default()
         }
     }
@@ -594,11 +596,18 @@ impl RelEnv {
         if c < *entry {
             *entry = c;
         }
+        let eff_c = *entry;
+        if let Some(&rev) = self.diffs.get(&(b.to_owned(), a.to_owned()))
+            && eff_c.checked_add(rev).is_some_and(|sum| sum < 0)
+        {
+            self.unreachable = true;
+            return;
+        }
         // Propagate bounds from `b` to `a` and from `a` to `b`.
         let ia = self.interval_of_raw(a);
         let ib = self.interval_of_raw(b);
-        self.tighten(a, Interval::new(i128::MIN / 4, ib.hi.saturating_add(c)));
-        self.tighten(b, Interval::new(ia.lo.saturating_sub(c), i128::MAX / 4));
+        self.tighten(a, Interval::new(i128::MIN / 4, ib.hi.saturating_add(eff_c)));
+        self.tighten(b, Interval::new(ia.lo.saturating_sub(eff_c), i128::MAX / 4));
     }
 
     pub fn set_ty_bound(&mut self, name: &str, bound: Interval) {
@@ -714,6 +723,26 @@ impl RelEnv {
                     self.add_diff(src, name, 0);
                     if self.non_zero.contains(src) {
                         self.non_zero.insert(name.to_owned());
+                    }
+                    let related_diffs: Vec<(String, i128, bool)> = self
+                        .diffs
+                        .iter()
+                        .filter_map(|((a, b), &c)| {
+                            if a == src && b != name {
+                                Some((b.clone(), c, true))
+                            } else if b == src && a != name {
+                                Some((a.clone(), c, false))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    for (other, c, is_lhs) in related_diffs {
+                        if is_lhs {
+                            self.add_diff(name, &other, c);
+                        } else {
+                            self.add_diff(&other, name, c);
+                        }
                     }
                     let related: Vec<(String, i128)> = self
                         .sum_upper
@@ -848,6 +877,7 @@ impl RelEnv {
             .collect();
         Self {
             unreachable: false,
+            definite_trap: self.definite_trap && other.definite_trap,
             vars,
             ty_bounds,
             const_ty_bounds,
@@ -872,60 +902,97 @@ impl RelEnv {
         expr: &Expr,
         consts: &BTreeMap<String, i128>,
     ) -> (Interval, Option<LinearForm>) {
+        let (iv, form, _) = self.eval_interval_checked(expr, consts);
+        (iv, form)
+    }
+
+    /// Evaluates a pure expression with trap-on-overflow clipping.
+    ///
+    /// Returns `(interval, linear_form, definite_trap)`. When a trapping operation
+    /// definitely overflows its operation width, returns `(Interval::top(), None, true)`
+    /// rather than wrapping or returning `Interval::bottom()`.
+    pub(crate) fn eval_interval_checked(
+        &self,
+        expr: &Expr,
+        consts: &BTreeMap<String, i128>,
+    ) -> (Interval, Option<LinearForm>, bool) {
         match expr {
-            Expr::Int(v, _) => (Interval::singleton(i128::from(*v)), None),
-            Expr::Bool(b, _) => (Interval::singleton(i128::from(*b)), None),
+            Expr::Int(v, _) => (Interval::singleton(i128::from(*v)), None, false),
+            Expr::Bool(b, _) => (Interval::singleton(i128::from(*b)), None, false),
             Expr::Ident(name, _) => {
                 if self.is_module_const(name, consts) {
                     if let Some(&c) = consts.get(name) {
-                        (Interval::singleton(c), None)
+                        (Interval::singleton(c), None, false)
                     } else if let Some(&b) = self.const_ty_bounds.get(name) {
-                        (b, None)
+                        (b, None, false)
                     } else {
-                        (Interval::top(), None)
+                        (Interval::top(), None, false)
                     }
                 } else {
                     (
                         self.interval_of(name),
                         Some(LinearForm::Alias(name.clone())),
+                        false,
                     )
                 }
             }
             Expr::Field { .. } => {
                 if let Some(path) = expr_to_path(expr) {
-                    (self.interval_of(&path), Some(LinearForm::Alias(path)))
+                    (
+                        self.interval_of(&path),
+                        Some(LinearForm::Alias(path)),
+                        false,
+                    )
                 } else {
-                    (Interval::top(), None)
+                    (Interval::top(), None, false)
                 }
             }
             Expr::Unary {
                 op, expr: inner, ..
             } => {
-                let (iv, _) = self.eval_interval(inner, consts);
-                let out = match op {
-                    UnOp::Neg => wrap_interval_64(iv.iv_neg(), true).0,
+                let (iv, _, inner_traps) = self.eval_interval_checked(inner, consts);
+                let (out, op_traps) = match op {
+                    UnOp::Neg => {
+                        let neg_iv = iv.iv_neg();
+                        if is_int_literal_expr(inner) {
+                            (neg_iv, false)
+                        } else {
+                            let ty_iv = self
+                                .expr_int_ty(expr, consts)
+                                .and_then(|t| Interval::from_ir_ty(&t))
+                                .unwrap_or_else(|| {
+                                    Interval::new(i128::from(i64::MIN), i128::from(i64::MAX))
+                                });
+                            clip_trapping_interval(neg_iv, ty_iv)
+                        }
+                    }
                     UnOp::Not => {
-                        if iv == Interval::singleton(0) {
+                        let res = if iv == Interval::singleton(0) {
                             Interval::singleton(1)
                         } else if iv == Interval::singleton(1) {
                             Interval::singleton(0)
                         } else {
                             Interval::new(0, 1)
-                        }
+                        };
+                        (res, false)
                     }
                     UnOp::BitNot => {
                         let (u, _) = wrap_interval_64(iv, false);
                         let max = i128::from(u64::MAX);
                         let raw = Interval::new(max - u.hi, max - u.lo);
-                        self.fit_bits(raw, expr, consts)
+                        (self.fit_bits(raw, expr, consts), false)
                     }
                 };
-                (out, None)
+                if inner_traps || op_traps {
+                    (Interval::top(), None, true)
+                } else {
+                    (out, None, false)
+                }
             }
             Expr::Bin { op, lhs, rhs, .. } => {
-                let (li, lf) = self.eval_interval(lhs, consts);
-                let (ri, rf) = self.eval_interval(rhs, consts);
-                let mut form = match op {
+                let (li, lf, l_traps) = self.eval_interval_checked(lhs, consts);
+                let (ri, rf, r_traps) = self.eval_interval_checked(rhs, consts);
+                let form = match op {
                     BinOp::Add => match (lf, rf) {
                         (Some(LinearForm::Alias(a)), Some(LinearForm::Alias(b))) => {
                             Some(LinearForm::AddVars(a, b))
@@ -946,6 +1013,7 @@ impl RelEnv {
                     },
                     _ => None,
                 };
+                let mut op_traps = false;
                 let mut iv = match op {
                     BinOp::Add => li.iv_add(ri),
                     BinOp::Sub => li.iv_sub(ri),
@@ -961,6 +1029,23 @@ impl RelEnv {
                                 if matches!(op, BinOp::Div) {
                                     let q = li_c.iv_div(ri_c);
                                     if signed
+                                        && !li_c.is_empty()
+                                        && !ri_c.is_empty()
+                                        && !ri_c.contains(0)
+                                    {
+                                        let ty_iv = self
+                                            .expr_int_ty(expr, consts)
+                                            .and_then(|t| Interval::from_ir_ty(&t))
+                                            .unwrap_or_else(|| {
+                                                Interval::new(
+                                                    i128::from(i64::MIN),
+                                                    i128::from(i64::MAX),
+                                                )
+                                            });
+                                        let (clipped, trapped) = clip_trapping_interval(q, ty_iv);
+                                        op_traps = trapped;
+                                        clipped
+                                    } else if signed
                                         && li_c.contains(i128::from(i64::MIN))
                                         && ri_c.contains(-1)
                                     {
@@ -1052,62 +1137,82 @@ impl RelEnv {
                         }
                     }
                 }
+                let child_traps = if matches!(op, BinOp::And | BinOp::Or) {
+                    l_traps
+                } else {
+                    l_traps || r_traps
+                };
                 if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
-                    match combine_signedness(
-                        self.expr_signedness(lhs, consts),
-                        self.expr_signedness(rhs, consts),
-                    ) {
-                        Some(signed) => {
-                            let (wrapped, no_wrap) = wrap_interval_64(iv, signed);
-                            iv = wrapped;
-                            if !no_wrap {
-                                form = None;
+                    let ty_iv = self
+                        .expr_int_ty(expr, consts)
+                        .and_then(|t| Interval::from_ir_ty(&t))
+                        .unwrap_or_else(|| {
+                            match combine_signedness(
+                                self.expr_signedness(lhs, consts),
+                                self.expr_signedness(rhs, consts),
+                            ) {
+                                Some(true) => {
+                                    Interval::new(i128::from(i64::MIN), i128::from(i64::MAX))
+                                }
+                                Some(false) => Interval::new(0, i128::from(u64::MAX)),
+                                None => Interval::new(i128::from(i64::MIN), i128::from(u64::MAX)),
                             }
-                        }
-                        None => {
-                            if !iv.is_empty() && !(iv.lo >= 0 && iv.hi <= i128::from(i64::MAX)) {
-                                iv = Interval::new(i128::from(i64::MIN), i128::from(u64::MAX));
-                                form = None;
-                            }
-                        }
+                        });
+                    let (clipped, trapped) = clip_trapping_interval(iv, ty_iv);
+                    iv = clipped;
+                    op_traps = trapped;
+                    if child_traps || op_traps {
+                        return (Interval::top(), None, true);
                     }
+                    // Keep `form` intact: non-trapping executions never wrap.
+                    return (iv, form, false);
                 }
-                (iv, form)
+                if child_traps || op_traps {
+                    (Interval::top(), None, true)
+                } else {
+                    (iv, form, false)
+                }
             }
             Expr::Call { callee, args, .. }
                 if !self.shadowed_builtins.contains(callee)
                     && parse_int_builtin(callee).is_some_and(|b| args.len() == b.arity()) =>
             {
                 let Some(builtin) = parse_int_builtin(callee) else {
-                    return (Interval::top(), None);
+                    return (Interval::top(), None, false);
                 };
                 match builtin {
                     IntBuiltin::AsWrap(t) => {
-                        let (arg_iv, _) = self.eval_interval(&args[0], consts);
+                        let (arg_iv, _, arg_traps) = self.eval_interval_checked(&args[0], consts);
+                        if arg_traps {
+                            return (Interval::top(), None, true);
+                        }
                         let wrapped =
                             wrap_interval_to_ty(arg_iv, &t).map_or_else(Interval::top, |(w, _)| w);
-                        (wrapped, None)
+                        (wrapped, None, false)
                     }
                     IntBuiltin::Wrap(op) => {
-                        let (li, _) = self.eval_interval(&args[0], consts);
-                        let (ri, _) = self.eval_interval(&args[1], consts);
+                        let (li, _, l_traps) = self.eval_interval_checked(&args[0], consts);
+                        let (ri, _, r_traps) = self.eval_interval_checked(&args[1], consts);
+                        if l_traps || r_traps {
+                            return (Interval::top(), None, true);
+                        }
                         let Some(w_ty) = self.expr_int_ty(expr, consts) else {
-                            return (Interval::top(), None);
+                            return (Interval::top(), None, false);
                         };
                         let raw = match op {
                             BinOp::Add => li.iv_add(ri),
                             BinOp::Sub => li.iv_sub(ri),
                             BinOp::Mul => li.iv_mul(ri),
-                            _ => return (Interval::top(), None),
+                            _ => return (Interval::top(), None, false),
                         };
                         let wrapped =
                             wrap_interval_to_ty(raw, &w_ty).map_or_else(Interval::top, |(w, _)| w);
-                        (wrapped, None)
+                        (wrapped, None, false)
                     }
-                    IntBuiltin::Try(_) | IntBuiltin::AsFloat(_) => (Interval::top(), None),
+                    IntBuiltin::Try(_) | IntBuiltin::AsFloat(_) => (Interval::top(), None, false),
                 }
             }
-            _ => (Interval::top(), None),
+            _ => (Interval::top(), None, false),
         }
     }
 
@@ -1686,6 +1791,21 @@ fn combine_signedness(a: Option<bool>, b: Option<bool>) -> Option<bool> {
         (Some(true), _) | (_, Some(true)) => Some(true),
         (Some(false), Some(false)) => Some(false),
         _ => None,
+    }
+}
+
+/// Clips an exact `i128` interval to the valid range of a trapping integer op.
+/// Returns `(Interval::top(), true)` when no returning value exists so downstream
+/// analysis never wraps or marks the path unreachable.
+fn clip_trapping_interval(exact: Interval, ty_iv: Interval) -> (Interval, bool) {
+    if exact.is_empty() {
+        return (Interval::bottom(), false);
+    }
+    let clipped = exact.intersect(ty_iv);
+    if clipped.is_empty() {
+        (Interval::top(), true)
+    } else {
+        (clipped, false)
     }
 }
 
