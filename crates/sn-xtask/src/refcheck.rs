@@ -84,11 +84,12 @@ pub fn check(repo_root: &Path) -> Result<RefCheckReport, Vec<String>> {
     let report = refcheck_core::check_repo(repo_root, CONFIG)?;
     let facts = refcheck_core::parse_reference_facts(repo_root, CONFIG.expected_repo)?;
     let cargo_toml_path = repo_root.join("Cargo.toml");
-    let cargo_toml = fs::read_to_string(&cargo_toml_path).map_err(|e| {
-        vec![format!(
-            "Cargo.toml:1 [REF_BROKEN_PATH] failed reading: {e}"
-        )]
-    })?;
+    let cargo_toml =
+        crate::read_regular_utf8_capped(&cargo_toml_path, 4 * 1024 * 1024).map_err(|e| {
+            vec![format!(
+                "Cargo.toml:1 [REF_BROKEN_PATH] failed reading: {e}"
+            )]
+        })?;
     let declared = parse_cargo_crate_names(&cargo_toml);
 
     let mut errors = Vec::new();
@@ -99,7 +100,7 @@ pub fn check(repo_root: &Path) -> Result<RefCheckReport, Vec<String>> {
             ));
         }
         let manifest = repo_root.join("crates").join(crate_name).join("Cargo.toml");
-        if !manifest.is_file() {
+        if !fs::symlink_metadata(&manifest).is_ok_and(|m| m.file_type().is_file()) {
             errors.push(format!(
                 ".srx/reference-facts.yaml:1 [REF_BROKEN_PATH] crate manifest missing: crates/{crate_name}/Cargo.toml"
             ));
@@ -221,6 +222,21 @@ mod tests {
             errs.iter().any(|line| line.contains("[REF_BROKEN_PATH]")),
             "expected [REF_BROKEN_PATH], got {errs:?}"
         );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn check_rejects_symlinked_root_cargo_toml() -> Result<(), String> {
+        use std::os::unix::fs::symlink;
+
+        let dir = copy_fixture_into_temp("cargo-symlink", "valid.md")?;
+        let outside = dir.join("outside-cargo.toml");
+        fs::write(&outside, "[workspace]\nmembers = []\n").map_err(|e| e.to_string())?;
+        symlink(&outside, dir.join("Cargo.toml")).map_err(|e| e.to_string())?;
+        let res = check(&dir);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(res.is_err(), "expected symlinked Cargo.toml rejection");
         Ok(())
     }
 

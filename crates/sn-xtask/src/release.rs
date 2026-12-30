@@ -2,8 +2,7 @@
 
 use crate::sha256::sha256_file;
 use crate::{
-    is_real_dir, read_regular_utf8_capped, reject_symlink_ancestors, reject_symlink_or_nonfile,
-    write_atomic_nofollow,
+    is_real_dir, read_regular_utf8_capped, reject_symlink_ancestors, write_atomic_nofollow,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -21,6 +20,8 @@ const MAX_DIR_ENTRIES: usize = 4096;
 const MAX_COPY_DEPTH: usize = 32;
 const MAX_COPY_ENTRIES: usize = 16_384;
 const MAX_ARCHIVE_ENTRY_BYTES: usize = 1_024;
+const MAX_RELEASE_FILE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_RELEASE_EXEC_BYTES: u64 = 512 * 1024 * 1024;
 
 fn is_real_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
@@ -293,9 +294,8 @@ fn copy_dir_recursive_bounded(
         if meta.is_dir() {
             copy_dir_recursive_bounded(&from, &to, depth + 1, copied)?;
         } else if meta.is_file() {
-            reject_symlink_or_nonfile(&to)?;
-            fs::copy(&from, &to)
-                .map_err(|e| format!("Cannot copy {} -> {}: {e}", from.display(), to.display()))?;
+            let bytes = crate::read_regular_bytes_capped(&from, MAX_RELEASE_FILE_BYTES)?;
+            crate::write_atomic_nofollow(&to, &bytes)?;
         }
     }
     Ok(())
@@ -314,9 +314,8 @@ fn copy_exec(src: &Path, dst: &Path, is_win: bool) -> Result<(), String> {
     if let Some(parent) = dst.parent().filter(|p| !p.as_os_str().is_empty()) {
         crate::ensure_safe_dir_nofollow(parent)?;
     }
-    reject_symlink_or_nonfile(dst)?;
-    fs::copy(src, dst)
-        .map_err(|e| format!("Cannot copy {} -> {}: {e}", src.display(), dst.display()))?;
+    let bytes = crate::read_regular_bytes_capped(src, MAX_RELEASE_EXEC_BYTES)?;
+    crate::write_atomic_nofollow(dst, &bytes)?;
     #[cfg(unix)]
     if !is_win {
         use std::os::unix::fs::PermissionsExt;
@@ -551,7 +550,7 @@ fn cmd_dist(repo_root: &Path, args: &[String]) -> Result<(), String> {
         }
 
         let stdlib_src = repo_root.join("stdlib");
-        if stdlib_src.is_dir() {
+        if crate::is_real_dir(&stdlib_src) {
             let stdlib_dst = if is_win {
                 stage.join("stdlib")
             } else {
@@ -561,8 +560,9 @@ fn cmd_dist(repo_root: &Path, args: &[String]) -> Result<(), String> {
         }
         for doc in ["LICENSE", "NOTICE", "README.md"] {
             let p = repo_root.join(doc);
-            if p.is_file() {
-                fs::copy(&p, stage.join(doc)).map_err(|e| format!("Cannot copy {doc}: {e}"))?;
+            if is_real_file(&p) {
+                let bytes = crate::read_regular_bytes_capped(&p, MAX_RELEASE_FILE_BYTES)?;
+                crate::write_atomic_nofollow(&stage.join(doc), &bytes)?;
             }
         }
 
@@ -2282,5 +2282,36 @@ mod tests {
                 "expected unsafe artifact rejection for {bad:?}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_dir_recursive_and_copy_exec_reject_symlink_targets() -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!("sn-release-copy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let src_dir = dir.join("src");
+        let dst_dir = dir.join("dst");
+        let outside = dir.join("outside.txt");
+        fs::create_dir_all(&src_dir).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&dst_dir).map_err(|e| e.to_string())?;
+        fs::write(src_dir.join("a.txt"), b"hello").map_err(|e| e.to_string())?;
+        fs::write(&outside, b"keep").map_err(|e| e.to_string())?;
+        let link = dst_dir.join("a.txt");
+        std::os::unix::fs::symlink(&outside, &link).map_err(|e| e.to_string())?;
+        assert!(copy_dir_recursive(&src_dir, &dst_dir).is_err());
+        assert_eq!(fs::read(&outside).map_err(|e| e.to_string())?, b"keep");
+
+        let bin_src = dir.join("tool");
+        let bin_dst = dir.join("tool_dst");
+        fs::write(&bin_src, b"bin").map_err(|e| e.to_string())?;
+        std::os::unix::fs::symlink(&outside, &bin_dst).map_err(|e| e.to_string())?;
+        assert!(copy_exec(&bin_src, &bin_dst, false).is_err());
+        assert_eq!(fs::read(&outside).map_err(|e| e.to_string())?, b"keep");
+
+        let good_dst = dir.join("good_tool");
+        copy_exec(&bin_src, &good_dst, false)?;
+        assert_eq!(fs::read(&good_dst).map_err(|e| e.to_string())?, b"bin");
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

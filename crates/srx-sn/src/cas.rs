@@ -1014,12 +1014,8 @@ pub fn write_sidecar(
     max_bytes: u64,
 ) -> Result<PathBuf, String> {
     static SIDECAR_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-    backend_common::reject_symlink_dir(cache_dir)?;
     let leases_dir = cache_dir.join("leases");
-    backend_common::reject_symlink_dir(&leases_dir)?;
-    fs::create_dir_all(&leases_dir)
-        .map_err(|e| format!("Failed creating leases dir '{}': {e}", leases_dir.display()))?;
-    backend_common::reject_symlink_dir(&leases_dir)?;
+    backend_common::ensure_safe_dir_nofollow(&leases_dir)?;
     let key = path_hash16(Path::new(&sidecar.file_path));
     let final_name = format!("{}_{key}.yaml", sidecar.prompt_epoch);
     let final_path = leases_dir.join(&final_name);
@@ -1710,14 +1706,7 @@ pub fn apply_batch_patch_with_config(
         return Ok(());
     }
 
-    backend_common::reject_symlink_dir(cache_dir).map_err(CasError::LockFailed)?;
-    fs::create_dir_all(cache_dir).map_err(|e| {
-        CasError::LockFailed(format!(
-            "Failed creating cache dir '{}': {e}",
-            cache_dir.display()
-        ))
-    })?;
-    backend_common::reject_symlink_dir(cache_dir).map_err(CasError::LockFailed)?;
+    backend_common::ensure_safe_dir_nofollow(cache_dir).map_err(CasError::LockFailed)?;
     let lock_path = cache_dir.join(".lock");
     backend_common::reject_symlink_or_nonfile(&lock_path).map_err(CasError::LockFailed)?;
     let mut lock_opts = OpenOptions::new();
@@ -2324,6 +2313,30 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o600, "expected 0600 sidecar mode, got {mode:o}");
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_sidecar_rejects_missing_nested_cache_under_symlink_ancestor() -> Result<(), String> {
+        let dir = unique_temp_dir("sidecar-sym-ancestor");
+        let outside = dir.join("outside");
+        fs::create_dir_all(&outside).map_err(|e| e.to_string())?;
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&outside, &link).map_err(|e| e.to_string())?;
+        let nested_cache = link.join("nested").join("cache");
+        let sidecar = Sidecar {
+            schema_version: SIDECAR_SCHEMA_VERSION,
+            hash_alg: "sha256".to_owned(),
+            prompt_epoch: 1,
+            file_path: "demo.sn".to_owned(),
+            file_hash: sha256_hex(b"file"),
+            extern_attrs_hash: sha256_hex(b"ext"),
+            functions: Vec::new(),
+        };
+        assert!(write_sidecar(&nested_cache, &sidecar, MAX_CACHE_BYTES).is_err());
+        assert!(!outside.join("nested").exists());
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
