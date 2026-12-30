@@ -1032,9 +1032,12 @@ fn is_windows_reserved_stem(name: &str) -> bool {
     matches!(
         stem.to_ascii_uppercase().as_str(),
         "CON"
+            | "CONIN$"
+            | "CONOUT$"
             | "PRN"
             | "AUX"
             | "NUL"
+            | "COM0"
             | "COM1"
             | "COM2"
             | "COM3"
@@ -1044,6 +1047,7 @@ fn is_windows_reserved_stem(name: &str) -> bool {
             | "COM7"
             | "COM8"
             | "COM9"
+            | "LPT0"
             | "LPT1"
             | "LPT2"
             | "LPT3"
@@ -3812,5 +3816,17 @@ mod io_hardening_tests {
                 bad as u32
             );
         }
+    }
+
+    #[test]
+    fn windows_reserved_stem_covers_extended_and_trailing_spaces() {
+        for bad in ["CONIN$", "CONOUT$.sn", "COM0", "LPT0", "con .sn"] {
+            assert!(
+                is_windows_reserved_stem(bad),
+                "expected reserved Windows device stem: {bad:?}"
+            );
+        }
+        assert!(!is_windows_reserved_stem("console"));
+        assert!(!is_windows_reserved_stem("com10"));
     }
 }

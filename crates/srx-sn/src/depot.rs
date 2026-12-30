@@ -2134,14 +2134,17 @@ pub fn validate_delivery_tombstone_contract(
 }
 
 fn is_windows_reserved_stem(id: &str) -> bool {
-    let stem = id.split('.').next().unwrap_or(id);
+    let stem = id.split('.').next().unwrap_or(id).trim_end_matches(' ');
     let lower = stem.to_ascii_lowercase();
     matches!(
         lower.as_str(),
         "con"
+            | "conin$"
+            | "conout$"
             | "prn"
             | "aux"
             | "nul"
+            | "com0"
             | "com1"
             | "com2"
             | "com3"
@@ -2151,6 +2154,7 @@ fn is_windows_reserved_stem(id: &str) -> bool {
             | "com7"
             | "com8"
             | "com9"
+            | "lpt0"
             | "lpt1"
             | "lpt2"
             | "lpt3"
@@ -2903,6 +2907,11 @@ mod tests {
             ".hidden",
             "ws.",
             "CON",
+            "CONIN$",
+            "CONOUT$.pkg",
+            "COM0",
+            "LPT0",
+            "con .pkg",
             "NUL.toml",
             "lpt1.sync",
         ] {

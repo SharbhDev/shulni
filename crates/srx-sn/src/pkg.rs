@@ -311,13 +311,21 @@ fn unquote_toml_str(raw: &str) -> Result<String, String> {
 }
 
 fn is_windows_reserved_stem(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or(name)
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
     matches!(
         stem.as_str(),
         "CON"
+            | "CONIN$"
+            | "CONOUT$"
             | "PRN"
             | "AUX"
             | "NUL"
+            | "COM0"
             | "COM1"
             | "COM2"
             | "COM3"
@@ -327,6 +335,7 @@ fn is_windows_reserved_stem(name: &str) -> bool {
             | "COM7"
             | "COM8"
             | "COM9"
+            | "LPT0"
             | "LPT1"
             | "LPT2"
             | "LPT3"
@@ -2992,7 +3001,19 @@ mod tests {
     #[test]
     fn parse_manifest_rejects_leading_dash_oversized_and_reserved_pkg_names() {
         let too_long = "a".repeat(129);
-        for bad in ["-bad", "CON", "nul", "com1", "LPT9", too_long.as_str()] {
+        for bad in [
+            "-bad",
+            "CON",
+            "CONIN$",
+            "CONOUT$",
+            "COM0",
+            "LPT0",
+            "con .toml",
+            "nul",
+            "com1",
+            "LPT9",
+            too_long.as_str(),
+        ] {
             let pkg_toml = format!("[package]\nname = \"{bad}\"\nversion = \"0.1.0\"\n");
             assert!(
                 parse_manifest(&pkg_toml).is_err(),
