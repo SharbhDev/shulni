@@ -410,6 +410,11 @@ fn collect_cli_args<I: IntoIterator<Item = std::ffi::OsString>>(
         if args.len() >= MAX_CLI_ARGS {
             return Err(format!("Too many CLI arguments (max {MAX_CLI_ARGS})."));
         }
+        if item.len() > MAX_CLI_ARG_BYTES {
+            return Err(format!(
+                "CLI argument exceeds {MAX_CLI_ARG_BYTES} byte limit."
+            ));
+        }
         let s = item
             .into_string()
             .map_err(|_| "CLI arguments must be valid UTF-8.".to_owned())?;
@@ -418,18 +423,55 @@ fn collect_cli_args<I: IntoIterator<Item = std::ffi::OsString>>(
     Ok(args)
 }
 
+fn is_windows_reserved_segment(seg: &str) -> bool {
+    if seg.is_empty() || seg.contains(':') || seg.ends_with('.') || seg.ends_with(' ') {
+        return true;
+    }
+    let trimmed = seg.trim_end_matches(['.', ' ']);
+    let stem = trimmed.split('.').next().unwrap_or("");
+    let bytes = stem.as_bytes();
+    if bytes.len() == 3 {
+        return stem.eq_ignore_ascii_case("CON")
+            || stem.eq_ignore_ascii_case("PRN")
+            || stem.eq_ignore_ascii_case("AUX")
+            || stem.eq_ignore_ascii_case("NUL");
+    }
+    if bytes.len() == 4
+        && let Some(&last) = bytes.get(3)
+        && (b'1'..=b'9').contains(&last)
+    {
+        let prefix = &stem[..3];
+        return prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT");
+    }
+    false
+}
+
+fn has_windows_reserved_component(path: &Path) -> bool {
+    for comp in path.components() {
+        if let std::path::Component::Normal(seg) = comp
+            && let Some(name) = seg.to_str()
+            && name.split(['/', '\\']).any(is_windows_reserved_segment)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn validate_out_path_arg(raw: &str) -> io::Result<()> {
+    let path = Path::new(raw);
     if raw.trim().is_empty()
         || raw.len() > MAX_CLI_ARG_BYTES
         || raw.starts_with('-')
         || raw.ends_with('/')
         || raw.ends_with('\\')
         || raw.chars().any(is_unsafe_cli_char)
-        || Path::new(raw).file_name().is_none()
+        || path.file_name().is_none()
+        || has_windows_reserved_component(path)
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "invalid --out path: empty, directory-only, flag-like, or contains unsafe characters",
+            "invalid --out path: empty, directory-only, flag-like, reserved, or contains unsafe characters",
         ));
     }
     Ok(())
@@ -547,11 +589,14 @@ fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> io::Result<()> {
             "boot.js output exceeds 64 KiB safety cap",
         ));
     }
-    if path.as_os_str().is_empty() || path.file_name().is_none() {
+    if path.as_os_str().is_empty()
+        || path.file_name().is_none()
+        || has_windows_reserved_component(path)
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!(
-                "refusing to write directory or empty path {}",
+                "refusing to write directory, empty, or reserved path {}",
                 path.display()
             ),
         ));
@@ -610,7 +655,16 @@ fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&tmp);
         return Err(err);
     }
-    if let Err(err) = check_regular_target_or_missing(path).and_then(|()| fs::rename(&tmp, path)) {
+    let pre_rename = (|| -> io::Result<()> {
+        if let Some(p) = path.parent()
+            && !p.as_os_str().is_empty()
+        {
+            reject_symlink_dir(p)?;
+        }
+        check_regular_target_or_missing(path)?;
+        fs::rename(&tmp, path)
+    })();
+    if let Err(err) = pre_rename {
         let _ = fs::remove_file(&tmp);
         return Err(err);
     }
@@ -803,7 +857,28 @@ mod tests {
         }
 
         let oversized = "a".repeat(MAX_CLI_ARG_BYTES + 1);
+        assert!(collect_cli_args([std::ffi::OsString::from(&oversized)]).is_err());
         assert!(validate_out_path_arg(&oversized).is_err());
+        for reserved in [
+            "CON",
+            "nul.js",
+            "sub/PRN.txt",
+            "COM1",
+            "sub/lpt9.js",
+            "boot.js:stream",
+            "boot.js.",
+            "boot.js ",
+        ] {
+            assert!(
+                validate_out_path_arg(reserved).is_err(),
+                "expected validate_out_path_arg to reject {reserved:?}"
+            );
+            assert!(
+                write_atomic_nofollow(Path::new(reserved), b"x").is_err(),
+                "expected write_atomic_nofollow to reject {reserved:?}"
+            );
+        }
+        assert!(validate_out_path_arg("dist/con_boot.js").is_ok());
         assert!(is_unsafe_cli_char('\u{E0100}'));
         assert!(validate_out_path_arg("out\u{E0100}.html").is_err());
 
