@@ -10161,7 +10161,7 @@ fn rfc_p1_manifest_dups_containment_and_cap_ceilings() -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
 
-    // Legacy default without strict_caps succeeds on pure diamond.
+    // Default strict_caps succeeds on pure diamond.
     let _ = srx_sn::pkg::check_package(&root.join("sn.toml")).map_err(|e| format!("{e:?}"))?;
 
     // Adding an Io-effecting extern fn to lib_c violates lib_b's empty ceiling & allow_extern=false.
@@ -10279,9 +10279,37 @@ fn rfc_p1_manifest_dups_containment_and_cap_ceilings() -> Result<(), String> {
         "use sdep::s_fn\npub fn run(x: U64) -> U64 ! {Io} { s_fn(x) }\n",
     )
     .map_err(|e| e.to_string())?;
-    // Without --strict-caps succeeds.
-    let _ = srx_sn::pkg::check_package(&sapp.join("sn.toml")).map_err(|e| format!("{e:?}"))?;
+    // Explicit legacy permissive opt-out succeeds; default strict_caps rejects unapproved effects.
+    let _ = srx_sn::pkg::check_package_with_config(
+        &sapp.join("sn.toml"),
+        &srx_sn::CompileConfig::default().with_legacy_permissive_caps(),
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    assert!(
+        srx_sn::pkg::check_package(&sapp.join("sn.toml")).is_err(),
+        "expected default strict check_package failure"
+    );
     let bin = env!("CARGO_BIN_EXE_srx-sn");
+    let legacy_out = Command::new(bin)
+        .args(["pkg-check", "--legacy-permissive-caps"])
+        .arg(sapp.join("sn.toml"))
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(
+        legacy_out.status.code(),
+        Some(0),
+        "expected exit 0 with --legacy-permissive-caps"
+    );
+    let default_out = Command::new(bin)
+        .args(["pkg-check"])
+        .arg(sapp.join("sn.toml"))
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(
+        default_out.status.code(),
+        Some(1),
+        "expected exit 1 with default strict pkg-check"
+    );
     let out = Command::new(bin)
         .args(["pkg-check", "--strict-caps"])
         .arg(sapp.join("sn.toml"))

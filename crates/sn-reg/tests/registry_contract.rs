@@ -562,11 +562,15 @@ fn verify_depot_with_strict_caps_rejects_unauthorized_effects() -> Result<(), St
     let depot_dir = dir.join("depot");
     let _ = sn_reg::resolver::resolve_closure(&store, "app_pkg", "0.1.0", &depot_dir, false)?;
 
-    // Non-strict verify_depot preserves compatibility and SN-BUNDLE-V1 hashes.
-    let ok = sn_reg::resolver::verify_depot(&depot_dir)?;
+    // Explicit non-strict verify_depot_with_strict_caps(false) preserves legacy SN-BUNDLE-V1 hashes.
+    let ok = sn_reg::resolver::verify_depot_with_strict_caps(&depot_dir, false)?;
     assert_eq!(ok.packages.len(), 2);
 
-    // Strict verification rejects unauthorized Io/extern in dependency.
+    // Default verify_depot and explicit strict mode reject unauthorized Io/extern in dependency.
+    assert!(
+        sn_reg::resolver::verify_depot(&depot_dir).is_err(),
+        "expected default strict verify_depot failure"
+    );
     let strict_err = sn_reg::resolver::verify_depot_with_strict_caps(&depot_dir, true);
     assert!(
         strict_err.is_err(),

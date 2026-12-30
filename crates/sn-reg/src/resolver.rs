@@ -334,9 +334,10 @@ pub fn resolve_closure(
     Ok(depot)
 }
 
-/// Verifies every materialized package in `depot_dir` against `sn.depot.yaml` and `sn.lock`.
+/// Verifies every materialized package in `depot_dir` against `sn.depot.yaml` and `sn.lock`
+/// with strict root-anchored capability caps enforced by default.
 pub fn verify_depot(depot_dir: &Path) -> Result<DepotManifest, String> {
-    verify_depot_with_strict_caps(depot_dir, false)
+    verify_depot_with_strict_caps(depot_dir, true)
 }
 
 /// Verifies every materialized package in `depot_dir` with strict root-anchored capability caps.
@@ -1176,7 +1177,8 @@ mod tests {
             dep_packed.mcu_ready,
         );
         fs::write(dir.join(DEPOT_FILENAME), depot_yaml).map_err(|e| e.to_string())?;
-        assert!(verify_depot(&dir).is_ok());
+        assert!(verify_depot_with_strict_caps(&dir, false).is_ok());
+        assert!(verify_depot(&dir).is_err());
         assert!(verify_depot_strict(&dir).is_err());
 
         let _ = fs::remove_dir_all(&dir);

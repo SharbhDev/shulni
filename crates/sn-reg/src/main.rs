@@ -50,7 +50,7 @@ fn print_usage() {
     println!("  publish --registry <dir> <sn.toml> [--profile host|rp2350]");
     println!("  fetch --registry <dir> <name> <version> --out <dir> [--allow-yanked]");
     println!("  resolve --registry <dir> <name> <version> --out <dir> [--allow-yanked]");
-    println!("  verify-depot --dir <dir> [--strict-caps]");
+    println!("  verify-depot --dir <dir> [--strict-caps|--legacy-permissive-caps]");
     println!("  list --registry <dir>");
     println!("  audit --registry <dir>");
     println!("  yank --registry <dir> <name> <version>");
@@ -462,7 +462,9 @@ fn parse_cli_args(args: &[String]) -> Result<RegCommand, String> {
         }
         "verify-depot" => {
             let mut dir: Option<String> = None;
-            let mut strict_caps = false;
+            let mut strict_caps = true;
+            let mut strict_flag_seen = false;
+            let mut legacy_flag_seen = false;
             let mut i = 1usize;
             while i < args.len() {
                 match args[i].as_str() {
@@ -475,7 +477,28 @@ fn parse_cli_args(args: &[String]) -> Result<RegCommand, String> {
                         set_flag_value(&mut dir, "verify-depot", "--dir", val)?;
                     }
                     "--strict-caps" => {
-                        set_bool_flag(&mut strict_caps, "verify-depot", "--strict-caps")?;
+                        set_bool_flag(&mut strict_flag_seen, "verify-depot", "--strict-caps")?;
+                        if legacy_flag_seen {
+                            return Err(
+                                "Cannot combine verify-depot --strict-caps with --legacy-permissive-caps."
+                                    .to_owned(),
+                            );
+                        }
+                        strict_caps = true;
+                    }
+                    "--legacy-permissive-caps" => {
+                        set_bool_flag(
+                            &mut legacy_flag_seen,
+                            "verify-depot",
+                            "--legacy-permissive-caps",
+                        )?;
+                        if strict_flag_seen {
+                            return Err(
+                                "Cannot combine verify-depot --strict-caps with --legacy-permissive-caps."
+                                    .to_owned(),
+                            );
+                        }
+                        strict_caps = false;
                     }
                     other => {
                         return Err(format!("Unknown verify-depot argument '{other}'."));
@@ -696,11 +719,38 @@ mod tests {
             })
         );
         assert_eq!(
+            parse_cli_args(&args(&["verify-depot", "--dir=depot"])),
+            Ok(RegCommand::VerifyDepot {
+                dir: PathBuf::from("depot"),
+                strict_caps: true,
+            })
+        );
+        assert_eq!(
             parse_cli_args(&args(&["verify-depot", "--dir=depot", "--strict-caps"])),
             Ok(RegCommand::VerifyDepot {
                 dir: PathBuf::from("depot"),
                 strict_caps: true,
             })
+        );
+        assert_eq!(
+            parse_cli_args(&args(&[
+                "verify-depot",
+                "--dir=depot",
+                "--legacy-permissive-caps",
+            ])),
+            Ok(RegCommand::VerifyDepot {
+                dir: PathBuf::from("depot"),
+                strict_caps: false,
+            })
+        );
+        assert!(
+            parse_cli_args(&args(&[
+                "verify-depot",
+                "--dir=depot",
+                "--strict-caps",
+                "--legacy-permissive-caps",
+            ]))
+            .is_err()
         );
         assert_eq!(
             parse_cli_args(&args(&["list", "--registry=reg"])),

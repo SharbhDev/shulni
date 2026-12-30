@@ -137,7 +137,7 @@ pub(crate) const fn unix_o_nonblock() -> i32 {
 }
 
 /// Shared compilation configuration for single-file and package pipelines.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompileConfig {
     pub target_profile: ir::TargetProfile,
     pub cache_dir: Option<PathBuf>,
@@ -147,10 +147,29 @@ pub struct CompileConfig {
     pub workspace_root: Option<PathBuf>,
 }
 
+impl Default for CompileConfig {
+    fn default() -> Self {
+        Self {
+            target_profile: ir::TargetProfile::default(),
+            cache_dir: None,
+            depot_dir: None,
+            enable_ir_cache: false,
+            strict_caps: true,
+            workspace_root: None,
+        }
+    }
+}
+
 impl CompileConfig {
     /// Enables strict assurance defaults (`strict_caps = true`) for `SN-ASSURE-03`.
     pub fn with_strict_assurance(mut self) -> Self {
         self.strict_caps = true;
+        self
+    }
+
+    /// Explicitly opts into legacy permissive dependency caps (`strict_caps = false`).
+    pub fn with_legacy_permissive_caps(mut self) -> Self {
+        self.strict_caps = false;
         self
     }
 }
@@ -199,9 +218,16 @@ mod open_flag_tests {
         #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
         assert_eq!((nofollow, nonblock), (0o100000, 0o4000));
     }
+    #[test]
+    fn compile_config_defaults_to_strict_caps_with_explicit_legacy_opt_out() {
+        assert!(super::CompileConfig::default().strict_caps);
+        assert!(
+            !super::CompileConfig::default()
+                .with_legacy_permissive_caps()
+                .strict_caps
+        );
+    }
 }
-
-/// Maps each top-level function name to its canonical `@fn:k` handle.
 ///
 /// Uses the same source-order numbering as `cas-index` and `cas-patch`
 /// ([`cas::source_fn_handle`]); monomorphized instances share their generic source handle.

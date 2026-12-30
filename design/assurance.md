@@ -115,7 +115,7 @@ Align `crates/srx-sn/src/wasm.rs` (`ADR-0004`) with Sharbh `SRX-ASSURE-07`.
 
 * Emit canonical section order with at most `16` custom sections and `64 KiB` combined custom payload.
 * Export only functions (`0x00`) and declared linear `"memory"` (`0x02`, index `0`) in the MVP subset.
-* Document the `v0.4.0` migration path to full `WASI 0.3` validation via `wasmparser` inside Sharbh.
+* Conform to Sharbh `SRX-ASSURE-07` (`14cd6fb65`) `wasmparser` validation (`WasmFeatures::WASM1`) and its section, custom, and export caps.
 
 ### `SN-ASSURE-06` — Verifier Liveness and Pure-Rust `sn-xtask` Gate
 
@@ -138,12 +138,12 @@ Add clean-twin and planted-positive liveness fixtures to `crates/sn-verify` and 
 
 | Phase | Scope | Status | Commit | Exit Criterion |
 | :--- | :--- | :--- | :--- | :--- |
-| `S1` | `SN-ASSURE-01`, `SN-ASSURE-03` | Implemented | `80f5d3d8` | Ingress scanner and strict depot caps (`with_strict_assurance`, `verify_depot_strict`) pass under `100 ms` (`G1`). |
+| `S1` | `SN-ASSURE-01`, `SN-ASSURE-03` | Implemented | `80f5d3d8` | Ingress scanner and default-strict depot caps (`CompileConfig::default()`, `verify_depot()`) pass under `100 ms` (`G1`). |
 | `S2` | `SN-ASSURE-02`, `SN-ASSURE-05` | Implemented | `9c2ff144` | `TaintRank` rejects untrusted sinks; `wasm.rs` enforces the Wasm section and export allowlist. |
 | `S3` | `SN-ASSURE-04`, `SN-ASSURE-06` | Implemented | `f26cc743` | `sn-verify` exports `SHARBH_SARIF_PREDICATE_V1` metadata and passes `cargo xtask verify self-test --json`. |
 
-Note: `CompileConfig::with_strict_assurance` and `sn_reg::verify_depot_strict` enforce strict caps today.
-Default promotion across legacy conformance fixtures stays tracked separately.
+Note: `CompileConfig::default()`, `srx-sn pkg-check`, `sn_reg::verify_depot()`, and `sn-reg verify-depot` enforce `strict_caps = true` by default.
+Explicit legacy opt-out uses `with_legacy_permissive_caps()`, `--legacy-permissive-caps`, or `verify_depot_with_strict_caps(..., false)`.
 `cargo xtask gates check` verifies `SN-ASSURE-06` liveness wiring on every run.
 
 ## Verification Plan

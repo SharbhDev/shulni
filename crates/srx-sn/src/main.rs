@@ -1025,6 +1025,8 @@ fn cmd_pkg_check(args: &[String]) -> Result<(), (u8, String)> {
     let mut json = false;
     let mut locked = false;
     let mut profile_set = false;
+    let mut strict_caps_flag_seen = false;
+    let mut legacy_caps_flag_seen = false;
     let mut diag_cap = cas::DiagCapConfig::default();
     let mut config = CompileConfig::default();
     let mut manifest: Option<PathBuf> = None;
@@ -1049,10 +1051,35 @@ fn cmd_pkg_check(args: &[String]) -> Result<(), (u8, String)> {
                 locked = true;
             }
             "--strict-caps" => {
-                if config.strict_caps {
+                if strict_caps_flag_seen {
                     return Err((3, "Duplicate pkg-check --strict-caps flag.".to_owned()));
                 }
+                if legacy_caps_flag_seen {
+                    return Err((
+                        3,
+                        "Cannot combine pkg-check --strict-caps with --legacy-permissive-caps."
+                            .to_owned(),
+                    ));
+                }
+                strict_caps_flag_seen = true;
                 config.strict_caps = true;
+            }
+            "--legacy-permissive-caps" => {
+                if legacy_caps_flag_seen {
+                    return Err((
+                        3,
+                        "Duplicate pkg-check --legacy-permissive-caps flag.".to_owned(),
+                    ));
+                }
+                if strict_caps_flag_seen {
+                    return Err((
+                        3,
+                        "Cannot combine pkg-check --strict-caps with --legacy-permissive-caps."
+                            .to_owned(),
+                    ));
+                }
+                legacy_caps_flag_seen = true;
+                config.strict_caps = false;
             }
             "--profile" => {
                 if profile_set {

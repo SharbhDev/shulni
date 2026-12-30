@@ -246,6 +246,8 @@ pub fn pkg_check(
     }
     if strict_caps {
         args.push(OsString::from("--strict-caps"));
+    } else {
+        args.push(OsString::from("--legacy-permissive-caps"));
     }
     args.push(safe_cli_path_arg(manifest_path)?);
     run_cli("pkg-check", &args)
