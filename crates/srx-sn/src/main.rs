@@ -1020,18 +1020,70 @@ fn cmd_pkg_check(args: &[String]) -> Result<(), (u8, String)> {
     Ok(())
 }
 
+const MAX_FRONTIER_PATH_ARG_BYTES: usize = 4096;
+
+fn is_windows_reserved_stem(name: &str) -> bool {
+    let trimmed = name.trim_end_matches([' ', '.']);
+    let stem = trimmed
+        .split('.')
+        .next()
+        .unwrap_or(trimmed)
+        .trim_end_matches(' ');
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn validate_frontier_path_arg(
     label: &str,
     raw: &str,
     reject_leading_dash: bool,
 ) -> Result<PathBuf, (u8, String)> {
     if raw.is_empty()
+        || raw.len() > MAX_FRONTIER_PATH_ARG_BYTES
         || (reject_leading_dash && raw.starts_with('-'))
         || has_worker_arg_control(raw)
     {
         return Err((3, format!("Invalid {label} value.")));
     }
-    Ok(PathBuf::from(raw))
+    let path = PathBuf::from(raw);
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err((3, format!("Invalid {label} value.")));
+    }
+    if reject_leading_dash {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            return Err((3, format!("Invalid {label} value.")));
+        };
+        if is_windows_reserved_stem(name) {
+            return Err((3, format!("Invalid {label} value.")));
+        }
+    }
+    Ok(path)
 }
 
 fn cmd_frontier_encode(args: &[String]) -> Result<(), (u8, String)> {

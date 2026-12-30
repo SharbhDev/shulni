@@ -1350,3 +1350,73 @@ fn dtn_telemetry_wire_summary_badge_matches_cross_trinity_format_and_fails_close
         None
     );
 }
+
+#[test]
+fn cli_frontier_rejects_traversal_oversize_and_reserved_out_paths() -> Result<(), String> {
+    use srx_sn::depot::SN_DEPOT_COMPSIG_BYTES;
+    use std::fs;
+    use std::process::Command;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "srx-sn-frontier-path-{}-{nanos}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+
+    let head = "a".repeat(40);
+    let crdt = "b".repeat(64);
+    let sig = "c".repeat(SN_DEPOT_COMPSIG_BYTES * 2);
+    let waterline_toml = format!(
+        "version = 1\nworkspace_id = \"ws-airgap-48\"\nrepo_head_oid_hex = \"{head}\"\ncrdt_frontier_blake3_hex = \"{crdt}\"\ncreated_unix_secs = 1735689600\nsignature_hex = \"{sig}\"\n"
+    );
+    let in_toml = dir.join("waterline.toml");
+    fs::write(&in_toml, &waterline_toml).map_err(|e| e.to_string())?;
+
+    let bin = env!("CARGO_BIN_EXE_srx-sn");
+    let in_str = in_toml.display().to_string();
+
+    let enc_in_trav = Command::new(bin)
+        .args(["frontier-encode", "../escape.toml"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(enc_in_trav.status.code(), Some(3));
+
+    let enc_out_trav = Command::new(bin)
+        .args(["frontier-encode", &in_str, "--out", "../escape.txt"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(enc_out_trav.status.code(), Some(3));
+
+    for reserved in ["CON", "NUL.txt", "com1", "lpt9.toml"] {
+        let out_res = Command::new(bin)
+            .args(["frontier-encode", &in_str, "--out", reserved])
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            out_res.status.code(),
+            Some(3),
+            "expected exit code 3 for reserved output {reserved}"
+        );
+    }
+
+    let dec_in_trav = Command::new(bin)
+        .args(["frontier-decode", "../frames.txt"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(dec_in_trav.status.code(), Some(3));
+
+    let oversize_out = format!("{}.toml", "a".repeat(4096));
+    let dec_out_big = Command::new(bin)
+        .args(["frontier-decode", &in_str, "--out", &oversize_out])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert_eq!(dec_out_big.status.code(), Some(3));
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
