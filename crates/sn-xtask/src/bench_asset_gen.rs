@@ -294,6 +294,12 @@ struct FixtureReceipt {
     sn_cpp23_o2: CompileLaneResult,
     gcc_c11_o2: CompileLaneResult,
     gcc_c23_o2: CompileLaneResult,
+    gcc_static_c11_o2: CompileLaneResult,
+    gcc_c23_embed_o2: CompileLaneResult,
+    msvc_c11_o2: CompileLaneResult,
+    msvc_cpp23_o2: CompileLaneResult,
+    msvc_static_c11_o2: CompileLaneResult,
+    msvc_embed_fallback_o2: CompileLaneResult,
     static_c11_o2: CompileLaneResult,
     c23_embed_o2: CompileLaneResult,
     tier2: Tier2Result,
@@ -323,6 +329,8 @@ struct RawComparison {
     u64_c11_obj_bytes_pct: Option<f64>,
     embed_vs_static_compile_p50_pct: Option<f64>,
     embed_vs_static_obj_bytes_pct: Option<f64>,
+    gcc_embed_vs_static_compile_p50_pct: Option<f64>,
+    gcc_embed_vs_static_obj_bytes_pct: Option<f64>,
     embed_vs_sn_compile_p50_pct: Option<f64>,
     embed_vs_sn_obj_bytes_pct: Option<f64>,
 }
@@ -920,6 +928,9 @@ fn locate_or_build_sn_asset_gen(
             crate::reject_symlink_ancestors(parent)?;
         }
         crate::reject_symlink_or_nonfile(p)?;
+        if !p.is_file() {
+            return Err(format!("sn-asset-gen binary not found: '{}'", p.display()));
+        }
         return Ok(p.to_path_buf());
     }
     let bin_name = format!("sn-asset-gen{}", std::env::consts::EXE_SUFFIX);
@@ -927,7 +938,8 @@ fn locate_or_build_sn_asset_gen(
     let rel = repo_root
         .join("crates/sn-asset-gen/target/release")
         .join(&bin_name);
-    if crate::reject_symlink_or_nonfile(&rel).is_ok() {
+    if rel.is_file() {
+        crate::reject_symlink_or_nonfile(&rel)?;
         return Ok(rel);
     }
     let status = Command::new("cargo")
@@ -942,7 +954,7 @@ fn locate_or_build_sn_asset_gen(
 }
 
 fn detect_real_gnu_gcc() -> Option<(String, String)> {
-    for cand in ["gcc", "gcc-15", "gcc-14", "gcc-13"] {
+    for cand in ["gcc-15", "gcc-14", "gcc", "gcc-13"] {
         let Some(path) = crate::g2::find_in_path(cand) else {
             continue;
         };
@@ -968,6 +980,43 @@ fn detect_real_gnu_gcc() -> Option<(String, String)> {
         }
     }
     None
+}
+
+fn detect_clang_pair() -> (Option<String>, Option<String>) {
+    let clang_bin = ["clang-21", "clang-20", "clang-19", "clang"]
+        .into_iter()
+        .find(|cand| crate::g2::find_in_path(cand).is_some())
+        .map(str::to_owned);
+    let clangxx_bin = ["clang++-21", "clang++-20", "clang++-19", "clang++"]
+        .into_iter()
+        .find(|cand| crate::g2::find_in_path(cand).is_some())
+        .map(str::to_owned);
+    (clang_bin, clangxx_bin)
+}
+
+#[cfg(not(windows))]
+fn detect_msvc_cl() -> Option<(String, String)> {
+    None
+}
+
+#[cfg(windows)]
+fn detect_msvc_cl() -> Option<(String, String)> {
+    let path = crate::g2::find_in_path("cl")?;
+    let out = Command::new(&path).output().ok()?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let combined = format!("{stderr}\n{stdout}");
+    if !combined.contains("Microsoft") && !combined.contains("Optimizing Compiler") {
+        return None;
+    }
+    let ver = stderr
+        .lines()
+        .chain(stdout.lines())
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(|l| crate::scrub_terminal_text(l, 160, false))
+        .unwrap_or_else(|| "msvc-cl".to_owned());
+    Some(("cl.exe".to_owned(), ver))
 }
 
 fn write_hex_bytes_c(out: &mut String, bytes: &[u8]) {
@@ -998,7 +1047,7 @@ fn format_static_c11_control(bytes: &[u8]) -> String {
     write_hex_bytes_c(&mut out, bytes);
     let _ = writeln!(
         out,
-        "}};\nuint8_t sn_bench_blob_byte(uint32_t idx) {{\n    return idx >= (uint32_t)sizeof(sn_bench_blob) ? 0u : sn_bench_blob[idx];\n}}"
+        "}};\nuint8_t sn_bench_blob_byte(uint32_t idx) {{\n    return (uint8_t)(idx >= (uint32_t)sizeof(sn_bench_blob) ? 0u : sn_bench_blob[idx]);\n}}"
     );
     out
 }
@@ -1021,7 +1070,7 @@ fn format_c23_embed_tu(embed_name: &str, fallback_bytes: &[u8]) -> String {
     write_hex_bytes_c(&mut out, fallback_bytes);
     let _ = writeln!(
         out,
-        "}};\n#endif\nuint8_t sn_bench_blob_byte(uint32_t idx) {{\n    return idx >= (uint32_t)sizeof(sn_bench_blob) ? 0u : sn_bench_blob[idx];\n}}"
+        "}};\n#endif\nuint8_t sn_bench_blob_byte(uint32_t idx) {{\n    return (uint8_t)(idx >= (uint32_t)sizeof(sn_bench_blob) ? 0u : sn_bench_blob[idx]);\n}}"
     );
     out
 }
@@ -1041,8 +1090,11 @@ fn run_cmd_bounded(mut cmd: Command, timeout: Duration) -> Result<(bool, Vec<u8>
     let err_file = err_opts
         .open(&err_path)
         .map_err(|e| format!("create stderr temp file: {e}"))?;
+    let out_file = err_file
+        .try_clone()
+        .map_err(|e| format!("clone stdout temp file: {e}"))?;
     let mut child = cmd
-        .stdout(Stdio::null())
+        .stdout(Stdio::from(out_file))
         .stderr(Stdio::from(err_file))
         .spawn()
         .map_err(|e| format!("spawn failed: {e}"))?;
@@ -1063,6 +1115,14 @@ fn run_cmd_bounded(mut cmd: Command, timeout: Duration) -> Result<(bool, Vec<u8>
                         .stderr(Stdio::null())
                         .status();
                 }
+                #[cfg(windows)]
+                {
+                    let _ = Command::new("taskkill")
+                        .args(["/F", "/T", "/PID", &_child_pid])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(format!("timeout_after_{}s", timeout.as_secs()));
@@ -1072,6 +1132,14 @@ fn run_cmd_bounded(mut cmd: Command, timeout: Duration) -> Result<(bool, Vec<u8>
                 {
                     let _ = Command::new("pkill")
                         .args(["-KILL", "-P", &_child_pid])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                }
+                #[cfg(windows)]
+                {
+                    let _ = Command::new("taskkill")
+                        .args(["/F", "/T", "/PID", &_child_pid])
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
                         .status();
@@ -1143,9 +1211,51 @@ fn measure_compile_lane(
     }
 }
 
-fn probe_c23_embed_active(clang_bin: &str, c_path: &Path, embed_dir: &Path) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn measure_msvc_lane(
+    bin: &str,
+    base_args: &[&str],
+    include_dir: Option<&Path>,
+    src_path: &Path,
+    obj_path: &Path,
+    cpp_mode: bool,
+    warmup: usize,
+    iters: usize,
+    embed_active: Option<bool>,
+) -> CompileLaneResult {
+    let res = measure_cli_cmd(
+        || {
+            let _ = fs::remove_file(obj_path);
+            let mut cmd = Command::new(bin);
+            cmd.args(base_args);
+            if let Some(inc) = include_dir {
+                cmd.arg(format!("/I{}", inc.display()));
+            }
+            cmd.arg("/c").arg(format!("/Fo:{}", obj_path.display()));
+            if cpp_mode {
+                cmd.arg("/Tp");
+            }
+            cmd.arg(src_path);
+            cmd
+        },
+        warmup,
+        iters,
+    );
+    match res {
+        Ok(timing) => CompileLaneResult {
+            status: "ok",
+            timing: Some(timing),
+            obj_bytes: fs::metadata(obj_path).ok().map(|m| m.len()),
+            embed_active,
+            reason: None,
+        },
+        Err(e) => CompileLaneResult::error(e, embed_active),
+    }
+}
+
+fn probe_c23_embed_active(cc_bin: &str, c_path: &Path, embed_dir: &Path) -> bool {
     let embed_flag = format!("--embed-dir={}", embed_dir.display());
-    Command::new(clang_bin)
+    Command::new(cc_bin)
         .args(["-std=c23", &embed_flag, "-dM", "-E"])
         .arg(c_path)
         .output()
@@ -1297,6 +1407,7 @@ fn run_fixture(
     clang_bin: Option<&str>,
     clangxx_bin: Option<&str>,
     gnu_gcc: Option<&(String, String)>,
+    msvc_cl: Option<&(String, String)>,
     warmup: usize,
     iters: usize,
 ) -> Result<FixtureReceipt, String> {
@@ -1451,7 +1562,30 @@ fn run_fixture(
         "-x",
         "c++",
     ];
-    let (sn_c11_o2, sn_c23_o2, sn_cpp23_o2, gcc_c11_o2, gcc_c23_o2) =
+    let msvc_c11_flags = [
+        "/nologo",
+        "/std:c11",
+        "/O2",
+        "/W4",
+        "/WX",
+        "/permissive-",
+        "/fp:strict",
+        "/D_CRT_SECURE_NO_WARNINGS",
+    ];
+    let msvc_cpp23_flags = [
+        "/nologo",
+        "/std:c++23",
+        "/EHs-c-",
+        "/GR-",
+        "/O2",
+        "/W4",
+        "/WX",
+        "/permissive-",
+        "/fp:strict",
+        "/D_CRT_SECURE_NO_WARNINGS",
+        "/D_HAS_EXCEPTIONS=0",
+    ];
+    let (sn_c11_o2, sn_c23_o2, sn_cpp23_o2, gcc_c11_o2, gcc_c23_o2, msvc_c11_o2, msvc_cpp23_o2) =
         if emit_c11.status == "ok" && emitted_c.is_file() {
             let c11 = clang_bin.map_or_else(
                 || CompileLaneResult::unmeasured("clang not found"),
@@ -1530,7 +1664,41 @@ fn run_fixture(
                     )
                 },
             );
-            (c11, c23, cpp23, gc11, gc23)
+            let (mc11, mcpp23) = msvc_cl.map_or_else(
+                || {
+                    (
+                        CompileLaneResult::unmeasured("msvc cl.exe not installed"),
+                        CompileLaneResult::unmeasured("msvc cl.exe not installed"),
+                    )
+                },
+                |(b, _)| {
+                    (
+                        measure_msvc_lane(
+                            b,
+                            &msvc_c11_flags,
+                            Some(&abi_dir),
+                            &emitted_c,
+                            &ctrl_dir.join("msvc_c11.obj"),
+                            false,
+                            warmup,
+                            iters,
+                            None,
+                        ),
+                        measure_msvc_lane(
+                            b,
+                            &msvc_cpp23_flags,
+                            Some(&abi_dir),
+                            &emitted_c,
+                            &ctrl_dir.join("msvc_cpp23.obj"),
+                            true,
+                            warmup,
+                            iters,
+                            None,
+                        ),
+                    )
+                },
+            );
+            (c11, c23, cpp23, gc11, gc23, mc11, mcpp23)
         } else {
             let m = "emit-c11 failed";
             (
@@ -1539,12 +1707,21 @@ fn run_fixture(
                 CompileLaneResult::unmeasured(m),
                 CompileLaneResult::unmeasured(m),
                 CompileLaneResult::unmeasured(m),
+                CompileLaneResult::unmeasured(m),
+                CompileLaneResult::unmeasured(m),
             )
         };
 
-    let (static_c11_o2, c23_embed_o2) = if spec.kind == FixtureKind::RawBytes
+    let (
+        static_c11_o2,
+        c23_embed_o2,
+        gcc_static_c11_o2,
+        gcc_c23_embed_o2,
+        msvc_static_c11_o2,
+        msvc_embed_fallback_o2,
+    ) = if spec.kind == FixtureKind::RawBytes
         && let Some(ref payload) = raw_payload
-        && let Some(bin) = clang_bin
+        && (clang_bin.is_some() || gnu_gcc.is_some() || msvc_cl.is_some())
     {
         let static_c = ctrl_dir.join("static_ctrl.c");
         let embed_c = ctrl_dir.join("embed_ctrl.c");
@@ -1554,44 +1731,158 @@ fn run_fixture(
             &embed_c,
             format_c23_embed_tu("asset.bin", payload).as_bytes(),
         )?;
-        let s_res = measure_compile_lane(
-            bin,
-            &c11_flags,
-            None,
-            &static_c,
-            &ctrl_dir.join("static_ctrl.o"),
-            warmup,
-            iters,
-            Some(false),
-        );
-        let embed_active = probe_c23_embed_active(bin, &embed_c, &embed_dir);
         let embed_flag = format!("--embed-dir={}", embed_dir.display());
-        let e_flags = [
-            "-std=c23",
-            "-O2",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            &embed_flag,
-        ];
-        let e_res = measure_compile_lane(
-            bin,
-            &e_flags,
-            None,
-            &embed_c,
-            &ctrl_dir.join("embed_ctrl.o"),
-            warmup,
-            iters,
-            Some(embed_active),
+        let (s_res, e_res) = clang_bin.map_or_else(
+            || {
+                (
+                    CompileLaneResult::unmeasured("clang not found"),
+                    CompileLaneResult::unmeasured("clang not found"),
+                )
+            },
+            |bin| {
+                let s = measure_compile_lane(
+                    bin,
+                    &c11_flags,
+                    None,
+                    &static_c,
+                    &ctrl_dir.join("static_ctrl.o"),
+                    warmup,
+                    iters,
+                    Some(false),
+                );
+                let embed_active = probe_c23_embed_active(bin, &embed_c, &embed_dir);
+                let e = if embed_active {
+                    let e_flags = [
+                        "-std=c23",
+                        "-O2",
+                        "-Wall",
+                        "-Wextra",
+                        "-Werror",
+                        &embed_flag,
+                    ];
+                    measure_compile_lane(
+                        bin,
+                        &e_flags,
+                        None,
+                        &embed_c,
+                        &ctrl_dir.join("embed_ctrl.o"),
+                        warmup,
+                        iters,
+                        Some(true),
+                    )
+                } else {
+                    measure_compile_lane(
+                        bin,
+                        &c23_flags,
+                        None,
+                        &embed_c,
+                        &ctrl_dir.join("embed_ctrl.o"),
+                        warmup,
+                        iters,
+                        Some(false),
+                    )
+                };
+                (s, e)
+            },
         );
-        (s_res, e_res)
+        let (gs_res, ge_res) = gnu_gcc.map_or_else(
+            || {
+                (
+                    CompileLaneResult::unmeasured("distinct GNU gcc not installed"),
+                    CompileLaneResult::unmeasured("distinct GNU gcc not installed"),
+                )
+            },
+            |(bin, _)| {
+                let s = measure_compile_lane(
+                    bin,
+                    &c11_flags,
+                    None,
+                    &static_c,
+                    &ctrl_dir.join("gcc_static_ctrl.o"),
+                    warmup,
+                    iters,
+                    Some(false),
+                );
+                let embed_active = probe_c23_embed_active(bin, &embed_c, &embed_dir);
+                let e = if embed_active {
+                    let e_flags = [
+                        "-std=c23",
+                        "-O2",
+                        "-Wall",
+                        "-Wextra",
+                        "-Werror",
+                        &embed_flag,
+                    ];
+                    measure_compile_lane(
+                        bin,
+                        &e_flags,
+                        None,
+                        &embed_c,
+                        &ctrl_dir.join("gcc_embed_ctrl.o"),
+                        warmup,
+                        iters,
+                        Some(true),
+                    )
+                } else {
+                    measure_compile_lane(
+                        bin,
+                        &c23_flags,
+                        None,
+                        &embed_c,
+                        &ctrl_dir.join("gcc_embed_ctrl.o"),
+                        warmup,
+                        iters,
+                        Some(false),
+                    )
+                };
+                (s, e)
+            },
+        );
+        let (ms_res, me_res) = msvc_cl.map_or_else(
+            || {
+                (
+                    CompileLaneResult::unmeasured("msvc cl.exe not installed"),
+                    CompileLaneResult::unmeasured("msvc cl.exe not installed"),
+                )
+            },
+            |(bin, _)| {
+                let s = measure_msvc_lane(
+                    bin,
+                    &msvc_c11_flags,
+                    None,
+                    &static_c,
+                    &ctrl_dir.join("msvc_static_ctrl.obj"),
+                    false,
+                    warmup,
+                    iters,
+                    Some(false),
+                );
+                let e = measure_msvc_lane(
+                    bin,
+                    &msvc_c11_flags,
+                    None,
+                    &embed_c,
+                    &ctrl_dir.join("msvc_embed_ctrl.obj"),
+                    false,
+                    warmup,
+                    iters,
+                    Some(false),
+                );
+                (s, e)
+            },
+        );
+        (s_res, e_res, gs_res, ge_res, ms_res, me_res)
     } else {
         let reason = if spec.kind != FixtureKind::RawBytes {
             "applicable_to_raw_bytes_only"
         } else {
-            "clang not found"
+            "no C compiler found"
         };
         (
+            CompileLaneResult::unmeasured(reason),
+            CompileLaneResult::unmeasured(reason),
+            CompileLaneResult::unmeasured(reason),
+            CompileLaneResult::unmeasured(reason),
             CompileLaneResult::unmeasured(reason),
             CompileLaneResult::unmeasured(reason),
         )
@@ -1656,6 +1947,12 @@ fn run_fixture(
         sn_cpp23_o2,
         gcc_c11_o2,
         gcc_c23_o2,
+        gcc_static_c11_o2,
+        gcc_c23_embed_o2,
+        msvc_c11_o2,
+        msvc_cpp23_o2,
+        msvc_static_c11_o2,
+        msvc_embed_fallback_o2,
         static_c11_o2,
         c23_embed_o2,
         tier2,
@@ -1697,6 +1994,16 @@ fn build_raw_comparisons(receipts: &[FixtureReceipt]) -> Vec<RawComparison> {
                 .static_c11_o2
                 .obj_bytes
                 .zip(base.c23_embed_o2.obj_bytes)
+                .and_then(|(s, e)| gain_pct(s as f64, e as f64)),
+            gcc_embed_vs_static_compile_p50_pct: base
+                .gcc_static_c11_o2
+                .timing
+                .zip(base.gcc_c23_embed_o2.timing)
+                .and_then(|(s, e)| gain_pct(s.p50_ms, e.p50_ms)),
+            gcc_embed_vs_static_obj_bytes_pct: base
+                .gcc_static_c11_o2
+                .obj_bytes
+                .zip(base.gcc_c23_embed_o2.obj_bytes)
                 .and_then(|(s, e)| gain_pct(s as f64, e as f64)),
             embed_vs_sn_compile_p50_pct: base
                 .sn_c11_o2
@@ -1754,6 +2061,30 @@ fn format_sections_json(sec: Option<&WasmSectionReport>) -> String {
     )
 }
 
+fn detect_cpu_label() -> String {
+    if cfg!(target_os = "macos") {
+        run_cmd_first_line("sysctl", &["-n", "machdep.cpu.brand_string"])
+    } else if cfg!(target_os = "windows") {
+        std::env::var("PROCESSOR_IDENTIFIER")
+            .ok()
+            .map(|s| crate::scrub_terminal_text(s.trim(), 160, false))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "windows-x86_64".to_owned())
+    } else {
+        fs::read_to_string("/proc/cpuinfo")
+            .ok()
+            .and_then(|txt| {
+                txt.lines().find_map(|ln| {
+                    ln.strip_prefix("model name")
+                        .and_then(|rest| rest.split_once(':').map(|(_, v)| v.trim()))
+                        .filter(|v| !v.is_empty())
+                        .map(|v| crate::scrub_terminal_text(v, 160, false))
+                })
+            })
+            .unwrap_or_else(|| run_cmd_first_line("uname", &["-m"]))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn format_report_json(
     repo_root: &Path,
@@ -1762,17 +2093,14 @@ fn format_report_json(
     clang_ver: &str,
     clangxx_ver: &str,
     gnu_gcc_ver: &str,
+    msvc_ver: &str,
     node_ver: &str,
     receipts: &[FixtureReceipt],
     comparisons: &[RawComparison],
     decision: &GateDecision,
 ) -> String {
     let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
-    let cpu = if cfg!(target_os = "macos") {
-        run_cmd_first_line("sysctl", &["-n", "machdep.cpu.brand_string"])
-    } else {
-        run_cmd_first_line("uname", &["-p"])
-    };
+    let cpu = detect_cpu_label();
     let rustc_ver = run_cmd_first_line("rustc", &["--version"]);
     let root_str = repo_root.to_string_lossy();
     let shulni_sha = run_cmd_first_line("git", &["-C", &root_str, "rev-parse", "--short", "HEAD"]);
@@ -1785,13 +2113,14 @@ fn format_report_json(
          \"metadata\": {{\n    \"platform\": {},\n    \"cpu\": {},\n    \
          \"profile\": \"{PROFILE_HOST_OS_SLAB}\",\n    \"max_total_rodata_bytes\": {MAX_TOTAL_RODATA_BYTES},\n    \
          \"warmup\": {warmup},\n    \"iters\": {iters},\n    \"clang\": {},\n    \
-         \"clangxx\": {},\n    \"gcc_gnu\": {},\n    \"msvc\": \"unmeasured\",\n    \
+         \"clangxx\": {},\n    \"gcc_gnu\": {},\n    \"msvc\": {},\n    \
          \"node\": {},\n    \"rustc\": {},\n    \"shulni_sha\": {}\n  }},\n  \"fixtures\": [",
         json_str(&platform),
         json_str(&cpu),
         json_str(clang_ver),
         json_str(clangxx_ver),
         json_str(gnu_gcc_ver),
+        json_str(msvc_ver),
         json_str(node_ver),
         json_str(&rustc_ver),
         json_str(&shulni_sha)
@@ -1805,7 +2134,7 @@ fn format_report_json(
              \"generator\": {{\"status\": {}, \"gen_p50_ms\": {}, \"gen_p95_ms\": {}, \"gen_p99_ms\": {}, \"check_p50_ms\": {}, \"check_p95_ms\": {}, \"check_p99_ms\": {}, \"reason\": {}}},\n      \
              \"tier0_check\": {{\"status\": {}, \"p50_ms\": {}, \"p95_ms\": {}, \"p99_ms\": {}, \"limit_p99_ms\": {G1_LIMIT_P99_MS:.1}, \"within_100ms\": {}, \"detail\": {}}},\n      \
              \"tier1_c\": {{\n        \"emit_c11\": {{\"status\": {}, \"p50_ms\": {}, \"p95_ms\": {}, \"p99_ms\": {}, \"c_bytes\": {}, \"h_bytes\": {}, \"detail\": {}}},\n        \
-             \"lanes\": {{\n          \"sn_c11_o2\": {},\n          \"sn_c23_o2\": {},\n          \"sn_cpp23_o2\": {},\n          \"gcc_c11_o2\": {},\n          \"gcc_c23_o2\": {},\n          \"static_c11_o2\": {},\n          \"c23_embed_o2\": {}\n        }}\n      }},\n      \
+             \"lanes\": {{\n          \"sn_c11_o2\": {},\n          \"sn_c23_o2\": {},\n          \"sn_cpp23_o2\": {},\n          \"gcc_c11_o2\": {},\n          \"gcc_c23_o2\": {},\n          \"gcc_static_c11_o2\": {},\n          \"gcc_c23_embed_o2\": {},\n          \"msvc_c11_o2\": {},\n          \"msvc_cpp23_o2\": {},\n          \"msvc_static_c11_o2\": {},\n          \"msvc_embed_fallback_o2\": {},\n          \"static_c11_o2\": {},\n          \"c23_embed_o2\": {}\n        }}\n      }},\n      \
              \"tier2_wasm\": {{\"status\": {}, \"p50_ms\": {}, \"p95_ms\": {}, \"p99_ms\": {}, \"wasm_bytes\": {}, \"wasm_gzip_bytes\": {}, \"sections\": {}, \"node_g10_parity\": {}, \"node_detail\": {}, \"detail\": {}}}\n    }}{comma}",
             json_str(r.spec.id),
             json_str(r.spec.kind.as_str()),
@@ -1840,6 +2169,12 @@ fn format_report_json(
             format_lane_json(&r.sn_cpp23_o2),
             format_lane_json(&r.gcc_c11_o2),
             format_lane_json(&r.gcc_c23_o2),
+            format_lane_json(&r.gcc_static_c11_o2),
+            format_lane_json(&r.gcc_c23_embed_o2),
+            format_lane_json(&r.msvc_c11_o2),
+            format_lane_json(&r.msvc_cpp23_o2),
+            format_lane_json(&r.msvc_static_c11_o2),
+            format_lane_json(&r.msvc_embed_fallback_o2),
             format_lane_json(&r.static_c11_o2),
             format_lane_json(&r.c23_embed_o2),
             json_str(r.tier2.status),
@@ -1862,6 +2197,7 @@ fn format_report_json(
             "    {{\n      \"fixture\": {},\n      \
              \"u64_vs_u8_gain_pct\": {{\"sn_bytes\": {}, \"tier0_p50_ms\": {}, \"tier0_p99_ms\": {}, \"c11_compile_p50_ms\": {}, \"c11_obj_bytes\": {}}},\n      \
              \"embed_vs_static_c11_gain_pct\": {{\"compile_p50_ms\": {}, \"obj_bytes\": {}}},\n      \
+             \"gcc_embed_vs_static_c11_gain_pct\": {{\"compile_p50_ms\": {}, \"obj_bytes\": {}}},\n      \
              \"embed_vs_sn_c11_gain_pct\": {{\"compile_p50_ms\": {}, \"obj_bytes\": {}}}\n    }}{comma}",
             json_str(c.base_id),
             fmt_pct(c.u64_sn_bytes_pct),
@@ -1871,6 +2207,8 @@ fn format_report_json(
             fmt_pct(c.u64_c11_obj_bytes_pct),
             fmt_pct(c.embed_vs_static_compile_p50_pct),
             fmt_pct(c.embed_vs_static_obj_bytes_pct),
+            fmt_pct(c.gcc_embed_vs_static_compile_p50_pct),
+            fmt_pct(c.gcc_embed_vs_static_obj_bytes_pct),
             fmt_pct(c.embed_vs_sn_compile_p50_pct),
             fmt_pct(c.embed_vs_sn_obj_bytes_pct),
         );
@@ -1941,18 +2279,21 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
 
     let srx_sn = locate_or_build_srx_sn(repo_root, parsed.srx_sn.as_deref())?;
     let sn_asset_gen = locate_or_build_sn_asset_gen(repo_root, parsed.sn_asset_gen.as_deref())?;
-    let clang_bin = crate::g2::find_in_path("clang").map(|_| "clang");
-    let clangxx_bin = crate::g2::find_in_path("clang++").map(|_| "clang++");
+    let (clang_bin, clangxx_bin) = detect_clang_pair();
     let gnu_gcc = detect_real_gnu_gcc();
-    let clang_ver = clang_bin.map_or_else(
+    let msvc_cl = detect_msvc_cl();
+    let clang_ver = clang_bin.as_deref().map_or_else(
         || "unmeasured".to_owned(),
         |b| run_cmd_first_line(b, &["--version"]),
     );
-    let clangxx_ver = clangxx_bin.map_or_else(
+    let clangxx_ver = clangxx_bin.as_deref().map_or_else(
         || "unmeasured".to_owned(),
         |b| run_cmd_first_line(b, &["--version"]),
     );
     let gnu_gcc_ver = gnu_gcc
+        .as_ref()
+        .map_or_else(|| "unmeasured".to_owned(), |(_, v)| v.clone());
+    let msvc_ver = msvc_cl
         .as_ref()
         .map_or_else(|| "unmeasured".to_owned(), |(_, v)| v.clone());
     let node_ver = if crate::g2::find_in_path("node").is_some() {
@@ -1968,9 +2309,10 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
             spec,
             &srx_sn,
             &sn_asset_gen,
-            clang_bin,
-            clangxx_bin,
+            clang_bin.as_deref(),
+            clangxx_bin.as_deref(),
             gnu_gcc.as_ref(),
+            msvc_cl.as_ref(),
             parsed.warmup,
             parsed.iters,
         )?);
@@ -1983,10 +2325,17 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
     let mut static_gains = Vec::new();
     let mut sn_gains = Vec::new();
     for c in &comparisons {
-        static_gains.extend(c.embed_vs_static_compile_p50_pct);
-        static_gains.extend(c.embed_vs_static_obj_bytes_pct);
-        sn_gains.extend(c.embed_vs_sn_compile_p50_pct);
-        sn_gains.extend(c.embed_vs_sn_obj_bytes_pct);
+        let base = receipts.iter().find(|r| r.spec.id == c.base_id);
+        if base.is_some_and(|r| r.c23_embed_o2.embed_active == Some(true)) {
+            static_gains.extend(c.embed_vs_static_compile_p50_pct);
+            static_gains.extend(c.embed_vs_static_obj_bytes_pct);
+            sn_gains.extend(c.embed_vs_sn_compile_p50_pct);
+            sn_gains.extend(c.embed_vs_sn_obj_bytes_pct);
+        }
+        if base.is_some_and(|r| r.gcc_c23_embed_o2.embed_active == Some(true)) {
+            static_gains.extend(c.gcc_embed_vs_static_compile_p50_pct);
+            static_gains.extend(c.gcc_embed_vs_static_obj_bytes_pct);
+        }
     }
     let wasm_headroom_ok = receipts.iter().filter(|r| r.tier2.status == "ok").all(|r| {
         r.tier2
@@ -2013,6 +2362,7 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
         &clang_ver,
         &clangxx_ver,
         &gnu_gcc_ver,
+        &msvc_ver,
         &node_ver,
         &receipts,
         &comparisons,
@@ -2232,5 +2582,90 @@ mod tests {
         assert!(locate_or_build_sn_asset_gen(tmp.path(), Some(&real)).is_ok());
         assert!(locate_or_build_sn_asset_gen(tmp.path(), Some(&link)).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn synthetic_c_controls_cast_return_to_uint8_and_guard_embed() {
+        let payload = [0x01u8, 0x02, 0x03, 0x04];
+        let static_tu = format_static_c11_control(&payload);
+        assert!(static_tu.contains(
+            "return (uint8_t)(idx >= (uint32_t)sizeof(sn_bench_blob) ? 0u : sn_bench_blob[idx]);"
+        ));
+        let embed_tu = format_c23_embed_tu("asset.bin", &payload);
+        assert!(embed_tu.contains("__has_embed(\"asset.bin\") == __STDC_EMBED_FOUND__"));
+        assert!(embed_tu.contains("#embed \"asset.bin\""));
+        assert!(embed_tu.contains(
+            "return (uint8_t)(idx >= (uint32_t)sizeof(sn_bench_blob) ? 0u : sn_bench_blob[idx]);"
+        ));
+    }
+
+    #[test]
+    fn raw_comparisons_compute_gcc_embed_gain_pct() {
+        let ok_lane = |p50: f64, obj: u64, active: Option<bool>| CompileLaneResult {
+            status: "ok",
+            timing: Some(TimingTriplet {
+                p50_ms: p50,
+                p95_ms: p50,
+                p99_ms: p50,
+            }),
+            obj_bytes: Some(obj),
+            embed_active: active,
+            reason: None,
+        };
+        let unm = || CompileLaneResult::unmeasured("n/a");
+        let receipt = FixtureReceipt {
+            spec: FIXTURE_SPECS[0],
+            source_bytes: Some(32_768),
+            source_sha256: Some("0".repeat(64)),
+            sn_bytes: 1_000,
+            sn_lines: 10,
+            generator: GeneratorResult {
+                status: "ok",
+                gen_timing: None,
+                check_timing: None,
+                reason: None,
+            },
+            tier0: Tier0Result {
+                status: "ok",
+                timing: None,
+                within_100ms: None,
+                detail: None,
+            },
+            emit_c11: EmitC11Result {
+                status: "ok",
+                timing: None,
+                c_bytes: None,
+                h_bytes: None,
+                detail: None,
+            },
+            sn_c11_o2: unm(),
+            sn_c23_o2: unm(),
+            sn_cpp23_o2: unm(),
+            gcc_c11_o2: unm(),
+            gcc_c23_o2: unm(),
+            gcc_static_c11_o2: ok_lane(200.0, 33_488, Some(false)),
+            gcc_c23_embed_o2: ok_lane(100.0, 33_488, Some(true)),
+            msvc_c11_o2: unm(),
+            msvc_cpp23_o2: unm(),
+            msvc_static_c11_o2: unm(),
+            msvc_embed_fallback_o2: unm(),
+            static_c11_o2: ok_lane(150.0, 33_488, Some(false)),
+            c23_embed_o2: ok_lane(75.0, 33_488, Some(true)),
+            tier2: Tier2Result {
+                status: "ok",
+                timing: None,
+                wasm_bytes: None,
+                wasm_gzip_bytes: None,
+                sections: None,
+                node_g10_parity: "ok",
+                node_detail: None,
+                detail: None,
+            },
+        };
+        let comps = build_raw_comparisons(&[receipt]);
+        assert_eq!(comps.len(), 1);
+        assert_eq!(comps[0].gcc_embed_vs_static_compile_p50_pct, Some(50.0));
+        assert_eq!(comps[0].gcc_embed_vs_static_obj_bytes_pct, Some(0.0));
+        assert_eq!(comps[0].embed_vs_static_compile_p50_pct, Some(50.0));
     }
 }

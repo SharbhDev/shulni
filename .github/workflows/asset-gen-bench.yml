@@ -1,0 +1,179 @@
+name: Track 4 Phase 1.5 Asset-Gen Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      iters:
+        description: 'Measured iterations per lane'
+        required: true
+        default: '10'
+        type: string
+      warmup:
+        description: 'Warmup iterations per lane'
+        required: true
+        default: '2'
+        type: string
+      fixtures:
+        description: 'Fixture IDs (comma-separated) or all'
+        required: true
+        default: 'all'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  asset-gen-linux-x86_64:
+    name: Asset-Gen Phase 1.5 (linux-x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Install GCC 15 (fallback GCC 14) and Clang 19+
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends software-properties-common curl ca-certificates
+          if sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test && sudo apt-get update; then
+            sudo apt-get install -y --no-install-recommends gcc-15 || sudo apt-get install -y --no-install-recommends gcc-14
+          else
+            sudo apt-get install -y --no-install-recommends gcc-14
+          fi
+          if apt-cache show clang-20 >/dev/null 2>&1; then
+            sudo apt-get install -y --no-install-recommends clang-20
+          elif apt-cache show clang-19 >/dev/null 2>&1; then
+            sudo apt-get install -y --no-install-recommends clang-19
+          else
+            sudo apt-get install -y --no-install-recommends clang
+          fi
+          for tool in gcc-15 gcc-14 gcc clang-20 clang-19 clang node rustc; do
+            if command -v "${tool}" >/dev/null 2>&1; then
+              echo "=== ${tool} ==="
+              "${tool}" --version | head -n 1
+            fi
+          done
+          uname -a
+
+      - name: Run asset-gen Phase 1.5 benchmark (linux-x86_64)
+        shell: bash
+        env:
+          ITERS: ${{ inputs.iters }}
+          WARMUP: ${{ inputs.warmup }}
+          FIXTURES: ${{ inputs.fixtures }}
+        run: |
+          set -euo pipefail
+          case "${ITERS}" in
+            ''|*[!0-9]*|0) echo "Invalid iters: ${ITERS}" >&2; exit 2 ;;
+          esac
+          case "${WARMUP}" in
+            ''|*[!0-9]*) echo "Invalid warmup: ${WARMUP}" >&2; exit 2 ;;
+          esac
+          if [ "${FIXTURES}" != "all" ]; then
+            case "${FIXTURES}" in
+              ''|*[!a-z0-9_,]*) echo "Invalid fixtures: ${FIXTURES}" >&2; exit 2 ;;
+            esac
+          fi
+          cargo build -p srx-sn --release
+          cargo build --manifest-path crates/sn-asset-gen/Cargo.toml --release
+          args=(
+            bench asset-gen
+            --iters "${ITERS}"
+            --warmup "${WARMUP}"
+            --srx-sn target/release/srx-sn
+            --sn-asset-gen crates/sn-asset-gen/target/release/sn-asset-gen
+            --json-out asset-gen-phase15-linux-x86_64.json
+          )
+          if [ "${FIXTURES}" != "all" ]; then
+            args+=(--fixtures "${FIXTURES}")
+          fi
+          cargo run --manifest-path crates/sn-xtask/Cargo.toml -- "${args[@]}"
+
+      - name: Upload linux-x86_64 Phase 1.5 JSON receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: asset-gen-phase15-linux-x86_64
+          path: asset-gen-phase15-linux-x86_64.json
+          retention-days: 14
+          if-no-files-found: warn
+
+  asset-gen-windows-x86_64:
+    name: Asset-Gen Phase 1.5 (windows-x86_64)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Configure MSVC developer command prompt
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+
+      - name: Record tool versions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host "=== cl.exe ==="
+          if (Get-Command cl.exe -ErrorAction SilentlyContinue) {
+            cl.exe 2>&1 | Select-Object -First 2
+          } else {
+            Write-Host "cl.exe not found"
+          }
+          foreach ($tool in @('clang', 'node', 'rustc')) {
+            if (Get-Command $tool -ErrorAction SilentlyContinue) {
+              Write-Host "=== $tool ==="
+              & $tool --version | Select-Object -First 1
+            }
+          }
+
+      - name: Run asset-gen Phase 1.5 benchmark (windows-x86_64)
+        shell: pwsh
+        env:
+          ITERS: ${{ inputs.iters }}
+          WARMUP: ${{ inputs.warmup }}
+          FIXTURES: ${{ inputs.fixtures }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:ITERS -notmatch '^[1-9][0-9]*$') {
+            throw "Invalid iters: $($env:ITERS)"
+          }
+          if ($env:WARMUP -notmatch '^[0-9]+$') {
+            throw "Invalid warmup: $($env:WARMUP)"
+          }
+          if ($env:FIXTURES -ne 'all' -and $env:FIXTURES -notmatch '^[a-z0-9_,]+$') {
+            throw "Invalid fixtures: $($env:FIXTURES)"
+          }
+          cargo build -p srx-sn --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --manifest-path crates/sn-asset-gen/Cargo.toml --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $benchArgs = @(
+            'bench', 'asset-gen',
+            '--iters', $env:ITERS,
+            '--warmup', $env:WARMUP,
+            '--srx-sn', 'target/release/srx-sn.exe',
+            '--sn-asset-gen', 'crates/sn-asset-gen/target/release/sn-asset-gen.exe',
+            '--json-out', 'asset-gen-phase15-windows-x86_64.json'
+          )
+          if ($env:FIXTURES -ne 'all') {
+            $benchArgs += @('--fixtures', $env:FIXTURES)
+          }
+          cargo run --manifest-path crates/sn-xtask/Cargo.toml -- @benchArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload windows-x86_64 Phase 1.5 JSON receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: asset-gen-phase15-windows-x86_64
+          path: asset-gen-phase15-windows-x86_64.json
+          retention-days: 14
+          if-no-files-found: warn
