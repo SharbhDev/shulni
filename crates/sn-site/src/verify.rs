@@ -230,10 +230,10 @@ fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, SiteE
 
 pub const INDEX_RAW_HARD_CAP: usize = 131_072;
 pub const PAGE_GZIP_HARD_CAP: usize = 153_600;
-pub const SITE_CSS_GZIP_HARD_CAP: usize = 32_768;
-pub const NX_CSS_GZIP_HARD_CAP: usize = 12_288;
+pub const SITE_CSS_GZIP_HARD_CAP: usize = 20_480;
+pub const NX_CSS_GZIP_HARD_CAP: usize = 8_192;
 pub const EXPECTED_NX_CSS_SHA256: &str =
-    "1104b91ba98b2af55f69ebdbb8181480f865d9683bcb1638866111870ca37b1f";
+    "01e8fb016309643f1474ee5edbbc2b3581e9dd186e852689f98799e5c84c0291";
 pub const GH_PAGES_MAX_BYTES: u64 = 25 * 1024 * 1024;
 pub const LLMS_FULL_MAX_BYTES: usize = 512 * 1024;
 pub const ARCADE_WASM_GZIP_HARD_CAP: usize = 512_000;
@@ -2100,6 +2100,12 @@ fn verify_top_level_css_assets(
                             )));
                         }
                     }
+                    "themes" => {
+                        return Err(SiteError::SecurityViolation(format!(
+                            "Deprecated community themes stylesheet 'assets/{name}' is forbidden in editorial-v2."
+                        )));
+                    }
+                    "studio" | "interactive" => {}
                     "arcade" => {
                         arcade_css_count += 1;
                     }
@@ -2701,7 +2707,7 @@ mod tests {
         let css_a = "@keyframes shared-spin { from { opacity: 0; } to { opacity: 1; } } main .alert{border-left:4px solid var(--sn-info);}\n";
         let css_b = "@keyframes shared-spin { from { opacity: 1; } to { opacity: 0; } }\n";
         let name_a = format!("site.{}.css", crate::sha256_hex12(css_a.as_bytes()));
-        let name_b = format!("themes.{}.css", crate::sha256_hex12(css_b.as_bytes()));
+        let name_b = format!("studio.{}.css", crate::sha256_hex12(css_b.as_bytes()));
         fs::write(assets.join(&name_a), css_a).map_err(|e| e.to_string())?;
         fs::write(assets.join(&name_b), css_b).map_err(|e| e.to_string())?;
         assert!(verify_top_level_css_assets(&dir, false, false).is_err());
@@ -2709,7 +2715,7 @@ mod tests {
         // Distinct @keyframes pass when locked nx.<sha12>.css is present.
         fs::remove_file(assets.join(&name_b)).map_err(|e| e.to_string())?;
         let css_c = "@keyframes other-spin { from { opacity: 1; } to { opacity: 0; } }\n";
-        let name_c = format!("themes.{}.css", crate::sha256_hex12(css_c.as_bytes()));
+        let name_c = format!("studio.{}.css", crate::sha256_hex12(css_c.as_bytes()));
         fs::write(assets.join(&name_c), css_c).map_err(|e| e.to_string())?;
         // Missing locked nx.<sha12>.css fails.
         assert!(verify_top_level_css_assets(&dir, false, false).is_err());
@@ -3182,6 +3188,40 @@ fn verify_m4_html_invariants(path: &Path, rel_out: &str, html: &str) -> Result<(
             }
         }
     }
+    if rel_out == "index.html" {
+        let band_count = html.matches("class=\"home-band").count();
+        if !(5..=6).contains(&band_count) {
+            return Err(SiteError::SecurityViolation(format!(
+                "{}: homepage must have 5..=6 .home-band sections, found {band_count}.",
+                path.display()
+            )));
+        }
+        for banned in [
+            "appearance-popover",
+            "morph-f0",
+            "density-opt",
+            "pal-opt",
+            "foundry-hero.jpg",
+            "icon.jpg",
+            "/assets/themes.",
+            "/assets/studio.",
+            "/assets/interactive.",
+            "nx-stepper",
+            "nx-compare",
+            "nx-gauges",
+            "probes/blood/main.sn",
+            "edit-CAS",
+            "SN-INV-01",
+            "G15",
+        ] {
+            if html.contains(banned) {
+                return Err(SiteError::SecurityViolation(format!(
+                    "{}: homepage contains banned editorial-v2 token '{banned}'.",
+                    path.display()
+                )));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -3204,10 +3244,27 @@ fn verify_m4_site_css_invariants(path: &Path, css: &str) -> Result<(), SiteError
         ".density-trigger",
         ".density-popover",
         "#main",
+        "Sharbh Mono Nerd Font",
+        "Sharbh Nerd Font",
+        "backdrop-filter",
+        "foundry-hero.jpg",
+        "border-radius: 999px",
+        "border-radius:999px",
     ] {
         if css.contains(legacy) {
             return Err(SiteError::SecurityViolation(format!(
-                "{}: dangling legacy CSS selector '{legacy}' detected.",
+                "{}: banned or legacy CSS token '{legacy}' detected.",
+                path.display()
+            )));
+        }
+    }
+    for line in css.lines() {
+        let lower = line.to_ascii_lowercase();
+        if (lower.contains("--sn-font-sans:") || lower.contains("--sn-font-mono:"))
+            && lower.replace("sans-serif", "").contains("serif")
+        {
+            return Err(SiteError::SecurityViolation(format!(
+                "{}: Tier-1 font stack must not reference a serif font: '{line}'",
                 path.display()
             )));
         }

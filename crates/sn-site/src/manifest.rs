@@ -45,6 +45,9 @@ pub struct BuildManifest {
     pub diagnostics: usize,
     pub nx_css_sha256: String,
     pub tier1_js_bytes: u64,
+    pub design_system_version: String,
+    pub webfont_mode: String,
+    pub webfont_total_bytes: u64,
     pub css_assets: Vec<CssAssetManifestEntry>,
     pub arcade_wasm_gzip_bytes: Option<usize>,
     pub arcade_boot_js_gzip_bytes: Option<usize>,
@@ -109,6 +112,19 @@ impl BuildManifest {
         push_num(&mut s, "diagnostics", self.diagnostics as u64, true);
         push_str(&mut s, "nx_css_sha256", &self.nx_css_sha256, true);
         push_num(&mut s, "tier1_js_bytes", self.tier1_js_bytes, true);
+        push_str(
+            &mut s,
+            "design_system_version",
+            &self.design_system_version,
+            true,
+        );
+        push_str(&mut s, "webfont_mode", &self.webfont_mode, true);
+        push_num(
+            &mut s,
+            "webfont_total_bytes",
+            self.webfont_total_bytes,
+            true,
+        );
         s.push_str("  \"css_assets\": [\n");
         for (idx, a) in self.css_assets.iter().enumerate() {
             s.push_str("    {\n");
@@ -410,6 +426,9 @@ mod tests {
             diagnostics: 113,
             nx_css_sha256: "0".repeat(64),
             tier1_js_bytes: 0,
+            design_system_version: "editorial-v2".to_owned(),
+            webfont_mode: "editorial-system".to_owned(),
+            webfont_total_bytes: 0,
             css_assets: vec![CssAssetManifestEntry {
                 path: "assets/site.0123456789ab.css".to_owned(),
                 raw_bytes: 1000,

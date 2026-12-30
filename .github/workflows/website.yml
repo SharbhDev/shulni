@@ -144,6 +144,7 @@ jobs:
           test -f dist/website/_headers
           test -f dist/website/_redirects
           test -f dist/website/build-manifest.json
+          ! grep -qE 'themes\.|appearance-popover|Sharbh Mono Nerd Font' dist/website/index.html
           test -f dist/website/assets/arcade/sn_arcade.wasm
           test -f dist/website/assets/arcade/boot.js
           ls dist/website/assets/fonts/*.woff >/dev/null

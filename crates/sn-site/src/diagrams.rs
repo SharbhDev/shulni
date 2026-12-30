@@ -12,6 +12,58 @@ pub fn render_shulni_crest_svg() -> &'static str {
 </svg>"#
 }
 
+/// Static architectural 4-stage Shulni compiler pipeline SVG (<= 8 KiB, zero style=, rx="4").
+pub fn render_compiler_pipeline_static_svg() -> &'static str {
+    r#"<svg class="pipe-svg" viewBox="0 0 920 190" width="920" height="190" role="img" aria-label="Shulni four-stage compiler pipeline from source to ISO C11 and WASI 0.3">
+  <path class="pipe-wire" d="M204 95 H242" fill="none"/>
+  <polygon class="pipe-arrow" points="242,95 234,90 234,100"/>
+  <path class="pipe-wire" d="M442 95 H480" fill="none"/>
+  <polygon class="pipe-arrow" points="480,95 472,90 472,100"/>
+  <path class="pipe-wire" d="M680 64 H718" fill="none"/>
+  <polygon class="pipe-arrow" points="718,64 710,59 710,69"/>
+  <path class="pipe-wire" d="M680 126 H718" fill="none"/>
+  <polygon class="pipe-arrow" points="718,126 710,121 710,131"/>
+  <g class="pipe-node">
+    <rect x="12" y="38" width="192" height="114" rx="4"/>
+    <text x="28" y="68" class="pipe-tag">STAGE 1</text>
+    <text x="28" y="94" class="pipe-title">Source &amp; Effects</text>
+    <text x="28" y="116" class="pipe-sub">Lexical arenas</text>
+    <text x="28" y="134" class="pipe-sub">Explicit ! {Effects}</text>
+  </g>
+  <g class="pipe-node">
+    <rect x="246" y="38" width="196" height="114" rx="4"/>
+    <text x="262" y="68" class="pipe-tag">STAGE 2</text>
+    <text x="262" y="94" class="pipe-title">Static Check &amp; IR</text>
+    <text x="262" y="116" class="pipe-sub">Typed SSA graph</text>
+    <text x="262" y="134" class="pipe-sub">No hidden IO or heap</text>
+  </g>
+  <g class="pipe-node">
+    <rect x="484" y="20" width="196" height="72" rx="4"/>
+    <text x="500" y="46" class="pipe-tag">BACKEND A</text>
+    <text x="500" y="68" class="pipe-title">Strict ISO C11</text>
+    <text x="500" y="84" class="pipe-sub">-std=c11 -Werror + ABI .h</text>
+  </g>
+  <g class="pipe-node">
+    <rect x="484" y="102" width="196" height="72" rx="4"/>
+    <text x="500" y="128" class="pipe-tag">BACKEND B</text>
+    <text x="500" y="150" class="pipe-title">WASI 0.3 &amp; Leases</text>
+    <text x="500" y="166" class="pipe-sub">Function-scoped patches</text>
+  </g>
+  <g class="pipe-node">
+    <rect x="722" y="20" width="186" height="72" rx="4"/>
+    <text x="738" y="46" class="pipe-tag">EDGE</text>
+    <text x="738" y="68" class="pipe-title">MCUs &amp; SBCs</text>
+    <text x="738" y="84" class="pipe-sub">256 KiB SRAM ceiling</text>
+  </g>
+  <g class="pipe-node">
+    <rect x="722" y="102" width="186" height="72" rx="4"/>
+    <text x="738" y="128" class="pipe-tag">AGENTS</text>
+    <text x="738" y="150" class="pipe-title">Local 7B-14B</text>
+    <text x="738" y="166" class="pipe-sub">Compact JSONL diags</text>
+  </g>
+</svg>"#
+}
+
 /// Interactive 4-stage Shulni compiler pipeline SVG (`0 B JS`, CSS `:has()` conduit spotlighting).
 pub fn render_compiler_pipeline_svg() -> &'static str {
     r#"<svg class="pipe-svg" viewBox="0 0 960 270" width="960" height="270" role="img" aria-label="Shulni four-stage compiler pipeline">

@@ -1,5 +1,5 @@
 use crate::cli::{CANONICAL_ORIGIN, SiteTarget};
-use crate::diagrams::render_compiler_pipeline_svg;
+use crate::diagrams::render_compiler_pipeline_static_svg;
 use crate::drills::{Drill, render_drill_page};
 use crate::error::SiteError;
 use crate::highlight::highlight_code;
@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 const GH_PAGES_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; media-src 'none'; font-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
-const WEBSITE_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; media-src 'none'; font-src 'self'; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n  Cache-Control: no-cache, must-revalidate\n  X-Frame-Options: DENY\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Cross-Origin-Opener-Policy: same-origin\n  Strict-Transport-Security: max-age=31536000\n  Permissions-Policy: bluetooth=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()\n\n/assets/*\n  ! Cache-Control\n  Cache-Control: public, max-age=300, must-revalidate\n\n/assets/fonts/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/islands/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/flagship/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/site.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/themes.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/nx.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/arcade.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/flagship.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/build-manifest.json\n  ! Cache-Control\n  Cache-Control: no-cache, must-revalidate\n";
+const WEBSITE_HEADERS: &str = "/*\n  Content-Security-Policy: default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; media-src 'none'; font-src 'self'; connect-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n  Cache-Control: no-cache, must-revalidate\n  X-Frame-Options: DENY\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: strict-origin-when-cross-origin\n  Cross-Origin-Opener-Policy: same-origin\n  Strict-Transport-Security: max-age=31536000\n  Permissions-Policy: bluetooth=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()\n\n/assets/*\n  ! Cache-Control\n  Cache-Control: public, max-age=300, must-revalidate\n\n/assets/fonts/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/islands/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/flagship/*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/site.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/studio.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/nx.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/interactive.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/arcade.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/assets/flagship.*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n\n/build-manifest.json\n  ! Cache-Control\n  Cache-Control: no-cache, must-revalidate\n";
 const WEBSITE_HEADERS_ARCADE_SECTION: &str = "\n/learn/effects/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/arena/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/secrets/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/cas/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/ffi/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/pqc/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
 const WEBSITE_HEADERS_ISLAND_SECTION: &str = "\n/learn/studio/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
 const WEBSITE_HEADERS_FLAGSHIP_SECTION: &str = "\n/learn/forge/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/crucible/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/anvil/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/citadel/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/piston/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/turbo/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/starforge/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagputt/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagcue/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagbowl/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slaghockey/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagstack/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagmaze/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagcycle/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagroll/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagcross/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagtank/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slaghop/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slaginvade/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagbomber/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagmeteor/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagmissile/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slaglander/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagviper/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagvortex/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagdig/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagdefend/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagjoust/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagclimb/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagblitz/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagslice/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagburst/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagdash/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagslide/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n\n/learn/slagvial/*\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'\n";
@@ -129,7 +129,6 @@ struct ShellCtx<'a> {
     target: SiteTarget,
     resolver: &'a UrlResolver,
     version: &'a str,
-    nav_maturity: &'a str,
     license_summary: &'a str,
     git_sha: &'a str,
     dark_theme_color: String,
@@ -144,14 +143,19 @@ struct ShellMeta<'a> {
     arcade_active: bool,
 }
 
-fn is_dense_route(route: &str) -> bool {
-    route.starts_with("/docs/")
-        || route.starts_with("/tools/")
-        || route.starts_with("/crates/")
-        || route.starts_with("/waves/")
-        || route.starts_with("/gates/")
-        || route.starts_with("/reference/")
-        || route.starts_with("/matrix/")
+fn needs_studio_css(route: &str) -> bool {
+    route == "/brand/"
+        || route.starts_with("/brand/")
+        || route == "/showcase/"
+        || route.starts_with("/showcase/")
+        || route == "/learn/studio/"
+        || route.starts_with("/learn/studio/")
+        || route == "/fonts/"
+        || route.starts_with("/fonts/")
+}
+
+fn needs_interactive_css(route: &str) -> bool {
+    route == "/learn/studio/" || route.starts_with("/learn/studio/")
 }
 
 fn page_shell(
@@ -194,14 +198,19 @@ fn page_shell_with_meta(
     let nav_items: &[(&str, &str)] = &[
         ("/docs/", "Docs"),
         ("/waves/", "Waves"),
-        ("/gates/", "Gates"),
+        ("/docs/specs/sn/", "Specs"),
+        ("/brand/", "Brand"),
         ("/learn/", "Learn"),
-        ("/reference/", "Reference"),
     ];
     let mut nav_links = String::new();
     let mut mobile_links = String::new();
     for (path, label) in nav_items {
-        let current = if route == *path || route.starts_with(path) {
+        let current = if route == *path
+            || (*path != "/docs/" && route.starts_with(path))
+            || (*path == "/docs/"
+                && route.starts_with("/docs/")
+                && !route.starts_with("/docs/specs/sn/"))
+        {
             " aria-current=\"page\""
         } else {
             ""
@@ -210,32 +219,9 @@ fn page_shell_with_meta(
         nav_links.push_str(&format!("<a href=\"{url}\"{current}>{label}</a>"));
         mobile_links.push_str(&format!("<a href=\"{url}\"{current}>{label}</a>"));
     }
-    let brand_current = if route == "/brand/" || route.starts_with("/brand/") {
-        " aria-current=\"page\""
-    } else {
-        ""
-    };
-    mobile_links.push_str(&format!(
-        "<a href=\"{}\"{brand_current}>Brand</a>",
-        html_escape(&ctx.resolver.href("/brand/"))
-    ));
-    mobile_links.push_str(
-        "<a href=\"https://tantrh.com/investors/\" rel=\"noopener noreferrer\">Investors</a>",
-    );
-    if ctx.target == SiteTarget::Website {
-        mobile_links.push_str(
-            "<a href=\"https://hub.shulni.dev/\" rel=\"noopener noreferrer\">Shulni Hub</a>\
-<a href=\"https://market.shulni.dev/\" rel=\"noopener noreferrer\">Shulni Marketplace</a>",
-        );
-    }
     mobile_links.push_str(
         "<a href=\"https://tantrh.com/\" rel=\"noopener noreferrer\">Tantrh</a>\
-<a href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh (ADE)</a>\
-<a href=\"https://prangri.dev/\" rel=\"noopener noreferrer\">Prangri (UI)</a>\
-<a href=\"https://mandrh.dev/\" rel=\"noopener noreferrer\">Mandrh (OS)</a>",
-    );
-    mobile_links.push_str(
-        "<a href=\"https://github.com/Tantrh/shulni\" rel=\"noopener noreferrer\">GitHub Source</a>",
+<a href=\"https://github.com/Tantrh/shulni\" rel=\"noopener noreferrer\">GitHub</a>",
     );
 
     let meta_extras = match ctx.target {
@@ -254,12 +240,10 @@ fn page_shell_with_meta(
     let short_sha: String = ctx.git_sha.chars().take(7).collect();
     let canonical = ctx.resolver.canonical(route);
     let runtime_label = if arcade_active {
-        "Scoped WebGL2 Arcade"
+        "Scoped WASM Sandbox"
     } else {
-        "0 B JS &middot; 0 B WASM"
+        "0 B JS &middot; script-src 'none'"
     };
-    let investors_link =
-        "<a href=\"https://tantrh.com/investors/\" rel=\"noopener noreferrer\">Investors</a>";
     let (og_image, og_width, og_height) = match og_rel {
         Some(rel) => (
             format!("{CANONICAL_ORIGIN}{}", ctx.resolver.asset(rel)),
@@ -276,24 +260,28 @@ fn page_shell_with_meta(
         ),
     };
 
-    let morph_radios = "<input class=\"morph-radio\" type=\"radio\" name=\"sn-morph\" id=\"morph-auto\" checked>\
-<input class=\"morph-radio\" type=\"radio\" name=\"sn-morph\" id=\"morph-f0\">\
-<input class=\"morph-radio\" type=\"radio\" name=\"sn-morph\" id=\"morph-f1\">\
-<input class=\"morph-radio\" type=\"radio\" name=\"sn-morph\" id=\"morph-f2\">\
-<input class=\"morph-radio\" type=\"radio\" name=\"sn-morph\" id=\"morph-f3\">\
-<input class=\"morph-radio\" type=\"radio\" name=\"sn-morph\" id=\"morph-f4\">\
-<input class=\"morph-radio\" type=\"radio\" name=\"sn-morph\" id=\"morph-f5\">\n";
+    let mut css_links = format!(
+        "<link rel=\"stylesheet\" href=\"{}\">\n<link rel=\"stylesheet\" href=\"{}\">\n",
+        html_escape(&ctx.resolver.asset("site.css")),
+        html_escape(&ctx.resolver.asset("nx.css")),
+    );
+    if needs_interactive_css(route) {
+        css_links.push_str(&format!(
+            "<link rel=\"stylesheet\" href=\"{}\">\n",
+            html_escape(&ctx.resolver.asset("interactive.css")),
+        ));
+    }
+    if needs_studio_css(route) {
+        css_links.push_str(&format!(
+            "<link rel=\"stylesheet\" href=\"{}\">\n",
+            html_escape(&ctx.resolver.asset("studio.css")),
+        ));
+    }
 
-    let dense_route = is_dense_route(route);
-    let body_tag = if dense_route {
-        "<body class=\"page-dense\">"
+    let body_tag = if route == "/" {
+        "<body class=\"page-home\">"
     } else {
         "<body>"
-    };
-    let backdrop_html = if dense_route {
-        ""
-    } else {
-        "<div class=\"page-backdrop\" aria-hidden=\"true\"></div>\n"
     };
 
     format!(
@@ -325,145 +313,58 @@ fn page_shell_with_meta(
 <link rel=\"icon\" href=\"{}\" sizes=\"32x32\">\n\
 <link rel=\"icon\" type=\"image/png\" sizes=\"32x32\" href=\"{}\">\n\
 <link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"{}\">\n\
-<link rel=\"stylesheet\" href=\"{}\">\n\
-<link rel=\"stylesheet\" href=\"{}\">\n\
-<link rel=\"stylesheet\" href=\"{}\">\n\
-{extra_head}</head>\n{body_tag}\n\
+{css_links}{extra_head}</head>\n{body_tag}\n\
 <a class=\"skip-link\" href=\"#content\">Skip to content</a>\n\
-<input class=\"theme-radio\" type=\"radio\" name=\"sn-mode\" id=\"sn-mode-light\">\
-<input class=\"theme-radio\" type=\"radio\" name=\"sn-mode\" id=\"sn-mode-auto\" checked>\
-<input class=\"theme-radio\" type=\"radio\" name=\"sn-mode\" id=\"sn-mode-dark\">\
-<input class=\"theme-radio\" type=\"checkbox\" id=\"sn-cvd\">\
-{morph_radios}<input class=\"density-radio\" type=\"radio\" name=\"sn-density\" id=\"density-compact\">\
-<input class=\"density-radio\" type=\"radio\" name=\"sn-density\" id=\"density-normal\" checked>\
-<input class=\"density-radio\" type=\"radio\" name=\"sn-density\" id=\"density-comfortable\">\n\
-{}\
-{backdrop_html}\
 <header class=\"site-header\"><div class=\"header-inner\">\n\
-<a class=\"brand-link\" href=\"{}\"><img class=\"brand-mark\" src=\"{}\" alt=\"\" width=\"30\" height=\"30\"><span>SHULNI</span><span class=\"status-pill status-pill--info nav-pill-hide\">v{} &middot; {}</span></a>\n\
+<div class=\"brand-group\">\
+<a class=\"brand-parent\" href=\"https://tantrh.com/\" rel=\"noopener noreferrer\">TANTRH</a>\
+<span class=\"brand-slash\" aria-hidden=\"true\">/</span>\
+<a class=\"brand-link\" href=\"{}\">\
+<img class=\"brand-mark svg-dark\" src=\"{}\" alt=\"\" width=\"24\" height=\"24\">\
+<img class=\"brand-mark svg-light\" src=\"{}\" alt=\"\" width=\"24\" height=\"24\">\
+<span>Shulni</span></a></div>\n\
 <nav class=\"nav-primary\" aria-label=\"Primary\">{nav_links}</nav>\n\
-<div class=\"nav-actions\">\n\
-<div class=\"mode-switch\" role=\"group\" aria-label=\"Page preview color mode\">\
-<label class=\"mode-opt\" for=\"sn-mode-light\" title=\"Light mode (page preview)\">{}<span class=\"sr-only\">Light</span></label>\
-<label class=\"mode-opt\" for=\"sn-mode-auto\" title=\"Follow system theme\">{}<span class=\"sr-only\">System</span></label>\
-<label class=\"mode-opt\" for=\"sn-mode-dark\" title=\"Dark mode (page preview)\">{}<span class=\"sr-only\">Dark</span></label>\
-</div>\n\
-<button type=\"button\" class=\"appearance-trigger\" popovertarget=\"appearance-popover\" title=\"Appearance\" aria-label=\"Appearance\">{}<span class=\"appearance-trigger-dot\" aria-hidden=\"true\"></span><span class=\"sr-only\">Appearance</span></button>\n\
-<a class=\"nav-icon-btn\" href=\"https://github.com/Tantrh/shulni\" rel=\"noopener noreferrer\" title=\"GitHub Repository\" aria-label=\"GitHub Repository\">{}</a>\n\
-<button type=\"button\" class=\"mobile-menu-btn\" popovertarget=\"mobile-nav\" title=\"Menu\" aria-label=\"Open menu\"><svg class=\"icon\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M4 7h16M4 12h16M4 17h16\"/></svg><span class=\"sr-only\">Menu</span></button>\n\
-</div></div><div class=\"read-progress\" aria-hidden=\"true\"></div></header>\n\
+<div class=\"nav-actions\">\
+<a class=\"nav-icon-btn\" href=\"https://github.com/Tantrh/shulni\" rel=\"noopener noreferrer\" title=\"GitHub Repository\" aria-label=\"GitHub Repository\">{}</a>\
+<button type=\"button\" class=\"mobile-menu-btn\" popovertarget=\"mobile-nav\" title=\"Menu\" aria-label=\"Open menu\"><svg class=\"icon\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M4 7h16M4 12h16M4 17h16\"/></svg><span class=\"sr-only\">Menu</span></button>\
+</div></div></header>\n\
 <nav id=\"mobile-nav\" class=\"mobile-nav\" popover=\"auto\" aria-label=\"Mobile\">\
 <div class=\"pop-head\"><strong>Navigation</strong><button type=\"button\" class=\"pop-close\" popovertarget=\"mobile-nav\" popovertargetaction=\"hide\">Close</button></div>\
 <div class=\"mobile-nav-list\">{mobile_links}</div>\
-<div class=\"mobile-mode-row\" role=\"group\" aria-label=\"Page preview color mode\">\
-<label class=\"mode-opt\" for=\"sn-mode-light\">{} Light</label>\
-<label class=\"mode-opt\" for=\"sn-mode-auto\">{} System</label>\
-<label class=\"mode-opt\" for=\"sn-mode-dark\">{} Dark</label>\
-</div>\
-<label class=\"cvd-toggle mobile-cvd-btn\" for=\"sn-cvd\" aria-label=\"Color vision palette\">{} Color vision palette</label>\
-<div class=\"mobile-fx-block\">\
-<div class=\"density-head\"><strong>Effects</strong> <span class=\"muted\">This page only</span></div>\
-<div class=\"morph-auto-row\"><label class=\"morph-auto-pill\" for=\"morph-auto\" title=\"Auto adaptive fidelity\">Auto</label><span class=\"morph-auto-meta\">Active: <strong class=\"morph-trigger-val\"></strong></span></div>\
-<div class=\"morph-slider\" role=\"group\" aria-label=\"Visual fidelity level\">\
-<span class=\"morph-thumb\" aria-hidden=\"true\"></span>\
-<label class=\"morph-opt\" for=\"morph-f0\" title=\"Plain\">Plain</label>\
-<label class=\"morph-opt\" for=\"morph-f1\" title=\"Solid\">Solid</label>\
-<label class=\"morph-opt\" for=\"morph-f2\" title=\"Flat\">Flat</label>\
-<label class=\"morph-opt\" for=\"morph-f3\" title=\"Balanced\">Bal</label>\
-<label class=\"morph-opt\" for=\"morph-f4\" title=\"Layered\">Layer</label>\
-<label class=\"morph-opt\" for=\"morph-f5\" title=\"Optical\">Opt</label>\
-</div>\
-</div>\
-<div class=\"mobile-density-block\">\
-<div class=\"density-head\"><strong>Spacing</strong> <span class=\"muted\">This page only</span></div>\
-<div class=\"density-slider\" role=\"group\" aria-label=\"Spacing density\">\
-<label class=\"density-opt\" for=\"density-compact\" title=\"Compact spacing\">Compact</label>\
-<label class=\"density-opt\" for=\"density-normal\" title=\"Normal spacing\">Normal</label>\
-<label class=\"density-opt\" for=\"density-comfortable\" title=\"Comfortable spacing\">Comfortable</label>\
-</div>\
-</div>\
-{}\
 </nav>\n\
-<div id=\"appearance-popover\" class=\"appearance-popover\" popover=\"auto\" aria-label=\"Appearance\">\n\
-<div class=\"pop-head\"><span><strong>Appearance</strong> <span class=\"muted\">This page only</span></span><button type=\"button\" class=\"pop-close\" popovertarget=\"appearance-popover\" popovertargetaction=\"hide\">Esc</button></div>\n\
-<div class=\"appearance-section appearance-section--first\">\n\
-<div class=\"density-head\"><strong>Effects</strong> <span class=\"muted\">This page only</span></div>\n\
-<div class=\"morph-auto-row\">\n\
-<label class=\"morph-auto-pill\" for=\"morph-auto\" title=\"Auto adaptive fidelity\">Auto</label>\n\
-<span class=\"morph-auto-meta\">Active: <strong class=\"morph-trigger-val\"></strong></span>\n\
-</div>\n\
-<div class=\"morph-slider\" role=\"group\" aria-label=\"Visual fidelity level\">\n\
-<span class=\"morph-thumb\" aria-hidden=\"true\"></span>\n\
-<label class=\"morph-opt\" for=\"morph-f0\" title=\"Plain\">Plain</label>\n\
-<label class=\"morph-opt\" for=\"morph-f1\" title=\"Solid\">Solid</label>\n\
-<label class=\"morph-opt\" for=\"morph-f2\" title=\"Flat\">Flat</label>\n\
-<label class=\"morph-opt\" for=\"morph-f3\" title=\"Balanced\">Bal</label>\n\
-<label class=\"morph-opt\" for=\"morph-f4\" title=\"Layered\">Layer</label>\n\
-<label class=\"morph-opt\" for=\"morph-f5\" title=\"Optical\">Opt</label>\n\
-</div>\n\
-<p class=\"morph-caption\">\n\
-<span class=\"morph-cap morph-cap--auto\">Auto adapts to system motion, contrast, color gamut, and display capabilities.</span>\n\
-<span class=\"morph-cap morph-cap--f0\">Plain uses monospace wireframe with 0 px corners, dashed borders, and zero motion.</span>\n\
-<span class=\"morph-cap morph-cap--f1\">Solid uses static flat recessed panels with zero backdrop blur.</span>\n\
-<span class=\"morph-cap morph-cap--f2\">Flat uses crisp solid surfaces, 1 px hairlines, zero blur, and zero shadows.</span>\n\
-<span class=\"morph-cap morph-cap--f3\">Balanced keeps subtle depth with static borders.</span>\n\
-<span class=\"morph-cap morph-cap--f4\">Layered unlocks frosted glass cards, Display-P3 accents, and a finite 280 ms settle pass.</span>\n\
-<span class=\"morph-cap morph-cap--f5\">Optical unlocks specular glass, HDR/P3 highlights, radiant auras, and full visual fidelity.</span>\n\
-</p>\n\
-</div>\n\
-<div class=\"appearance-section\">\n\
-<div class=\"density-head\"><strong>Spacing</strong> <span class=\"muted\">This page only</span></div>\n\
-<div class=\"density-slider\" role=\"group\" aria-label=\"Spacing density\">\n\
-<label class=\"density-opt\" for=\"density-compact\" title=\"Compact spacing\">Compact</label>\n\
-<label class=\"density-opt\" for=\"density-normal\" title=\"Normal spacing\">Normal</label>\n\
-<label class=\"density-opt\" for=\"density-comfortable\" title=\"Comfortable spacing\">Comfortable</label>\n\
-</div>\n\
-<p class=\"morph-caption\">Adjust card padding, grid gaps, and vertical section rhythm on this page only.</p>\n\
-</div>\n\
-{}\
-<div class=\"appearance-section\">\n\
-<label class=\"cvd-toggle appearance-cvd-btn\" for=\"sn-cvd\" aria-label=\"Color vision palette\">{} Color vision palette</label>\n\
-<a class=\"morph-pop-link\" href=\"{}\">Visual Fidelity Showcase &rarr;</a>\n\
-</div>\n\
-</div>\n\
 <main id=\"content\"><div class=\"container\">\n<!--email_off-->\n{body_html}\n<!--/email_off-->\n</div></main>\n\
 <footer class=\"site-footer\"><!--email_off--><div class=\"footer-cols\">\
 <div class=\"footer-col\"><h4>Shulni</h4><ul>\
 <li><a href=\"{}\">Overview</a></li>\
-<li><a href=\"{}\">Wave Gallery</a></li>\
-<li><a href=\"{}\">Grammar &amp; Stdlib</a></li>\
-<li><a href=\"{}\">Gates &amp; G2 Tasks</a></li>\
+<li><a href=\"{}\">Compiled Waves</a></li>\
+<li><a href=\"{}\">Language Reference</a></li>\
+<li><a href=\"{}\">Gates &amp; Budgets</a></li>\
 </ul></div>\
-<div class=\"footer-col\"><h4>Learn &amp; Brand</h4><ul>\
-<li><a href=\"{}\">Zero-JS Drills</a></li>\
+<div class=\"footer-col\"><h4>Documentation</h4><ul>\
 <li><a href=\"{}\">Docs Hub</a></li>\
+<li><a href=\"{}\">Language Spec</a></li>\
+<li><a href=\"{}\">Learn &amp; Labs</a></li>\
 <li><a href=\"{}\">Brand &amp; Tokens</a></li>\
-<li><a href=\"{}\">Invariant Proofs</a></li>\
-</ul></div>\
-<div class=\"footer-col\"><h4>Tantrh</h4><ul>\
-<li><a href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh</a></li>\
-<li><a href=\"https://sharbh.dev/learn/studio/\" rel=\"noopener noreferrer\">Sharbh Proof Studio</a></li>\
-<li><a href=\"https://shulni.dev/\" rel=\"noopener noreferrer\">Shulni</a></li>\
-<li><a href=\"https://hub.shulni.dev/\" rel=\"noopener noreferrer\">Shulni Hub</a></li>\
-<li><a href=\"https://market.shulni.dev/\" rel=\"noopener noreferrer\">Shulni Marketplace</a></li>\
-<li><a href=\"https://prangri.dev/\" rel=\"noopener noreferrer\">Prangri</a></li>\
-<li><a href=\"https://mandrh.dev/\" rel=\"noopener noreferrer\">Mandrh</a></li>\
-<li>{investors_link}</li>\
-<li><a href=\"https://sharbh.dev/contain/\" rel=\"noopener noreferrer\">Attack vs. Contain</a></li>\
-<li><a href=\"https://sharbh.dev/benchmarks/\" rel=\"noopener noreferrer\">Benchmarks</a></li>\
-<li><a href=\"https://github.com/Tantrh/shulni\" rel=\"noopener noreferrer\">Shulni Source</a></li>\
 </ul></div>\
 <div class=\"footer-col\"><h4>Machine Specs</h4><ul>\
 <li><a href=\"{}\">llms.txt</a></li>\
-<li><a href=\"{}\">llms-full.txt</a></li>\
 <li><a href=\"{}\">stdlib-index.yaml</a></li>\
 <li><a href=\"{}\">grammar.lark</a></li>\
 <li><a href=\"{}\">build-manifest.json</a></li>\
 <li><a href=\"{}\">rss.xml</a></li>\
 </ul></div>\
+<div class=\"footer-col\"><h4>Tantrh Suite</h4><ul>\
+<li><a href=\"https://tantrh.com/\" rel=\"noopener noreferrer\">tantrh.com</a></li>\
+<li><a href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">sharbh.dev</a></li>\
+<li><a href=\"https://prangri.dev/\" rel=\"noopener noreferrer\">prangri.dev</a></li>\
+<li><a href=\"https://shulni.dev/\" rel=\"noopener noreferrer\">shulni.dev</a></li>\
+<li><a href=\"https://mandrh.dev/\" rel=\"noopener noreferrer\">mandrh.dev</a></li>\
+<li><a href=\"https://tantrh.com/investors/\" rel=\"noopener noreferrer\">Investors</a></li>\
+<li><a href=\"https://tantrh.com/security/\" rel=\"noopener noreferrer\">Security</a></li>\
+</ul></div>\
 </div><div class=\"footer-bottom\"><div class=\"footer-inner\">\
-<span><strong>SHULNI</strong> v{} &middot; {} &middot; <a href=\"https://tantrh.com/\" rel=\"noopener noreferrer\">Built by Tantrh</a></span>\
-<span class=\"nowrap\">{runtime_label} &middot; Commit <code>{}</code></span>\
+<span><strong>SHULNI</strong> v{} &middot; {} &middot; <a href=\"https://tantrh.com/\" rel=\"noopener noreferrer\">Tantrh</a></span>\
+<span class=\"nowrap\">{runtime_label} &middot; <code>{}</code></span>\
 </div></div><!--/email_off--></footer>\n{extra_script}</body>\n</html>\n",
         html_escape(&ctx.dark_theme_color),
         html_escape(&ctx.light_theme_color),
@@ -482,37 +383,19 @@ fn page_shell_with_meta(
         html_escape(&ctx.resolver.href("/favicon.ico")),
         html_escape(&ctx.resolver.asset("favicon-32x32.png")),
         html_escape(&ctx.resolver.asset("apple-touch-icon.png")),
-        html_escape(&ctx.resolver.asset("site.css")),
-        html_escape(&ctx.resolver.asset("themes.css")),
-        html_escape(&ctx.resolver.asset("nx.css")),
-        crate::theme::community_theme_radios(),
         html_escape(&ctx.resolver.href("/")),
-        html_escape(&ctx.resolver.asset("brand/icon.jpg")),
-        html_escape(ctx.version),
-        html_escape(ctx.nav_maturity),
-        icon("sun"),
-        icon("monitor"),
-        icon("moon"),
-        icon("sliders"),
+        html_escape(&ctx.resolver.asset("print/mark-dark.svg")),
+        html_escape(&ctx.resolver.asset("print/mark-light.svg")),
         icon("github"),
-        icon("sun"),
-        icon("monitor"),
-        icon("moon"),
-        icon("eye"),
-        crate::theme::community_theme_mobile_block(),
-        crate::theme::community_theme_section(),
-        icon("eye"),
-        html_escape(&ctx.resolver.href("/showcase/")),
         html_escape(&ctx.resolver.href("/")),
         html_escape(&ctx.resolver.href("/waves/")),
         html_escape(&ctx.resolver.href("/reference/")),
         html_escape(&ctx.resolver.href("/gates/")),
-        html_escape(&ctx.resolver.href("/learn/")),
         html_escape(&ctx.resolver.href("/docs/")),
+        html_escape(&ctx.resolver.href("/docs/specs/sn/")),
+        html_escape(&ctx.resolver.href("/learn/")),
         html_escape(&ctx.resolver.href("/brand/")),
-        html_escape(&ctx.resolver.href("/waves/invariants/")),
         html_escape(&ctx.resolver.href("/llms.txt")),
-        html_escape(&ctx.resolver.href("/llms-full.txt")),
         html_escape(&ctx.resolver.href("/spec/stdlib-index.yaml")),
         html_escape(&ctx.resolver.href("/spec/grammar.lark")),
         html_escape(&ctx.resolver.href("/build-manifest.json")),
@@ -571,26 +454,13 @@ pub fn emit_site(
     let mut static_files: BTreeMap<String, String> = BTreeMap::new();
     let route_map = build_route_map(&data.docs);
 
-    let dark_theme_color = data
-        .theme
-        .dark
-        .chrome
-        .get("bg_canvas")
-        .map(|c| c.to_hex())
-        .unwrap_or_else(|| "#08241A".to_owned());
-    let light_theme_color = data
-        .theme
-        .light
-        .chrome
-        .get("bg_canvas")
-        .map(|c| c.to_hex())
-        .unwrap_or_else(|| "#EFFDF6".to_owned());
+    let dark_theme_color = "#0A0B0D".to_owned();
+    let light_theme_color = "#FFFFFF".to_owned();
 
     let ctx = ShellCtx {
         target,
         resolver,
         version: &data.version,
-        nav_maturity: &data.messaging.nav_maturity,
         license_summary: &data.license_summary,
         git_sha,
         dark_theme_color,
@@ -649,12 +519,7 @@ pub fn emit_site(
         target,
         resolver,
     );
-    let home_json_ld = render_home_json_ld(&data.version, &resolver.canonical("/"));
-    let hero_preload = format!(
-        "<link rel=\"preload\" as=\"image\" href=\"{}\">\n",
-        html_escape(&resolver.asset("brand/foundry-hero.jpg")),
-    );
-    let home_extra_head = format!("{hero_preload}{home_json_ld}");
+    let home_extra_head = render_home_json_ld(&data.version, &resolver.canonical("/"));
     pending_arcade_pages.push((
         "/".to_owned(),
         page_shell_with_meta(
@@ -1500,563 +1365,110 @@ fn render_arcade_body(slug: &str, classic_drill_html: &str) -> String {
     )
 }
 
-fn render_shulni_nx_sections(
-    crate_count: usize,
-    drill_count: usize,
-    island_enabled: bool,
-    resolver: &UrlResolver,
-) -> String {
-    use crate::nx::{
-        NxAccordionItem, NxBadge, NxCompare, NxCompareRow, NxGauge, NxIslandCta, NxStep, NxStepper,
-        NxTone, render_accordion, render_compare, render_gauges, render_island_cta, render_stepper,
-    };
-
-    let stepper = render_stepper(&NxStepper {
-        id: "sn-flow",
-        aria_label: "Shulni compilation flow",
-        steps: &[
-            NxStep {
-                label: "Source & Effects",
-                eyebrow: "Step 01 · Explicit Boundaries",
-                title: "Parse .sn With Declared Effect Rows",
-                body: "Every public function declares its exact IO, arena, and secret effects up front so silent side effects fail at compile time.",
-                code: Some("fn render(a: &Arena) ! {} -> Frame { ... }"),
-                badges: &[
-                    NxBadge {
-                        label: "Explicit Effects",
-                        tone: NxTone::Ok,
-                    },
-                    NxBadge {
-                        label: "No Hidden IO",
-                        tone: NxTone::Info,
-                    },
-                ],
-            },
-            NxStep {
-                label: "Typed SSA",
-                eyebrow: "Step 02 · Shared Graph",
-                title: "Lower Into Typed SSA and Lexical Arenas",
-                body: "One typed SSA intermediate graph checks arena lifetimes and Handle<T> slots without garbage collection or borrow-checker sprawl.",
-                code: Some("srx-sn check -> TypedSsa { arenas, sccs, max_frame_bytes }"),
-                badges: &[
-                    NxBadge {
-                        label: "Lexical Arenas",
-                        tone: NxTone::Ok,
-                    },
-                    NxBadge {
-                        label: "0 GC Pauses",
-                        tone: NxTone::Accent,
-                    },
-                ],
-            },
-            NxStep {
-                label: "edit-CAS",
-                eyebrow: "Step 03 · Contracts & Agent Patches",
-                title: "Verify Requires/Ensures and Function Leases",
-                body: "Opt-in contracts guard pure functions while @fn:k edit-CAS leases let local 7B-14B models patch one function safely.",
-                code: Some("sn-patch --lease @render:1 --diag jsonl"),
-                badges: &[
-                    NxBadge {
-                        label: "edit-CAS Epochs",
-                        tone: NxTone::Info,
-                    },
-                    NxBadge {
-                        label: "JSONL Diags",
-                        tone: NxTone::Warn,
-                    },
-                ],
-            },
-            NxStep {
-                label: "C11 & WASI",
-                eyebrow: "Step 04 · Dual Backends",
-                title: "Emit Strict ISO C11 and WASI 0.3 Modules",
-                body: "Compile to -std=c11 -pedantic-errors C11 with tracked abi/*.h parity alongside deterministic WASI 0.3 modules.",
-                code: Some("cc -std=c11 -pedantic-errors -Werror out.c -o app"),
-                badges: &[
-                    NxBadge {
-                        label: "ABI Parity",
-                        tone: NxTone::Ok,
-                    },
-                    NxBadge {
-                        label: "WASI 0.3",
-                        tone: NxTone::Info,
-                    },
-                ],
-            },
-        ],
-    });
-
-    let compare = render_compare(&NxCompare {
-        id: "sn-compare",
-        baseline_name: "Unsafe C / GC",
-        native_name: "Shulni Target",
-        rows: &[
-            NxCompareRow {
-                metric: "RP2350 Static SRAM Budget",
-                baseline_label: "Unbounded / GC heap",
-                baseline_pct: 90,
-                native_label: "<= 256 KiB",
-                native_pct: 15,
-                delta: "Target <= 256 KiB",
-                tone: NxTone::Ok,
-            },
-            NxCompareRow {
-                metric: "Unchecked Memory / GC Pauses",
-                baseline_label: "Manual free or STW",
-                baseline_pct: 85,
-                native_label: "Lexical Arenas",
-                native_pct: 5,
-                delta: "0 unsafe Blocks",
-                tone: NxTone::Ok,
-            },
-            NxCompareRow {
-                metric: "Silent Side-Effect Isolation",
-                baseline_label: "Ambient global IO",
-                baseline_pct: 80,
-                native_label: "Declared ! {} rows",
-                native_pct: 100,
-                delta: "Fail-Closed",
-                tone: NxTone::Info,
-            },
-            NxCompareRow {
-                metric: "Local LLM Patch Stability",
-                baseline_label: "Whole-file diffs",
-                baseline_pct: 75,
-                native_label: "@fn:k CAS leases",
-                native_pct: 95,
-                delta: "Epoch Guarded",
-                tone: NxTone::Accent,
-            },
-        ],
-        evidence_summary: Some("Methodology: Measured facts vs. Target budgets"),
-        evidence_body: Some(&format!(
-            "Zero unsafe blocks in the {crate_count} core workspace crates and ABI header parity are verified during every site build. RP2350 SRAM (<=256 KiB), SBC RSS (<=32 MiB), and 10k LOC static check latency (p99 <=100 ms) are target engineering budgets tracked in /gates/."
-        )),
-    });
-
-    let gauges = render_gauges(&[
-        NxGauge {
-            value: "<=256K",
-            label: "RP2350 Static SRAM",
-            status: "Target",
-            pct: 20,
-            tone: NxTone::Ok,
-            aria_label: "256 KiB static SRAM target on RP2350",
-        },
-        NxGauge {
-            value: "0",
-            label: "unsafe Blocks (Core)",
-            status: "Measured",
-            pct: 100,
-            tone: NxTone::Accent,
-            aria_label: "Zero unsafe blocks in core Shulni workspace crates",
-        },
-        NxGauge {
-            value: "<=100ms",
-            label: "10k LOC Check p99",
-            status: "Target",
-            pct: 85,
-            tone: NxTone::Info,
-            aria_label: "p99 static check target at or below 100 milliseconds for 10k lines",
-        },
-    ]);
-
-    let faq = render_accordion(
-        "sn-faq",
-        &[
-            NxAccordionItem {
-                question: "Why arenas and Handle<T> instead of lifetimes or GC?",
-                answer: "Lexical arenas give deterministic memory bounds and instant bulk reclamation with zero GC pauses and concise signatures for both humans and small local models.",
-                open: true,
-            },
-            NxAccordionItem {
-                question: "How do explicit effect rows stop silent I/O?",
-                answer: "A pure function declared with ! {} cannot call network, filesystem, or secret helpers; the compiler rejects any undeclared transitive effect with EFF_LEAK.",
-                open: false,
-            },
-            NxAccordionItem {
-                question: "Why emit strict ISO C11 alongside WASI 0.3?",
-                answer: "Strict ISO C11 runs directly on constrained MCUs, embedded boards, and existing C toolchains with verified abi/*.h headers, while WASI 0.3 serves portable sandboxes.",
-                open: false,
-            },
-            NxAccordionItem {
-                question: "How do local 7B-14B models patch Shulni safely?",
-                answer: "The compiler attaches @fn:k edit-CAS leases and emits compact JSONL diagnostics so models modify one function inside strict grammar and contract gates.",
-                open: false,
-            },
-        ],
-    );
-
-    let lab_label = format!("Open {drill_count} Interactive Labs");
-    let (
-        island_eyebrow,
-        island_title,
-        island_body,
-        island_primary_href,
-        island_primary_label,
-        island_badges,
-    ) = if island_enabled {
-        (
-            "Sandboxed In-Browser Compiler Studio",
-            "Compile Real .sn Source Inside a Scoped WASM Studio",
-            format!(
-                "Core docs and pre-compiled wave snapshots stay strictly zero-JS. Launch the sandboxed /learn/studio/ WebAssembly studio (connect-src 'self', SHA-256 SRI, 0 Hz idle) or play {drill_count} interactive labs under /learn/."
-            ),
-            resolver.href("/learn/studio/"),
-            "Launch Live Compiler Studio",
-            [
-                NxBadge {
-                    label: "SHA-256 SRI",
-                    tone: NxTone::Ok,
-                },
-                NxBadge {
-                    label: "0 Hz Idle",
-                    tone: NxTone::Info,
-                },
-                NxBadge {
-                    label: "<= 200 KiB WASM",
-                    tone: NxTone::Accent,
-                },
-            ],
-        )
-    } else {
-        (
-            "Zero-JS Compile-Time Proofs",
-            "Inspect Verified .sn Proofs With Zero JavaScript",
-            format!(
-                "This build ships 0 B JS and 0 B WASM on every route. Inspect compile-time rejection proofs under /waves/invariants/ or run {drill_count} zero-JS self-checks under /learn/."
-            ),
-            resolver.href("/waves/invariants/"),
-            "Inspect Compile-Time Proofs",
-            [
-                NxBadge {
-                    label: "0 B JS",
-                    tone: NxTone::Ok,
-                },
-                NxBadge {
-                    label: "0 B WASM",
-                    tone: NxTone::Info,
-                },
-                NxBadge {
-                    label: "script-src 'none'",
-                    tone: NxTone::Accent,
-                },
-            ],
-        )
-    };
-    let island = render_island_cta(&NxIslandCta {
-        eyebrow: island_eyebrow,
-        title: island_title,
-        body: &island_body,
-        primary_href: &island_primary_href,
-        primary_label: island_primary_label,
-        secondary_href: Some(&resolver.href("/learn/")),
-        secondary_label: Some(&lab_label),
-        badges: &island_badges,
-    });
-
-    format!(
-        "<div class=\"reveal-card nx-section\">\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">STANDARDIZED COMPILATION FLOW</div><h2>Trace One .sn Module From Effects to C11 and WASI</h2><p class=\"muted\">Shared zero-JavaScript interactive stepper across sharbh.dev, prangri.dev, and shulni.dev.</p></div></div>\n\
-{stepper}\n</div>\n\
-<div class=\"reveal-card nx-section\">\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">HEAD-TO-HEAD COMPARISON</div><h2>Unsafe C / GC Runtime vs. Shulni</h2><p class=\"muted\">Toggle Split, Unsafe C / GC, or Shulni Target to compare SRAM, isolation, and patch stability.</p></div></div>\n\
-{compare}\n{gauges}\n</div>\n\
-<div class=\"reveal-card nx-section\">\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">PLAIN-ENGLISH FAQ</div><h2>Key Language Questions</h2></div></div>\n\
-{faq}\n{island}\n</div>\n"
-    )
-}
-
 fn render_home(
     data: &SiteData,
-    bundle: &WaveBundle,
-    drill_count: usize,
-    arcade_enabled: bool,
+    _bundle: &WaveBundle,
+    _drill_count: usize,
+    _arcade_enabled: bool,
     island_enabled: bool,
     _target: SiteTarget,
     resolver: &UrlResolver,
 ) -> String {
-    let blood = bundle.modules.first();
-    let (blood_sn, blood_sidecar, blood_c11) = match blood {
-        Some(m) => {
-            let c_excerpt: String = m.c11_source.lines().take(28).collect::<Vec<_>>().join("\n");
-            (
-                highlight_code("sn title=\"probes/blood/main.sn\"", &m.sn_source),
-                highlight_code("yaml title=\"edit-CAS sidecar (epoch 1)\"", &m.sidecar_yaml),
-                highlight_code(
-                    "c11 title=\"emitted strict ISO C11 (first 28 lines)\"",
-                    &c_excerpt,
-                ),
-            )
-        }
-        None => (String::new(), String::new(), String::new()),
-    };
+    let sn_sample = "pub fn log_sample(a: &mut Arena, v: U32) -> U32 ! {Io} {\n\
+    let slot = a.push(v);\n\
+    write_frame(slot)\n\
+}";
+    let c11_sample = "uint32_t sn_log_sample(SnArena *a, uint32_t v) {\n\
+    uint32_t slot = sn_arena_push(a, v);\n\
+    return sn_write_frame(slot); /* -std=c11 -Werror */\n\
+}";
+    let sn_html = highlight_code("sn", sn_sample);
+    let c11_html = highlight_code("c11", c11_sample);
 
-    let m = &data.messaging;
-    let runtime_lbl = if arcade_enabled {
-        format!("Docs and Core &middot; {drill_count} Arcade Labs")
+    let (secondary_href, secondary_label) = if island_enabled {
+        (resolver.href("/learn/studio/"), "Open Compiler Studio")
     } else {
-        "0 B WASM".to_owned()
+        (resolver.href("/waves/"), "Inspect Compiled Output")
     };
-    let runtime_note = if arcade_enabled {
-        format!(
-            "Documentation and core routes run under <code>script-src 'none'</code> (0 B JS &middot; 0 B telemetry &middot; 0 B third-party JS). {drill_count} arcade routes under <code>/learn/</code> load SRI-pinned WebGL2 WASM."
-        )
-    } else {
-        "This build runs under <code>script-src 'none'</code> (0 B JS &middot; 0 B telemetry &middot; 0 B third-party JS)."
-            .to_owned()
-    };
-
-    let (third_cta_href, third_cta_label) = if island_enabled {
-        (
-            resolver.href("/learn/studio/"),
-            "Open Live Compiler Studio".to_owned(),
-        )
-    } else {
-        (
-            resolver.href("/learn/"),
-            format!("Play {drill_count} Interactive Labs"),
-        )
-    };
+    let docs_href = html_escape(&resolver.href("/docs/"));
+    let waves_href = html_escape(&resolver.href("/waves/"));
+    let gates_href = html_escape(&resolver.href("/gates/"));
+    let ref_href = html_escape(&resolver.href("/reference/"));
+    let spec_href = html_escape(&resolver.href("/docs/specs/sn/"));
+    let invariants_href = html_escape(&resolver.href("/waves/invariants/"));
+    let secondary_href_esc = html_escape(&secondary_href);
+    let crate_count = data.crates.len();
 
     format!(
         "<section class=\"home-band hero-band\" data-band=\"1\">\n\
-<div class=\"hero-bg\" aria-hidden=\"true\"></div>\n\
-<div class=\"hero-center\">\n\
-<img class=\"hero-mark\" src=\"{}\" alt=\"Shulni 3D Foundry emblem\" width=\"48\" height=\"48\">\n\
-<div class=\"hero-badge\"><span class=\"beacon-dot\"></span><span>SHULNI</span><span class=\"hero-sep\" aria-hidden=\"true\">&middot;</span><span>SYSTEMS &amp; UI LANGUAGE</span><span class=\"hero-sep\" aria-hidden=\"true\">&middot;</span><span>v{}</span><span class=\"hero-sep\" aria-hidden=\"true\">&middot;</span><span>{}</span></div>\n\
-<h1 class=\"gradient-text\">{}</h1>\n\
-<p class=\"lead\">{}</p>\n\
-<div class=\"btn-row\">\
-<a class=\"btn btn-primary\" href=\"#quick-start\">{} Quick Start {}</a>\
-<a class=\"btn\" href=\"{}\">{} Inspect Compiled Examples</a>\
+<div class=\"hero-grid\">\n\
+<div class=\"hero-copy\">\n\
+<span class=\"eyebrow\">Systems &amp; UI Language</span>\n\
+<h1>Explicit effects. Deterministic C11 and WASI.</h1>\n\
+<p class=\"lead\">Shulni compiles bounded-arena source code to strict ISO C11 and WASI 0.3 with zero hidden I/O, zero garbage collection, and compact machine-checkable diagnostics.</p>\n\
+<div class=\"btn-row\">\n\
+<a class=\"btn btn-primary\" href=\"{docs_href}\">Read Documentation</a>\n\
+<a class=\"btn\" href=\"{secondary_href_esc}\">{secondary_label}</a>\n\
 </div>\n\
-<div class=\"forge-beam\"><div class=\"stage-shell\">\
-<input class=\"tab-radio\" type=\"radio\" name=\"hs\" id=\"hs-1\" checked>\
-<input class=\"tab-radio\" type=\"radio\" name=\"hs\" id=\"hs-2\">\
-<input class=\"tab-radio\" type=\"radio\" name=\"hs\" id=\"hs-3\">\
-<input class=\"tab-radio\" type=\"radio\" name=\"hs\" id=\"hs-4\">\
-<div class=\"stage-topbar\">\
-<div class=\"cli-strip cli-strip--docked\">\
-<span class=\"cli-strip-label sr-only\">Select command</span>\
-<pre class=\"cli-strip-pre\"><code>cargo run -p srx-sn -- check probes/blood/main.sn</code></pre>\
-</div>\
-<div class=\"stage-tabs\">\
-<label class=\"stage-tab\" for=\"hs-1\">Shulni Source</label>\
-<label class=\"stage-tab\" for=\"hs-2\">edit-CAS Sidecar</label>\
-<label class=\"stage-tab\" for=\"hs-3\">Emitted ISO C11</label>\
-<label class=\"stage-tab\" for=\"hs-4\">Effect Row</label>\
-</div></div>\
-<div class=\"stage-panes\">\
-<div class=\"stage-pane stage-pane-1\">{blood_sn}</div>\
-<div class=\"stage-pane stage-pane-2\">{blood_sidecar}</div>\
-<div class=\"stage-pane stage-pane-3\">{blood_c11}</div>\
-<div class=\"stage-pane stage-pane-4\"><div class=\"eff-lab\">\
-<input class=\"eff-radio\" type=\"radio\" name=\"eff\" id=\"eff-pure\" checked>\
-<input class=\"eff-radio\" type=\"radio\" name=\"eff\" id=\"eff-io\">\
-<input class=\"eff-radio\" type=\"radio\" name=\"eff\" id=\"eff-arena\">\
-<input class=\"eff-radio\" type=\"radio\" name=\"eff\" id=\"eff-secret\">\
-<div class=\"eff-bar\"><div class=\"eff-pills\" role=\"group\" aria-label=\"Inspect Shulni effect rows\">\
-<label class=\"eff-pill\" for=\"eff-pure\">Pure</label>\
-<label class=\"eff-pill\" for=\"eff-io\">IO / Net</label>\
-<label class=\"eff-pill\" for=\"eff-arena\">Arena</label>\
-<label class=\"eff-pill\" for=\"eff-secret\">Secret&lt;T&gt;</label>\
-</div><button type=\"button\" class=\"btn btn-sm\" popovertarget=\"pop-sn-effects\">Inspect Effect Rules</button></div>\
-<div class=\"eff-panels\">\
-<div class=\"eff-panel eff-panel-pure\"><strong><code>pub fn add(a: I32, b: I32) -&gt; I32 ! {{}}</code> (No Effects)</strong><p>Deterministic, cacheable, and safe for compile-time contract checks. Cannot read files, allocate heap memory, or leak secrets.</p></div>\
-<div class=\"eff-panel eff-panel-io\"><strong><code>pub fn dispatch_batch(rounds: U32, seed: U64) -&gt; U64 ! {{Io, Timer}}</code></strong><p>Callers must declare or handle <code>! {{Io, Timer}}</code> in their signature. Undeclared I/O fails static checking before C11 or WASI emission.</p></div>\
-<div class=\"eff-panel eff-panel-arena\"><strong><code>pub fn vault_keygen_handle(v: &amp;mut McuVault8, suite: CryptoSuite, task_id: U32) -&gt; Result&lt;Handle&lt;U64&gt;, CryptoError&gt; ! {{Alloc}}</code></strong><p>Lexical arenas reclaim frame memory in O(1) with no garbage collector and no dangling borrows across strict ISO C11 boundaries.</p></div>\
-<div class=\"eff-panel eff-panel-secret\"><strong><code>pub fn vault_authorize_sign(v: &amp;McuVault8, handle: Handle&lt;U64&gt;, suite: CryptoSuite) -&gt; Result&lt;U32, CryptoError&gt; ! {{PqcSign}}</code></strong><p>Opaque secret handles cannot be logged, formatted, or branch-inspected. Keys stay isolated in non-LTO archives for constant-time safety.</p></div>\
-</div>\
-<div id=\"pop-sn-effects\" class=\"proof-popover\" popover>\
-<div class=\"pop-head\"><strong>How Shulni Effect Rows Work</strong><button type=\"button\" class=\"pop-close\" popovertarget=\"pop-sn-effects\" popovertargetaction=\"hide\">Esc</button></div>\
-<p>Every public function lists its exact capabilities inside <code>! {{ ... }}</code>. Reviewers and local agents see immediately whether a patch touches I/O, timers, arenas, or secret keys.</p>\
-</div></div></div>\
-</div>\
-<div class=\"stage-note-row\"><p class=\"stage-note\">Build-time verified snapshot from the Shulni compiler. {runtime_note}</p><span class=\"status-pill status-pill--accent stage-maturity\">Prototype &middot; v{hero_ver} Pre-GA</span></div>\
-</div></div>\n\
+<div class=\"hero-meta\"><span>Apache-2.0</span><span>0 B JS Tier-1</span><span><code>script-src 'none'</code></span></div>\n\
 </div>\n\
-<div class=\"hero-lanes\">\
-<a class=\"card-link\" href=\"{waves_href}\"><div><div class=\"eyebrow\">LANE 01 &middot; COMPILE</div><h3>ISO C11 &amp; WASI 0.3</h3><p class=\"muted\">Inspect verified Wave modules lowered with byte-exact ABI headers.</p></div><span class=\"card-foot\">Browse /waves/ &rarr;</span></a>\
-<a class=\"card-link\" href=\"{gates_href}\"><div><div class=\"eyebrow\">LANE 02 &middot; VERIFY</div><h3>Contracts &amp; Gates</h3><p class=\"muted\">Review measured G0, G2, and G5 receipts plus rejection proofs.</p></div><span class=\"card-foot\">Open /gates/ &rarr;</span></a>\
-<a class=\"card-link\" href=\"{third_cta_href}\"><div><div class=\"eyebrow\">LANE 03 &middot; TRY</div><h3>{third_cta_label}</h3><p class=\"muted\">Explore interactive language checks and drills right in the browser.</p></div><span class=\"card-foot\">Launch &rarr;</span></a>\
+<div class=\"diptych\" role=\"region\" aria-label=\"Shulni source compared with emitted ISO C11\">\n\
+<div class=\"diptych-pane\">\n\
+<div class=\"diptych-head\"><strong>Source (.sn)</strong><span class=\"diptych-tag\">! &#123;Io&#125; &middot; Arena</span></div>\n\
+{sn_html}\n\
 </div>\n\
-<div class=\"hero-sublink\">\
-<a href=\"{third_cta_href}\">{third_cta_label} &rarr;</a>\
-<a href=\"{docs_href}\">Read Docs &rarr;</a>\
-<a href=\"{ref_href}\">Language Reference &rarr;</a>\
+<div class=\"diptych-pane\">\n\
+<div class=\"diptych-head\"><strong>Emitted ISO C11</strong><span class=\"diptych-tag\">-std=c11 -Werror</span></div>\n\
+{c11_html}\n\
 </div>\n\
-<div class=\"telemetry-rail\"><div class=\"rail-grid\">\
-<div class=\"rail-cell\"><span class=\"rail-num\">{}</span><span class=\"rail-lbl\">Workspace Crates</span></div>\
-<div class=\"rail-cell\"><span class=\"rail-num\">2</span><span class=\"rail-lbl\">Backends ({})</span></div>\
-<div class=\"rail-cell\"><span class=\"rail-num\">0</span><span class=\"rail-lbl\">unsafe Blocks</span></div>\
-<div class=\"rail-cell\"><span class=\"rail-num\">{drill_count}</span><span class=\"rail-lbl\">Interactive Labs</span></div>\
-<div class=\"rail-cell\"><span class=\"rail-num\">0 B JS</span><span class=\"rail-lbl\">{runtime_lbl}</span></div>\
-<div class=\"rail-cell\"><span class=\"rail-num\">Apache-2.0</span><span class=\"rail-lbl\">Zero Royalties</span></div>\
-</div></div>\n\
-<details class=\"proof-receipt\">\
-<summary>Build-Verified Hero Receipt &mdash; Blood Probe to ISO C11</summary>\
-<div class=\"proof-receipt-body\">\
-<p>The stage above renders real output from <code>probes/blood/main.sn</code> at build time with zero hand-written excerpts.</p>\
-<p class=\"proof-receipt-links\"><a href=\"{waves_blood_href}\">Inspect /waves/blood/ &rarr;</a><a href=\"{waves_href}\">All Wave Modules &rarr;</a><a href=\"{gates_href}\">Gate Ledger &rarr;</a></p>\
-</div>\
-</details>\n\
-<div class=\"card\" id=\"live-receipts\">\
-<div class=\"eyebrow\">LIVE RECEIPTS</div>\
-<h2>Measured G0, G2, and G5</h2>\
-<p class=\"muted\">Host ARM64 <code>G0</code> Shulni lowered <code>p50 +0.00%</code> vs C11 <code>switch</code>. Check <code>p99 = 55.478 ms</code>.</p>\
-<p class=\"muted\">Run 26 <code>14B</code> <code>G2</code> default <code>pass@repair = 68.89%</code> (<code>62/90</code>). Local <code>7B</code> remeasure stays open.</p>\
-<p class=\"muted\">RP2350 <code>G5</code> SRAM <code>36,904 / 262,144 B</code> with zero heap symbols. Pi Zero 2 W <code>G14</code> stays unmeasured.</p>\
+</div>\n\
 </div>\n\
 </section>\n\
 <section class=\"home-band\" data-band=\"2\">\n\
-<div>\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">WHY SHULNI</div><h2>Four Guarantees for Edge, UI, and Local AI</h2></div><a class=\"btn\" href=\"{}\">{} Language Reference</a></div>\
-<div class=\"grid grid-2\">\
-<div class=\"card\"><div class=\"eyebrow\">01 &middot; MEMORY AND EFFECTS</div><h3>Arenas, Effects, and 10/10 Self-Host</h3><p class=\"muted\">Lexical arenas and <code>Handle&lt;T&gt;</code> slots replace lifetimes and GC. Wave 4 self-compiles <code>10/10</code> <code>prangri-core</code> kernels with zero hidden state.</p></div>\
-<div class=\"card\"><div class=\"eyebrow\">02 &middot; DUAL BACKENDS</div><h3>ISO C11 and WASI 0.3 Backends</h3><p class=\"muted\">Emits strict ISO C11 with tracked <code>abi/*.h</code> headers and WASI 0.3 modules verified by <code>sn_diff</code> (<code>[T1:SHULNI]</code> reproducers and OS-gated ASAN).</p></div>\
-<div class=\"card\"><div class=\"eyebrow\">03 &middot; VERIFICATION &amp; SECURITY</div><h3>74-Case SMT Gate and PQC Opacity</h3><p class=\"muted\">Verifier soundness covers <code>74</code> case kinds (typed const eval and fallthrough <code>ensures</code>). <code>SN-INV-01</code> isolates secrets with RFC 8439 zeroization and Ed25519 torsion-key checks.</p></div>\
-<div class=\"card\"><div class=\"eyebrow\">04 &middot; DEVELOPER AND AGENT UX</div><h3>Positive G15 Rules and sn-lsp</h3><p class=\"muted\">Positive <code>G15</code> guide rules (<code>Run 12 14B</code> receipt) pair with <code>@fn:k</code> leases and <code>sn-lsp</code> (<code>callHierarchy</code>, <code>typeDefinition</code>, <code>implementation</code>, <code>selectionRange</code>).</p></div>\
-</div>\n\
-</div>\n\
-<div>\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">{} COMPILER PIPELINE</div><h2>One Typed SSA IR, Deterministic Outputs</h2><p class=\"muted\">Select or hover any stage below. The compiler emits ISO C11, WASI 0.3 modules, and hash-free JSONL diagnostics for local models.</p></div><a class=\"btn\" href=\"{}\">Compile-Fail Tests {}</a></div>\
-<div class=\"pipe-wrap\">\
-<input class=\"pipe-radio\" type=\"radio\" name=\"pipe-sel\" id=\"pipe-all\" checked>\
-<input class=\"pipe-radio\" type=\"radio\" name=\"pipe-sel\" id=\"pipe-src\">\
-<input class=\"pipe-radio\" type=\"radio\" name=\"pipe-sel\" id=\"pipe-ir\">\
-<input class=\"pipe-radio\" type=\"radio\" name=\"pipe-sel\" id=\"pipe-c11\">\
-<input class=\"pipe-radio\" type=\"radio\" name=\"pipe-sel\" id=\"pipe-cas\">\
-<div class=\"pipe-controls\" role=\"group\" aria-label=\"Highlight compiler pipeline stage\">\
-<label class=\"pipe-pill\" for=\"pipe-all\">All Stages</label>\
-<label class=\"pipe-pill\" for=\"pipe-src\">Source &amp; Effects</label>\
-<label class=\"pipe-pill\" for=\"pipe-ir\">Typed SSA IR</label>\
-<label class=\"pipe-pill\" for=\"pipe-c11\">C11 &amp; WASI</label>\
-<label class=\"pipe-pill\" for=\"pipe-cas\">edit-CAS &amp; LSP</label>\
-</div>{}<div class=\"pipe-inspector\">\
-<div class=\"pipe-detail pipe-detail-all\"><strong>End-to-End Deterministic Flow</strong><p>Pick any stage above to trace what enters, what gets verified, and what bytes leave the compiler.</p></div>\
-<div class=\"pipe-detail pipe-detail-src\"><strong>Source &amp; Effects</strong><p>Parses strict <code>.sn</code> syntax, enforces lexical arenas, and checks declared effect rows before lowering.</p></div>\
-<div class=\"pipe-detail pipe-detail-ir\"><strong>Typed SSA IR</strong><p>Shared intermediate graph that powers both ISO C11 and WASI 0.3 emission plus static contract checks.</p></div>\
-<div class=\"pipe-detail pipe-detail-c11\"><strong>C11 &amp; WASI Backends</strong><p>Emits strict <code>-std=c11 -pedantic-errors</code> code with byte-exact <code>abi/*.h</code> headers alongside WASI 0.3 modules.</p></div>\
-<div class=\"pipe-detail pipe-detail-cas\"><strong>edit-CAS &amp; Local Agents</strong><p>Tracks function epochs with <code>@fn:k</code> leases and emits compact JSONL diagnostics tuned for 7B&ndash;14B local models.</p></div>\
-</div></div>\n\
-<details class=\"proof-receipt\">\
-<summary>Proof Receipt &mdash; Effect Rows and Dual Backends</summary>\
-<div class=\"proof-receipt-body\">\
-<p>Declared effect rows, lexical arenas, and <code>abi/*.h</code> parity fail closed during static checks before C11 or WASI emission.</p>\
-<p class=\"proof-receipt-links\"><a href=\"{ref_href}\">Language Reference &rarr;</a><a href=\"{invariants_href}\">Rejection Proofs &rarr;</a><a href=\"{docs_href}\">Design Docs &rarr;</a></p>\
-</div>\
-</details>\n\
+<div class=\"section-head\"><div><span class=\"eyebrow\">Core Guarantees</span><h2>Designed for Constrained Hardware and Local Agents</h2></div><a class=\"btn btn-sm\" href=\"{ref_href}\">Language Reference</a></div>\n\
+<div class=\"hairline-grid hairline-grid--3\">\n\
+<div class=\"hairline-cell\"><h3>Explicit Effect Rows</h3><p>Every public function declares its exact I/O, allocation, and secret effects. Undeclared side effects fail static checking before code emission.</p><a class=\"cell-link\" href=\"{invariants_href}\">Rejection proofs &rarr;</a></div>\n\
+<div class=\"hairline-cell\"><h3>Lexical Arenas</h3><p>Scoped arenas reclaim frame memory in constant time with zero garbage collection pauses and concise signatures without lifetime syntax.</p><a class=\"cell-link\" href=\"{spec_href}\">Language spec &rarr;</a></div>\n\
+<div class=\"hairline-cell\"><h3>Dual Backends</h3><p>Emits strict ISO C11 with tracked ABI headers alongside WASI 0.3 modules, keeping the same semantics across edge boards and sandboxes.</p><a class=\"cell-link\" href=\"{waves_href}\">Compiled gallery &rarr;</a></div>\n\
 </div>\n\
 </section>\n\
 <section class=\"home-band\" data-band=\"3\">\n\
-<div>\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">HARDWARE AND VERIFICATION CEILINGS</div><h2>Bounded Targets and Open Gaps</h2></div><a class=\"btn\" href=\"{}\">Budgets and Benchmarks {}</a></div>\
-<div class=\"grid grid-2\">\
-<div class=\"card\"><div class=\"eyebrow\">TARGET BUDGETS</div>\
-<div class=\"bar-list\">\
-<div class=\"bar-row\"><span>RP2350 Static SRAM</span><div class=\"bar-track\"><div class=\"bar-fill bar-fill--ok bar-w-4\"></div></div><span class=\"bar-num\">&le; 256 KiB</span></div>\
-<div class=\"bar-row\"><span>ARM SBC Idle VmRSS</span><div class=\"bar-track\"><div class=\"bar-fill bar-fill--info bar-w-14\"></div></div><span class=\"bar-num\">&le; 32 MiB</span></div>\
-<div class=\"bar-row\"><span>Static Check (10k LOC)</span><div class=\"bar-track\"><div class=\"bar-fill bar-fill--accent bar-w-25\"></div></div><span class=\"bar-num\">p99 &le; 100 ms</span></div>\
-<div class=\"bar-row\"><span>Stdlib Index Budget</span><div class=\"bar-track\"><div class=\"bar-fill bar-fill--ok bar-w-42\"></div></div><span class=\"bar-num\">&le; 2,000 tok</span></div>\
-</div></div>\
-<div class=\"card\"><div class=\"eyebrow\">OPEN VERIFICATION STATUS</div>\
-<h3>Honest Pre-GA Progress</h3>\
-<p class=\"muted\">{} workspace crates enforce <code>#![forbid(unsafe_code)]</code>. Track live spec gaps in <a href=\"https://github.com/Tantrh/shulni/blob/main/DEFERRED.md\" rel=\"noopener noreferrer\"><code>DEFERRED.md</code></a> and gate evidence in <a href=\"{}\"><code>/gates/</code></a>.</p>\
-<p class=\"muted\">{runtime_note}</p>\
-</div></div>\n\
-</div>\n\
-<div>\n\
-<div class=\"card\"><div class=\"section-head\"><div><div class=\"eyebrow\">{} INTERACTIVE LABS</div><h2>Test {drill_count} Core Shulni Rules</h2><p class=\"muted\">Play browser-isolated WebGL2 labs on <code>shulni.dev</code> or run pure-CSS self-checks with zero JavaScript.</p></div><a class=\"btn btn-primary\" href=\"{}\">Open {drill_count} Labs {}</a></div></div>\n\
-</div>\n\
-<div>\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">VERIFIED COMPILER CAPABILITIES</div><h2>Built Today Across Verification, Depots, and C11 Parity</h2></div></div>\
-<div class=\"grid grid-2\">\
-<div class=\"card\"><div class=\"eyebrow\">01 &middot; STDLIB SEAM PROOFS</div><h3><code>@no_trap</code> Proofs &amp; <code>?</code> Exit Checks</h3><p class=\"muted\">Compile-time no-panic checks across 5/5 stdlib packages fail closed on non-<code>Proved</code> verdicts and enforce <code>ensures</code> at <code>?</code> <code>Err</code> exits.</p></div>\
-<div class=\"card\"><div class=\"eyebrow\">02 &middot; SELF-HOST &amp; G15 FIXES</div><h3>Verbatim Self-Compile &amp; <code>srx-sn fix</code></h3><p class=\"muted\">Wave 4 self-compiles <code>lex</code>, <code>math</code>, <code>cas</code>, and <code>stage2/{{parser,emitter,checker}}</code> with 52-sample Tier 1/2 parity. <code>srx-sn fix</code> applies mechanical <code>G15</code> repairs.</p></div>\
-<div class=\"card\"><div class=\"eyebrow\">03 &middot; OFFLINE &amp; PQC</div><h3>Air-Gapped Depots &amp; PQC Zeroization</h3><p class=\"muted\">Offline <code>--depot</code>, <code>SN-BUNDLE-V1</code>, and <code>SN-INV-01</code> <code>PQC_ENVELOPE_V2</code> pair with <code>sn-sys</code> X25519/X-Wing/ML-DSA-65 zeroization and weak-key rejection.</p></div>\
-<div class=\"card\"><div class=\"eyebrow\">04 &middot; C11 LOWERING &amp; SMT</div><h3>Blood <code>-O3</code> Parity &amp; <code>SARIF 2.1.0</code></h3><p class=\"muted\">Native <code>uint32</code> lowering, <code>G2 Run 4</code> receipts, pure-Rust verifier (<code>cargo xtask verify stdlib --summary</code>), and optional <code>cvc5</code> Lane V2.</p></div>\
-</div>\n\
-<details class=\"proof-receipt\">\
-<summary>Proof Receipt &mdash; Gates, Self-Host, and Spec Gaps</summary>\
-<div class=\"proof-receipt-body\">\
-<p>Verify gate verdicts, <code>G2</code> task receipts, and tracked pre-GA gaps directly against repository ledgers.</p>\
-<p class=\"proof-receipt-links\"><a href=\"{gates_href}\">Inspect /gates/ &rarr;</a><a href=\"{docs_href}\">Inspect /docs/ &rarr;</a><a href=\"{waves_href}\">Inspect /waves/ &rarr;</a></p>\
-</div>\
-</details>\n\
+<div class=\"section-head\"><div><span class=\"eyebrow\">Verified Receipts</span><h2>Measured Facts Linked to Ledgers</h2></div></div>\n\
+<div class=\"receipt-strip\">\n\
+<a class=\"receipt-item\" href=\"{gates_href}\"><span class=\"receipt-val\">0</span><span class=\"receipt-lbl\">Unsafe blocks in core crates</span><span class=\"receipt-ref\">/gates/ &rarr;</span></a>\n\
+<a class=\"receipt-item\" href=\"{gates_href}\"><span class=\"receipt-val\">36.9 KiB</span><span class=\"receipt-lbl\">Measured RP2350 static SRAM</span><span class=\"receipt-ref\">256 KiB budget &rarr;</span></a>\n\
+<a class=\"receipt-item\" href=\"{waves_href}\"><span class=\"receipt-val\">55.5 ms</span><span class=\"receipt-lbl\">Host check p99 latency</span><span class=\"receipt-ref\">ARM64 receipt &rarr;</span></a>\n\
+<a class=\"receipt-item\" href=\"{ref_href}\"><span class=\"receipt-val\">{crate_count}</span><span class=\"receipt-lbl\">Compiler workspace crates</span><span class=\"receipt-ref\">/reference/ &rarr;</span></a>\n\
 </div>\n\
 </section>\n\
 <section class=\"home-band\" data-band=\"4\">\n\
-<div>\n\
-<div class=\"section-head\"><div><div class=\"eyebrow\">TANTRH</div><h2>Four Repositories, Clear Boundaries</h2></div><div class=\"btn-row\"><a class=\"btn\" href=\"{}\">Wordmark Lockups</a><a class=\"btn\" href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\">Sharbh ADE {}</a></div></div>\n\
-<div class=\"home-brand-showcase\">\
-<figure class=\"media-frame\"><a href=\"{brand_href}\"><img src=\"{foundry_url}\" alt=\"Shulni Hybrid Wave 5 emerald cobra foundry sculpture\" width=\"1344\" height=\"756\" loading=\"lazy\"></a><figcaption class=\"media-caption\"><span>Emerald Foundry &middot; Hybrid Wave 5 + Cobra</span><a href=\"{brand_href}\">Brand Studio &rarr;</a></figcaption></figure>\
-<figure class=\"media-frame media-frame--lockup\"><a href=\"{lockups_href}\"><img class=\"svg-dark\" src=\"{lockup_dark_url}\" alt=\"Shulni horizontal wordmark lockup\" width=\"520\" height=\"128\" loading=\"lazy\"><img class=\"svg-light\" src=\"{lockup_light_url}\" alt=\"Shulni horizontal wordmark lockup\" width=\"520\" height=\"128\" loading=\"lazy\"></a><figcaption class=\"media-caption\"><span>Wordmark Lockup &middot; Light / Dark</span><a href=\"{lockups_href}\">Download SVG &rarr;</a></figcaption></figure>\
+<div class=\"section-head\"><div><span class=\"eyebrow\">Compiler Pipeline</span><h2>One Typed Intermediate Graph, Two Targets</h2><p class=\"lead\">Every check runs before emission, producing deterministic ISO C11, WASI 0.3 modules, and compact diagnostics for local models.</p></div></div>\n\
+<div class=\"arch-frame\">\n\
+{}\n\
 </div>\n\
-<div class=\"grid grid-2\">\
-<a class=\"card-link\" href=\"https://sharbh.dev/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">HOST ADE &middot; sr / srx</div><h3>Sharbh</h3><p class=\"muted\">{}</p></div><span class=\"card-foot\">sharbh.dev {}</span></a>\
-<a class=\"card-link\" href=\"https://prangri.dev/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">UI TOOLKIT &middot; pn</div><h3>Prangri</h3><p class=\"muted\">{}</p></div><span class=\"card-foot\">prangri.dev {}</span></a>\
-<div class=\"card card--active\"><div><div class=\"eyebrow\">LANGUAGE &middot; sn / .sn (You Are Here)</div><h3>Shulni</h3><p class=\"muted\">{}</p></div><span class=\"card-foot\">shulni.dev</span></div>\
-<a class=\"card-link\" href=\"https://mandrh.dev/\" rel=\"noopener noreferrer\"><div><div class=\"eyebrow\">OS SUBSTRATE &middot; mn</div><h3>Mandrh</h3><p class=\"muted\">{}</p></div><span class=\"card-foot\">mandrh.dev {}</span></a>\
-</div>\n\
-</div>\n\
-{nx_sections}\
 </section>\n\
-<section id=\"quick-start\" class=\"home-band repro-section\" data-band=\"5\"><div class=\"card\"><h2>Quick Start</h2>\
-<p class=\"muted\">Build the compiler workspace, check all four stdlib packages, and verify this static site with Rust stable (no Node or npm).</p>\
-<div class=\"code-frame cli-card\"><div class=\"code-head\"><span class=\"code-lang\">shell</span><span class=\"cli-hint\">Click command to select</span></div>\
-<pre><code><span class=\"cli-line\"><span class=\"cli-cmd\">git clone https://github.com/Tantrh/shulni.git &amp;&amp; cd shulni</span></span>\n\
-<span class=\"cli-line\"><span class=\"cli-cmd\">cargo run -p srx-sn -- check probes/blood/main.sn &amp;&amp; cargo run -p srx-sn -- fix --json probes/blood/main.sn</span></span>\n\
-<span class=\"cli-line\"><span class=\"cli-cmd\">cargo xtask verify stdlib --summary &amp;&amp; cargo xtask site check</span></span></code></pre></div>\
-</div></section>\n",
-        html_escape(&resolver.asset("brand/icon.jpg")),
-        html_escape(&data.version),
-        html_escape(&m.maturity),
-        html_escape(&m.hero_h1),
-        html_escape(&m.hero_lead),
-        icon("terminal"),
-        icon("arrow-right"),
-        resolver.href("/waves/"),
-        icon("code"),
-        data.crates.len(),
-        html_escape(&m.backends),
-        resolver.href("/reference/"),
-        icon("book-open"),
-        icon("cpu"),
-        resolver.href("/waves/invariants/"),
-        icon("arrow-right"),
-        render_compiler_pipeline_svg(),
-        resolver.href("/gates/"),
-        icon("arrow-right"),
-        data.crates.len(),
-        resolver.href("/gates/"),
-        icon("sparkles"),
-        resolver.href("/learn/"),
-        icon("arrow-right"),
-        html_escape(&resolver.href("/brand/#lockups")),
-        icon("arrow-right"),
-        html_escape(&m.trinity_sharbh),
-        icon("arrow-right"),
-        html_escape(&m.trinity_prangri),
-        icon("arrow-right"),
-        html_escape(&m.trinity_shulni),
-        html_escape(&m.trinity_mandrh),
-        icon("arrow-right"),
-        nx_sections =
-            render_shulni_nx_sections(data.crates.len(), drill_count, island_enabled, resolver),
-        brand_href = html_escape(&resolver.href("/brand/")),
-        lockups_href = html_escape(&format!("{}#lockups", resolver.href("/brand/"))),
-        foundry_url = html_escape(&resolver.asset("brand/foundry-hero.jpg")),
-        lockup_dark_url = html_escape(&resolver.asset("brand/lockup-dark.svg")),
-        lockup_light_url = html_escape(&resolver.asset("brand/lockup-light.svg")),
-        hero_ver = html_escape(&data.version),
-        waves_blood_href = html_escape(&resolver.href("/waves/blood/")),
-        waves_href = html_escape(&resolver.href("/waves/")),
-        gates_href = html_escape(&resolver.href("/gates/")),
-        ref_href = html_escape(&resolver.href("/reference/")),
-        invariants_href = html_escape(&resolver.href("/waves/invariants/")),
-        docs_href = html_escape(&resolver.href("/docs/")),
+<section class=\"home-band\" data-band=\"5\">\n\
+<div class=\"section-head\"><div><span class=\"eyebrow\">Status</span><h2>Built Today vs. Targets</h2></div><a class=\"btn btn-sm\" href=\"{gates_href}\">Open Gates</a></div>\n\
+<div class=\"table-scroll\"><table>\n\
+<thead><tr><th>Capability</th><th>Status</th><th>Detail</th></tr></thead>\n\
+<tbody>\n\
+<tr><td>Effect &amp; arena checker</td><td><span class=\"status-pill status-pill--ok\">Built</span></td><td>Fails closed on undeclared effects and non-proved no-trap paths.</td></tr>\n\
+<tr><td>Strict ISO C11 backend</td><td><span class=\"status-pill status-pill--ok\">Built</span></td><td>Compiles under <code>-std=c11 -pedantic-errors -Werror</code> with ABI header parity.</td></tr>\n\
+<tr><td>WASI 0.3 &amp; browser studio</td><td><span class=\"status-pill status-pill--ok\">Built</span></td><td>Isolated WebAssembly studio under <code>/learn/studio/</code> with SRI pinning.</td></tr>\n\
+<tr><td>RP2350 SRAM budget</td><td><span class=\"status-pill status-pill--info\">Measured</span></td><td>36,904 / 262,144 B static SRAM with zero heap symbols.</td></tr>\n\
+<tr><td>SBC idle memory ceiling</td><td><span class=\"status-pill status-pill--warn\">Target</span></td><td>&le; 32 MiB idle RSS ceiling tracked for constrained ARM boards.</td></tr>\n\
+</tbody></table></div>\n\
+</section>\n\
+<section class=\"home-band\" data-band=\"6\">\n\
+<div class=\"close-band\">\n\
+<div><h2>Start With the Spec and Compiled Examples</h2><p>Every output on this site compiles directly from source during build.</p></div>\n\
+<div class=\"btn-row\">\n\
+<a class=\"btn btn-primary\" href=\"{docs_href}\">Read Docs</a>\n\
+<a class=\"btn\" href=\"{waves_href}\">Browse Waves</a>\n\
+</div>\n\
+</div>\n\
+</section>\n",
+        render_compiler_pipeline_static_svg(),
     )
 }
 
@@ -4946,8 +4358,9 @@ mod feed_tests {
     fn website_headers_mark_hashed_css_stems_immutable() {
         for stem in [
             "/assets/site.*",
-            "/assets/themes.*",
+            "/assets/studio.*",
             "/assets/nx.*",
+            "/assets/interactive.*",
             "/assets/arcade.*",
             "/assets/flagship.*",
         ] {

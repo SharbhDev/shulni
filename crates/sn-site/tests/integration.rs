@@ -83,14 +83,11 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     assert!(out.join("_redirects").is_file());
     assert!(!out.join("investors/index.html").exists());
     let (site_css_name, site_css) = read_hashed_css(&out, "site")?;
-    let (themes_css_name, _themes_css) = read_hashed_css(&out, "themes")?;
+    let (studio_css_name, studio_css) = read_hashed_css(&out, "studio")?;
+    let (interactive_css_name, _interactive_css) = read_hashed_css(&out, "interactive")?;
     assert!(
-        site_css.contains(".brand-link .nav-pill-hide"),
-        "assets/{site_css_name} missing high-specificity .brand-link .nav-pill-hide rule"
-    );
-    assert!(
-        site_css.contains("grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr)"),
-        "assets/{site_css_name} missing 3-track desktop header grid tracks"
+        site_css.contains(".site-header { position: sticky; top: 0; z-index: 100; height: 58px;"),
+        "assets/{site_css_name} missing canonical 58px sticky header"
     );
     assert!(
         !site_css.contains("/*"),
@@ -100,16 +97,42 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         site_css.lines().all(|l| !l.trim().is_empty()),
         "assets/{site_css_name} must strip blank lines"
     );
+    assert!(
+        !site_css.contains("Sharbh Mono Nerd Font") && !site_css.contains("Sharbh Nerd Font"),
+        "Tier-1 site CSS must not reference Go Mono / Sharbh Nerd Font"
+    );
+    assert!(
+        !site_css.contains("backdrop-filter") && !site_css.contains("border-radius: 999px"),
+        "Tier-1 site CSS must not use backdrop-filter or 999px pill radii"
+    );
+    assert!(
+        studio_css.contains(".brand-carousel"),
+        "assets/{studio_css_name} must hold /brand/ carousel rules"
+    );
+    assert!(
+        !out.join("assets")
+            .read_dir()
+            .map_err(|e| e.to_string())?
+            .any(|e| {
+                e.ok()
+                    .and_then(|x| x.file_name().to_str().map(str::to_owned))
+                    .is_some_and(|n| n.starts_with("themes."))
+            })
+    );
     let manifest_raw =
         fs::read_to_string(out.join("build-manifest.json")).map_err(|e| e.to_string())?;
     assert!(manifest_raw.contains("\"schema_version\": 2"));
+    assert!(manifest_raw.contains("\"design_system_version\": \"editorial-v2\""));
+    assert!(manifest_raw.contains("\"webfont_mode\": \"editorial-system\""));
+    assert!(manifest_raw.contains("\"webfont_total_bytes\": 0"));
     assert!(manifest_raw.contains(&format!(
         "\"nx_css_sha256\": \"{}\"",
         sn_site::sha256::sha256_hex(sn_site::theme::NX_CSS.as_bytes())
     )));
     assert!(manifest_raw.contains("\"tier1_js_bytes\": 0"));
     assert!(manifest_raw.contains(&format!("\"path\": \"assets/{site_css_name}\"")));
-    assert!(manifest_raw.contains(&format!("\"path\": \"assets/{themes_css_name}\"")));
+    assert!(manifest_raw.contains(&format!("\"path\": \"assets/{studio_css_name}\"")));
+    assert!(manifest_raw.contains(&format!("\"path\": \"assets/{interactive_css_name}\"")));
     let (nx_css_name, nx_css_body) = read_hashed_css(&out, "nx")?;
     assert_eq!(nx_css_body, sn_site::theme::NX_CSS);
     assert_eq!(
@@ -125,10 +148,13 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     let mut sorted_css_paths = css_paths.clone();
     sorted_css_paths.sort();
     assert_eq!(css_paths, sorted_css_paths);
-    assert_eq!(
-        css_paths[0],
-        format!("assets/{nx_css_name}"),
-        "nx.<sha12>.css must sort before site and themes"
+    assert!(
+        css_paths.contains(&format!("assets/{nx_css_name}").as_str()),
+        "manifest must list nx.<sha12>.css"
+    );
+    assert!(
+        !css_paths.iter().any(|p| p.contains("/themes.")),
+        "manifest must not emit themes.<sha12>.css"
     );
     assert_eq!(
         manifest.nx_css_sha256,
@@ -202,9 +228,9 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         }
     }
 
-    // Bidirectional Trinity cross-links on homepage and llms.txt.
+    // Editorial-v2 homepage contract (6 bands, OS polarity, zero clutter).
     let home_html = fs::read_to_string(out.join("index.html")).map_err(|e| e.to_string())?;
-    for band in 1..=5 {
+    for band in 1..=6 {
         assert!(
             home_html.contains(&format!("data-band=\"{band}\"")),
             "index.html missing home-band data-band=\"{band}\""
@@ -218,8 +244,8 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     assert_eq!(
         main_slice.matches("class=\"home-band\"").count()
             + main_slice.matches("class=\"home-band ").count(),
-        5,
-        "index.html must contain exactly 5 top-level home-band <section> elements inside <main>"
+        6,
+        "index.html must contain exactly 6 top-level home-band <section> elements inside <main>"
     );
     assert!(
         home_html.contains("<meta name=\"color-scheme\" content=\"light dark\">"),
@@ -227,38 +253,46 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     );
     assert!(
         home_html.contains(
-            "<meta name=\"theme-color\" media=\"(prefers-color-scheme: dark)\" content=\"#08241A\">"
+            "<meta name=\"theme-color\" media=\"(prefers-color-scheme: dark)\" content=\"#0A0B0D\">"
         ),
-        "index.html missing dark emerald theme-color meta tag"
+        "index.html missing dark editorial theme-color meta tag"
     );
     assert!(
         home_html.contains(
-            "<meta name=\"theme-color\" media=\"(prefers-color-scheme: light)\" content=\"#EFFDF6\">"
+            "<meta name=\"theme-color\" media=\"(prefers-color-scheme: light)\" content=\"#FFFFFF\">"
         ),
-        "index.html missing light neutral theme-color meta tag"
+        "index.html missing light editorial theme-color meta tag"
     );
     assert!(
-        home_html.contains("id=\"sn-mode-auto\" checked"),
-        "index.html must default to #sn-mode-auto"
+        home_html.contains("assets/print/mark-dark.svg")
+            && home_html.contains("assets/print/mark-light.svg"),
+        "index.html must use transparent print/mark-{{dark,light}}.svg in header"
+    );
+    assert!(
+        !home_html.contains("appearance-popover")
+            && !home_html.contains("themes.")
+            && !home_html.contains("studio.")
+            && !home_html.contains("interactive.")
+            && !home_html.contains("foundry-hero.jpg")
+            && !home_html.contains("icon.jpg"),
+        "index.html must stay clean of legacy popover, themes, studio, interactive, and raster emblems"
     );
     let nav_start = home_html
-        .find("<div class=\"nav-actions\">")
-        .ok_or("missing .nav-actions")?;
+        .find("<nav class=\"nav-primary\" aria-label=\"Primary\">")
+        .ok_or("missing primary nav")?;
     let nav_end = home_html[nav_start..]
-        .find("</div></div><div class=\"read-progress\"")
-        .ok_or("missing end of .nav-actions")?;
+        .find("</nav>")
+        .ok_or("unclosed primary nav")?;
     let nav_slice = &home_html[nav_start..nav_start + nav_end];
-    assert!(nav_slice.contains("class=\"mode-switch\""));
-    assert!(nav_slice.contains("class=\"appearance-trigger\""));
-    assert!(nav_slice.contains("popovertarget=\"appearance-popover\""));
-    assert!(nav_slice.contains("class=\"nav-icon-btn\""));
-    assert!(nav_slice.contains("title=\"Follow system theme\""));
-    assert!(nav_slice.contains("<span class=\"sr-only\">System</span>"));
-    assert!(!nav_slice.contains("morph-trigger"));
-    assert!(!nav_slice.contains("density-trigger"));
-    assert!(!nav_slice.contains("pal-trigger"));
-    assert!(!nav_slice.contains("cvd-toggle"));
-    assert!(!nav_slice.contains("style=\""));
+    for link in [
+        ">Docs</a>",
+        ">Waves</a>",
+        ">Specs</a>",
+        ">Brand</a>",
+        ">Learn</a>",
+    ] {
+        assert!(nav_slice.contains(link), "primary nav missing {link}");
+    }
     assert!(
         home_html.contains(
             "<meta property=\"og:image\" content=\"https://shulni.dev/assets/brand/social-preview.png?v="
@@ -266,24 +300,12 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         "index.html missing cache-busted og:image URL"
     );
     assert!(
-        home_html.contains("<title>Shulni — Explicit Systems and UI Programming Language</title>"),
-        "index.html missing exact canonical <title>"
-    );
-    assert!(
-        home_html.contains("Explicit systems code with zero hidden state."),
-        "index.html missing canonical hero H1"
-    );
-    assert!(
-        home_html.contains("Language Preview"),
-        "index.html missing Language Preview badge"
+        home_html.contains("Explicit effects. Deterministic C11 and WASI."),
+        "index.html missing editorial hero H1"
     );
     assert!(
         home_html.contains("Apache-2.0"),
         "index.html missing Apache-2.0 license summary"
-    );
-    assert!(
-        !home_html.contains("Active Scaffold"),
-        "index.html must not contain stale Active Scaffold label"
     );
     assert!(
         home_html.contains("Tantrh"),
@@ -292,48 +314,6 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     assert!(
         !home_html.to_ascii_lowercase().contains("trika"),
         "index.html must not contain stale trika reference"
-    );
-    assert!(
-        home_html.contains("id=\"live-receipts\""),
-        "index.html missing live G0/G2/G5 receipts"
-    );
-    assert!(home_html.contains("68.89%"));
-    assert!(home_html.contains("36,904 / 262,144 B"));
-    assert!(home_html.contains("55.478 ms"));
-    for needle in [
-        "home-brand-showcase",
-        "foundry-hero.jpg",
-        "lockup-dark.svg",
-        "lockup-light.svg",
-    ] {
-        assert!(home_html.contains(needle), "index.html missing {needle}");
-    }
-    assert!(
-        home_html.contains("/brand/#lockups"),
-        "index.html missing /brand/#lockups link"
-    );
-    let learn_html = fs::read_to_string(out.join("learn/index.html")).map_err(|e| e.to_string())?;
-    for kw in ["3D runway", "focus ring", "clutch parry", "shader dither"] {
-        assert!(learn_html.contains(kw), "learn/index.html missing '{kw}'");
-    }
-    assert!(
-        !home_html.contains("Sharbh Trinity"),
-        "index.html must not contain stale Sharbh Trinity label"
-    );
-    let brand_html = fs::read_to_string(out.join("brand/index.html")).map_err(|e| e.to_string())?;
-    assert!(brand_html.contains("Tantrh"));
-    assert!(!brand_html.contains("Sharbh Trinity"));
-    assert!(
-        !brand_html.to_ascii_lowercase().contains("trika"),
-        "brand/index.html must not contain stale trika reference"
-    );
-    let showcase_html =
-        fs::read_to_string(out.join("showcase/index.html")).map_err(|e| e.to_string())?;
-    assert!(showcase_html.contains("Tantrh Portal Parity"));
-    assert!(!showcase_html.contains("Sharbh Trinity"));
-    assert!(
-        !showcase_html.to_ascii_lowercase().contains("trika"),
-        "showcase/index.html must not contain stale trika reference"
     );
     let llms_txt = fs::read_to_string(out.join("llms.txt")).map_err(|e| e.to_string())?;
     assert!(llms_txt.contains("## Operator Procedure"));
@@ -351,7 +331,12 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
             );
         }
     }
-    for url in ["https://sharbh.dev/", "https://prangri.dev/"] {
+    for url in [
+        "https://sharbh.dev/",
+        "https://prangri.dev/",
+        "https://mandrh.dev/",
+        "https://tantrh.com/",
+    ] {
         assert!(home_html.contains(url), "index.html missing {url}");
         assert!(llms_txt.contains(url), "llms.txt missing {url}");
     }
@@ -359,69 +344,10 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         llms_txt.contains("https://tantrh.com/llms.txt"),
         "llms.txt missing Tantrh hub link"
     );
-    for url in [
-        "https://sharbh.dev/contain/",
-        "https://sharbh.dev/benchmarks/",
-        "href=\"https://tantrh.com/investors/\" rel=\"noopener noreferrer\"",
-    ] {
-        assert!(
-            home_html.contains(url),
-            "index.html missing footer link {url}"
-        );
-    }
-    assert!(!home_html.contains("href=\"/investors/\""));
-    for cmd in [
-        "srx scan --path .",
-        "srx wrap --dry-run -- claude",
-        "srx demo",
-    ] {
-        assert!(
-            !home_html.contains(cmd),
-            "index.html must not embed Sharbh command {cmd}"
-        );
-    }
-    assert!(home_html.contains("market.shulni.dev"));
-    assert!(home_html.contains("hub.shulni.dev"));
-    assert!(home_html.contains("Built by Tantrh"));
-    assert!(home_html.contains("https://tantrh.com/"));
-    assert!(!home_html.contains("app.shulni.dev"));
-    let nav_start = home_html
-        .find("<nav class=\"nav-primary\" aria-label=\"Primary\">")
-        .ok_or("missing primary nav")?;
-    let nav_end = home_html[nav_start..]
-        .find("</nav>")
-        .ok_or("unclosed primary nav")?;
-    let nav_slice = &home_html[nav_start..nav_start + nav_end];
-    for link in [
-        ">Docs</a>",
-        ">Waves</a>",
-        ">Gates</a>",
-        ">Learn</a>",
-        ">Reference</a>",
-    ] {
-        assert!(nav_slice.contains(link), "primary nav missing {link}");
-    }
-    for removed in [">Brand</a>", ">Investors</a>", ">Market</a>"] {
-        assert!(
-            !nav_slice.contains(removed),
-            "primary nav must exclude {removed}"
-        );
-    }
-    assert!(home_html.contains("aria-label=\"Color vision palette\""));
-    assert!(!home_html.contains("<span>CVD</span>"));
-    assert!(home_html.contains("class=\"hero-bg\""));
-    assert!(home_html.contains("class=\"hero-lanes\""));
-    assert!(home_html.contains("class=\"hero-sublink\""));
-    assert!(!home_html.contains("class=\"stage-card\""));
-    assert!(!home_html.contains("class=\"stage-bar\""));
-    assert!(home_html.contains("class=\"stage-shell\""));
-    assert!(home_html.contains("class=\"stage-topbar\""));
-    assert!(home_html.contains("class=\"stage-panes\""));
     assert!(
-        home_html.contains("rel=\"preload\" as=\"image\" href=\"/assets/brand/foundry-hero.jpg")
+        home_html.contains("href=\"https://tantrh.com/investors/\" rel=\"noopener noreferrer\"")
     );
-    assert!(home_html.contains("brand/icon.jpg"));
-    assert!(!home_html.contains("type=\"image/svg+xml\""));
+    assert!(!home_html.contains("href=\"/investors/\""));
     assert!(home_html.contains("og:locale\" content=\"en_US\""));
     assert!(home_html.contains("name=\"twitter:title\""));
     assert!(home_html.contains("name=\"twitter:description\""));
@@ -440,15 +366,9 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         "index.html missing immutable {site_css_name} link without ?v="
     );
     assert!(
-        home_html.contains(&format!("href=\"/assets/{themes_css_name}\"")),
-        "index.html missing immutable {themes_css_name} link without ?v="
-    );
-    assert!(
         !home_html.contains(&format!("{site_css_name}?v=")),
         "immutable CSS must not append ?v="
     );
-    assert!(!home_html.contains("prefs.js"));
-    assert!(home_html.contains("This page only"));
     for line in site_css.lines() {
         if line.contains("--sn-header-bg:") {
             assert!(
@@ -458,19 +378,14 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         }
     }
     assert!(
-        site_css.contains(".mmd-svg { max-width: 100%;"),
+        site_css.contains(".mmd-svg { display: block; max-width: 100%;"),
         "Mermaid SVG must be constrained to reading column width"
     );
-    let data = ingest_repo(&repo_root()).map_err(|e| e.to_string())?;
-    for task in &data.g2.tasks {
-        let needle = format!("[data-cat=\"{}\"]", task.category);
-        assert!(
-            site_css.contains(&needle),
-            "site.css missing G2 filter rule for category '{}'",
-            task.category
-        );
-    }
     let brand_html = fs::read_to_string(out.join("brand/index.html")).map_err(|e| e.to_string())?;
+    assert!(
+        brand_html.contains(&format!("href=\"/assets/{studio_css_name}\"")),
+        "brand/index.html must link route-scoped {studio_css_name}"
+    );
     assert!(
         brand_html.contains("Emblems &amp; Marks"),
         "brand/index.html missing symmetric Emblems & Marks section"
@@ -835,8 +750,8 @@ fn dual_targets_surface_wallpapers_appropriately() -> Result<(), String> {
     assert!(web_brand.contains("social-preview.png"));
     assert!(web_brand.contains("wp-stage"));
     assert!(web_brand.contains("id=\"origin\""));
-    let (_, web_css) = read_hashed_css(&web_out, "site")?;
-    assert!(web_css.contains("@keyframes brand-marquee"));
+    let (_, web_css) = read_hashed_css(&web_out, "studio")?;
+    assert!(web_css.contains(".carousel-track"));
     let web_readme =
         fs::read_to_string(web_out.join("docs/readme/index.html")).map_err(|e| e.to_string())?;
     assert!(web_readme.contains("social-preview.png"));
@@ -973,51 +888,11 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
     .map_err(|e| e.to_string())?;
 
     let index = fs::read_to_string(out.join("index.html")).map_err(|e| e.to_string())?;
-    assert!(index.contains("name=\"sn-morph\""));
-    assert!(index.contains("id=\"morph-auto\" checked"));
-    assert!(index.contains("id=\"appearance-popover\""));
-    assert!(index.contains("popovertarget=\"appearance-popover\""));
-    assert!(index.contains("class=\"appearance-trigger\""));
+    assert!(!index.contains("id=\"appearance-popover\""));
     assert!(!index.contains("id=\"morph-popover\""));
     assert!(!index.contains("id=\"density-popover\""));
     assert!(!index.contains("id=\"pal-popover\""));
-    let pop_start = index
-        .find("id=\"appearance-popover\"")
-        .ok_or("missing #appearance-popover")?;
-    let pop_end = index[pop_start..]
-        .find("</div>\n<main")
-        .ok_or("missing end of #appearance-popover")?;
-    let pop_slice = &index[pop_start..pop_start + pop_end];
-    assert!(pop_slice.contains("for=\"density-compact\""));
-    assert!(pop_slice.contains("for=\"density-normal\""));
-    assert!(pop_slice.contains("for=\"density-comfortable\""));
-    assert!(pop_slice.contains("for=\"morph-f5\""));
-    assert!(pop_slice.contains("for=\"pal-default\""));
-    assert!(pop_slice.contains("for=\"sn-cvd\""));
-    for internal in ["F0", "F1", "F2", "F3", "F4", "F5", "SEAM-04"] {
-        assert!(
-            !pop_slice.contains(internal),
-            "#appearance-popover must not expose internal ID {internal}"
-        );
-    }
-    let mnav_start = index
-        .find("id=\"mobile-nav\"")
-        .ok_or("missing #mobile-nav")?;
-    let mnav_end = index[mnav_start..]
-        .find("</nav>")
-        .ok_or("missing end of #mobile-nav")?;
-    let mnav_slice = &index[mnav_start..mnav_start + mnav_end];
-    assert!(mnav_slice.contains("for=\"morph-f5\""));
-    assert!(mnav_slice.contains("for=\"density-compact\""));
-    for internal in ["F0", "F1", "F2", "F3", "F4", "F5", "SEAM-04"] {
-        assert!(
-            !mnav_slice.contains(internal),
-            "#mobile-nav must not expose internal ID {internal}"
-        );
-    }
-    assert!(index.contains("morph-pop-link"));
     assert!(!index.contains("assets/prefs.js"));
-    assert!(index.contains("This page only"));
     assert!(
         sn_site::verify::verify_tier1_no_executable_scripts(
             std::path::Path::new("index.html"),
@@ -1030,21 +905,16 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
         fs::read_to_string(out.join("build-manifest.json")).map_err(|e| e.to_string())?;
     assert!(manifest_json.contains("\"pillar\": \"shulni\""));
     assert!(manifest_json.contains("\"json_ld_enabled\": true"));
+    assert!(manifest_json.contains("\"design_system_version\": \"editorial-v2\""));
     let (_, css) = read_hashed_css(&out, "site")?;
-    assert!(css.contains("border: 1px dashed var(--sn-border-strong)"));
-    assert!(css.contains("--sn-r-sm: 2px"));
-    assert!(css.contains("color-mix(in srgb, var(--sn-panel) 88%, transparent)"));
-    assert!(css.contains("clip-path: inset(50%);"));
-    assert!(css.contains("main .alert { border-left: 4px solid var(--sn-info);"));
-    assert!(css.contains(".page-dense .page-backdrop { display: none; background-image: none; }"));
-    assert!(css.contains("background-image: none;\n  background-color: var(--sn-bg);"));
-    assert!(index.contains("Prototype &middot; v0.0.1 Pre-GA"));
-    assert!(index.contains("class=\"cli-strip cli-strip--docked\""));
-    assert!(index.contains("Select command"));
-    assert!(index.contains("cargo run -p srx-sn -- check probes/blood/main.sn"));
-    assert!(index.contains("class=\"proof-receipt\""));
+    assert!(css.contains("main .alert{border-left:4px solid var(--sn-info);"));
+    assert!(css.contains("--sn-r-sm: 4px;"));
+    assert!(css.contains("--sn-r-ctrl: 6px;"));
+    assert!(index.contains("class=\"diptych\""));
+    assert!(index.contains("class=\"receipt-strip\""));
+    assert!(index.contains("class=\"arch-frame\""));
     let hero_btn_start = index
-        .find("class=\"hero-center\"")
+        .find("class=\"hero-copy\"")
         .and_then(|s| index[s..].find("<div class=\"btn-row\">").map(|o| s + o))
         .ok_or("missing hero .btn-row")?;
     let hero_btn_end = index[hero_btn_start..]
@@ -1056,35 +926,10 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
         2,
         "hero .btn-row must contain exactly 2 CTAs: {hero_btns}"
     );
-    let hero_lead_start = index
-        .find("class=\"hero-center\"")
-        .and_then(|s| index[s..].find("<p class=\"lead\">").map(|o| s + o + 16))
-        .ok_or("missing hero .lead")?;
-    let hero_lead_end = index[hero_lead_start..]
-        .find("</p>")
-        .ok_or("unclosed hero .lead")?;
-    let hero_lead = index[hero_lead_start..hero_lead_start + hero_lead_end].trim();
-    assert_eq!(
-        hero_lead.matches(". ").count(),
-        0,
-        "hero lead must be 1 sentence: {hero_lead}"
-    );
-    assert!(
-        hero_lead.split_whitespace().count() <= 22,
-        "hero lead exceeds 22 words: {hero_lead}"
-    );
-    let docs_html = fs::read_to_string(out.join("docs/index.html")).map_err(|e| e.to_string())?;
-    assert!(docs_html.contains("class=\"page-dense\""));
-    assert!(!docs_html.contains("class=\"page-backdrop\""));
-    let waves_html = fs::read_to_string(out.join("waves/index.html")).map_err(|e| e.to_string())?;
-    assert!(waves_html.contains("class=\"page-dense\""));
-    assert!(!waves_html.contains("class=\"page-backdrop\""));
-    assert!(!index.contains("Copy command"));
-    assert!(css.contains("animation: orbit-beam 280ms ease-out 1"));
-    assert!(!css.contains("orbit-beam 5.5s linear infinite"));
-    assert!(!index.contains("role=\"radiogroup\""));
     let showcase =
         fs::read_to_string(out.join("showcase/index.html")).map_err(|e| e.to_string())?;
+    let (studio_name, _) = read_hashed_css(&out, "studio")?;
+    assert!(showcase.contains(&format!("/assets/{studio_name}")));
     assert!(showcase.contains("name=\"sn-morph\""));
     assert!(showcase.contains("morph-thumb"));
     assert!(showcase.contains("id=\"morph-auto\" checked"));
@@ -1107,7 +952,6 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
         "Three-Zone Optical Graph",
         "540 Hz",
         "zone-0-demo",
-        "morph-pop-link",
         "role=\"group\"",
     ] {
         assert!(showcase.contains(needle), "missing {needle}");
@@ -1143,33 +987,31 @@ fn standardized_nx_components_render_zero_js_on_shulni_site() -> Result<(), Stri
     })
     .map_err(|e| e.to_string())?;
     let index = fs::read_to_string(out.join("index.html")).map_err(|e| e.to_string())?;
-    let (_, css) = read_hashed_css(&out, "site")?;
-    let (themes_name, _) = read_hashed_css(&out, "themes")?;
+    let (site_name, css) = read_hashed_css(&out, "site")?;
     let (nx_name, nx_css) = read_hashed_css(&out, "nx")?;
+    let (interactive_name, interactive_css) = read_hashed_css(&out, "interactive")?;
     assert_eq!(nx_css, sn_site::theme::NX_CSS);
     assert_eq!(
         sn_site::sha256::sha256_hex(nx_css.as_bytes()),
         sn_site::verify::EXPECTED_NX_CSS_SHA256
     );
-    let themes_tag = format!("<link rel=\"stylesheet\" href=\"/assets/{themes_name}\">");
+    let site_tag = format!("<link rel=\"stylesheet\" href=\"/assets/{site_name}\">");
     let nx_tag = format!("<link rel=\"stylesheet\" href=\"/assets/{nx_name}\">");
     assert!(
-        index.contains(&format!("{themes_tag}\n{nx_tag}")),
-        "index.html must link nx.<sha12>.css immediately after themes.<sha12>.css"
+        index.contains(&format!("{site_tag}\n{nx_tag}")),
+        "index.html must link nx.<sha12>.css immediately after site.<sha12>.css"
     );
-    for cls in [
-        "nx-stepper",
-        "nx-compare",
-        "nx-gauges",
-        "nx-accordion",
-        "nx-island-cta",
-    ] {
-        assert!(index.contains(cls), "shulni index missing {cls}");
-    }
+    assert!(!index.contains(&interactive_name));
+    let studio_html =
+        fs::read_to_string(out.join("learn/studio/index.html")).map_err(|e| e.to_string())?;
+    assert!(
+        studio_html.contains(&format!("/assets/{interactive_name}")),
+        "learn/studio/index.html must link route-scoped {interactive_name}"
+    );
     assert!(css.contains("--nx-accent"));
     assert!(!css.contains("nx-step-enter"));
+    assert!(interactive_css.contains("nx-step-enter"));
     assert!(nx_css.contains("--nx-accent"));
-    assert!(nx_css.contains("nx-step-enter"));
     assert!(
         sn_site::verify::verify_tier1_no_executable_scripts(
             std::path::Path::new("index.html"),
@@ -1336,17 +1178,12 @@ fn home_and_readme_surface_verified_capabilities_and_gate_studio_cta() -> Result
     assert_eq!(gh_m.js_file_count, 0);
     assert_eq!(gh_m.wasm_file_count, 0);
     let gh_home = fs::read_to_string(gh_out.join("index.html")).map_err(|e| e.to_string())?;
-    assert!(gh_home.contains("6 core workspace crates"));
-    assert!(gh_home.contains("6 workspace crates enforce"));
-    assert!(!gh_home.contains("Five workspace crates"));
-    assert!(!gh_home.contains("five core workspace crates"));
+    assert!(gh_home.contains("Compiler workspace crates"));
     assert!(!gh_home.contains("next-gen"));
     assert!(gh_home.contains("/waves/invariants/"));
-    assert!(gh_home.contains("Inspect Compile-Time Proofs"));
+    assert!(gh_home.contains("Inspect Compiled Output"));
     assert!(!gh_home.contains("Launch Live Compiler Studio"));
-    assert!(gh_home.contains("SARIF 2.1.0"));
-    assert!(gh_home.contains("SN-BUNDLE-V1"));
-    assert!(gh_home.contains("cargo xtask verify stdlib --summary"));
+    assert!(!gh_home.contains("G15"));
     let _ = fs::remove_dir_all(&gh_out);
 
     // 2. README surfaces live studio, morph showcase, SARIF/cvc5, SN-BUNDLE-V1, and verify CLI.
@@ -1413,9 +1250,11 @@ fn webfonts_woff1_csp_and_mono_promotion_verify_cleanly() -> Result<(), String> 
         })
         .map_err(|e| e.to_string())?;
 
-        let (_, css) = read_hashed_css(&out, "site")?;
-        assert!(css.contains("@font-face"));
-        assert!(css.contains("--sn-font-mono: \"Sharbh Mono Nerd Font\""));
+        let (_, site_css) = read_hashed_css(&out, "site")?;
+        let (_, studio_css) = read_hashed_css(&out, "studio")?;
+        assert!(!site_css.contains("@font-face"));
+        assert!(!site_css.contains("Sharbh Mono Nerd Font"));
+        assert!(studio_css.contains("@font-face"));
         let woffs: Vec<_> = fs::read_dir(out.join("assets/fonts"))
             .map_err(|e| e.to_string())?
             .filter_map(Result::ok)
@@ -1548,15 +1387,9 @@ fn minimal_opencode_default_f2_and_density_modes_on_shulni_site() -> Result<(), 
                 .map_err(|e| format!("{label} verify_site: {e}"))?;
         assert_eq!(report.js_file_count, 0);
         let index = fs::read_to_string(out.join("index.html")).map_err(|e| e.to_string())?;
-        assert!(index.contains("name=\"sn-morph\""));
-        assert!(index.contains("id=\"morph-auto\" checked"));
-        assert!(index.contains("id=\"appearance-popover\""));
-        assert!(index.contains("popovertarget=\"appearance-popover\""));
-        assert!(index.contains("class=\"appearance-trigger\""));
-        assert!(index.contains("name=\"sn-density\""));
-        assert!(index.contains("id=\"density-compact\""));
-        assert!(index.contains("id=\"density-normal\" checked"));
-        assert!(index.contains("id=\"density-comfortable\""));
+        assert!(!index.contains("id=\"appearance-popover\""));
+        assert!(!index.contains("name=\"sn-morph\""));
+        assert!(!index.contains("name=\"sn-density\""));
         assert!(
             sn_site::verify::verify_tier1_no_executable_scripts(
                 std::path::Path::new("index.html"),
@@ -1566,18 +1399,11 @@ fn minimal_opencode_default_f2_and_density_modes_on_shulni_site() -> Result<(), 
         );
         assert!(index.contains("type=\"application/ld+json\""));
         let (_, css) = read_hashed_css(&out, "site")?;
-        assert!(!css.contains(":root:not(:has(.theme-radio))"));
-        assert!(css.contains(":root:has(#density-compact:checked)"));
-        assert!(css.contains(":root:has(#density-comfortable:checked)"));
-        assert!(css.contains("--sn-pad-card"));
-        assert!(css.contains("--sn-pad-card-sm"));
-        assert!(css.contains("--sn-sp-1: 0.15rem"));
-        assert!(css.contains("--sn-sp-5: 0.8rem"));
-        assert!(css.contains("--nx-pad-card: var(--sn-pad-card)"));
-        assert!(css.contains(".section-head + *"));
-        assert!(css.contains("--sn-r-ctrl: 10px"));
-        assert!(css.contains("--sn-r-pill: 999px"));
-        assert!(css.contains("forced-colors: active"));
+        assert!(css.contains("--sn-r-sm: 4px;"));
+        assert!(css.contains("--sn-r-ctrl: 6px;"));
+        assert!(!css.contains("border-radius: 999px"));
+        assert!(!css.contains("backdrop-filter"));
+        assert!(css.contains("prefers-color-scheme: dark"));
         let _ = fs::remove_dir_all(&out);
     }
     Ok(())

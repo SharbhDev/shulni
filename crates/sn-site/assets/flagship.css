@@ -75,7 +75,7 @@
 
 .fs-metrics span {
   border: 1px solid var(--nx-border, var(--srx-border, #2b3545));
-  border-radius: 999px;
+  border-radius: 4px;
   background: var(--nx-elevated, var(--srx-elevated, #101723));
   color: var(--nx-ink, var(--srx-ink, #f8fafc));
   padding: 0.2rem 0.7rem;
