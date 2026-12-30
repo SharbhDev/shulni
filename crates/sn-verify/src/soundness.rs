@@ -386,7 +386,7 @@ enum CaseKind {
     ShiftU16Guarded,
     ShiftU32Guarded,
     ShiftU64Guarded,
-    ShiftI64LogicalShrGuarded,
+    ShiftI64ArithmeticShrGuarded,
     ShiftI64ShlReturnCoerceGuarded,
     DivI32Guarded,
     DivI64Guarded,
@@ -449,7 +449,7 @@ enum CaseKind {
     BuggyV1VacuousRequiresDiv,
     BuggyV2BitwiseVacuousRequiresDiv,
     BuggySignedShlU64EqDiv,
-    BuggySignedShrLogicalBranchDiv,
+    BuggySignedShrArithmeticBranchDiv,
     BuggyCondMutContradictionDiv,
     BuggyAndMutContradictionDiv,
     BuggyUnitFallthroughEnsures,
@@ -594,7 +594,7 @@ impl CaseKind {
                 | Self::BuggyV1VacuousRequiresDiv
                 | Self::BuggyV2BitwiseVacuousRequiresDiv
                 | Self::BuggySignedShlU64EqDiv
-                | Self::BuggySignedShrLogicalBranchDiv
+                | Self::BuggySignedShrArithmeticBranchDiv
                 | Self::BuggyCondMutContradictionDiv
                 | Self::BuggyAndMutContradictionDiv
                 | Self::BuggyUnitFallthroughEnsures
@@ -730,9 +730,9 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             } else {
                 (
                     format!(
-                        "pub fn {fn_name}(x: I64) -> I64 ! {{}} requires x < 0 ensures result >= 0 {{\n    x >> 1\n}}\n"
+                        "pub fn {fn_name}(x: I64) -> I64 ! {{}} requires x < 0 ensures result < 0 {{\n    x >> 1\n}}\n"
                     ),
-                    CaseKind::ShiftI64LogicalShrGuarded,
+                    CaseKind::ShiftI64ArithmeticShrGuarded,
                 )
             }
         }
@@ -1182,9 +1182,9 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             7 => (
                 format!(
-                    "pub fn {fn_name}(x: I64, d: U64) -> U64 ! {{}} requires x < 0 {{\n    if (x >> 1) >= 1 {{\n        return 1 / d\n    }}\n    0\n}}\n"
+                    "pub fn {fn_name}(x: I64, d: U64) -> U64 ! {{}} requires x < 0 {{\n    if (x >> 1) < 0 {{\n        return 1 / d\n    }}\n    0\n}}\n"
                 ),
-                CaseKind::BuggySignedShrLogicalBranchDiv,
+                CaseKind::BuggySignedShrArithmeticBranchDiv,
             ),
             8 => (
                 format!("pub fn {fn_name}() -> U64 ! {{}} {{\n    CONST_U8_ONE << 8\n}}\n"),
@@ -1678,7 +1678,7 @@ fn append_driver_call(drv: &mut String, idx: usize, name: &str, kind: CaseKind) 
                 "    sink ^= sn_{name}(UINT64_MAX, 0u);\n    sink ^= sn_{name}(UINT64_MAX, 63u);\n    sink ^= sn_{name}(42u, 17u);\n"
             ));
         }
-        CaseKind::ShiftI64LogicalShrGuarded => {
+        CaseKind::ShiftI64ArithmeticShrGuarded => {
             drv.push_str(&format!(
                 "    sink ^= (uint64_t)sn_{name}(-1);\n    sink ^= (uint64_t)sn_{name}(-4);\n    sink ^= (uint64_t)sn_{name}(INT64_MIN);\n"
             ));

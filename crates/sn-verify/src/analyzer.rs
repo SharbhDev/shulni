@@ -2669,6 +2669,8 @@ fn eval_const_bin(
             let sh = u32::try_from(rv).ok()?;
             let res = if op == BinOp::Shl {
                 lu.wrapping_shl(sh)
+            } else if is_signed_ir_ty(&lt) {
+                li.wrapping_shr(sh).cast_unsigned()
             } else {
                 lu.wrapping_shr(sh)
             };

@@ -848,3 +848,33 @@ pub fn i8_div_min(a: I8, b: I8) -> I8 ! {} requires b != 0 {
     );
     Ok(())
 }
+
+/// A signed `>>` is `bvashr` and an unsigned `>>` is `bvlshr`.
+#[test]
+fn emit_smt2_right_shift_follows_the_operand_signedness() -> Result<(), String> {
+    let src = "\
+pub fn sar(x: I64) -> I64 ! {} requires x < 0 ensures result < 0 {
+    x >> 1
+}
+
+pub fn shr(x: U64) -> U64 ! {} requires x > 1 ensures result > 0 {
+    x >> 1
+}
+";
+    let report = emit_source_smt2("shift_sign.sn", src, TargetProfile::default(), false)
+        .map_err(|d| format!("check failed: {d:?}"))?;
+    for (name, want, other) in [("sar", "bvashr", "bvlshr"), ("shr", "bvlshr", "bvashr")] {
+        let ensures = report
+            .obligations
+            .iter()
+            .find(|o| o.fn_name == name && o.kind == ObligationKind::Ensures)
+            .ok_or_else(|| format!("missing Ensures for {name}"))?;
+        assert_valid_smt2(&ensures.script);
+        assert!(
+            ensures.script.contains(want) && !ensures.script.contains(other),
+            "{name}: {}",
+            ensures.script
+        );
+    }
+    Ok(())
+}

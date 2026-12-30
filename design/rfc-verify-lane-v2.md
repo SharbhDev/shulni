@@ -64,7 +64,7 @@ Each exported query sets `(set-logic QF_BV)` and `(set-option :produce-models tr
 
 Narrow integer arithmetic promotes to 64-bit bit-vectors (`(_ zero_extend ...)` or `(_ sign_extend ...)`) to match `Backend Tier 1` ISO C11. Comparisons keep narrow widths only when literals fit without truncation; otherwise both operands widen to 64 bits.
 
-Operators lower to bit-exact wrapping bit-vectors: `bvadd`, `bvsub`, `bvmul`, `bvand`, `bvor`, `bvxor`, `bvshl`, `bvlshr`, `bvudiv` / `bvsdiv`, and `bvurem` / `bvsrem`.
+Operators lower to bit-exact wrapping bit-vectors: `bvadd`, `bvsub`, `bvmul`, `bvand`, `bvor`, `bvxor`, `bvshl`, `bvashr` (signed left operand) / `bvlshr`, `bvudiv` / `bvsdiv`, and `bvurem` / `bvsrem`.
 
 Each query asserts entry preconditions and negated obligation formulas, then executes `(check-sat)`. An `unsat` answer proves the obligation within the encoded model.
 

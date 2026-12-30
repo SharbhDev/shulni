@@ -518,6 +518,20 @@ impl<'a> Interp<'a> {
         .ok_or(Flow::Abort)
     }
 
+    /// The signedness of the declared type, which selects the kind of `>>`.
+    fn lhs_ty_is_signed(&self, expr: &Expr) -> Result<bool, Flow> {
+        resolve_expr_ty(
+            &self.var_tys,
+            &self.env,
+            self.module,
+            &self.func.arm_tys,
+            expr,
+        )
+        .as_ref()
+        .map(is_signed_ir_ty)
+        .ok_or(Flow::Abort)
+    }
+
     fn expr_is_signed(&self, expr: &Expr) -> Result<bool, Flow> {
         match expr {
             Expr::Int(_, _) | Expr::Bool(_, _) => Ok(false),
@@ -946,8 +960,8 @@ impl<'a> Interp<'a> {
                             ));
                         }
                         let sh = u32::try_from(ri).map_err(|_| Flow::Abort)?;
-                        let lu = u128::from_le_bytes(li.to_le_bytes()) as u64;
-                        self.bit_value(expr, lu.wrapping_shr(sh))
+                        let signed = self.lhs_ty_is_signed(lhs)?;
+                        self.bit_value(expr, shift_right_64(li, sh, signed))
                     }
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                         let cmp_signed = self.expr_is_signed(lhs)? || self.expr_is_signed(rhs)?;
@@ -1648,6 +1662,13 @@ fn wrap_64_val(v: i128, signed: bool) -> i128 {
     }
 }
 
+/// The 64-bit pattern of `value >> sh`: the sign bit is copied when the left
+/// operand is signed.
+fn shift_right_64(value: i128, sh: u32, signed: bool) -> u64 {
+    let shifted = wrap_64_val(value, signed) >> sh;
+    u128::from_le_bytes(shifted.to_le_bytes()) as u64
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_assign_bin(
     op: BinOp,
@@ -1740,8 +1761,9 @@ fn apply_assign_bin(
                 return Err(Flow::Fault("OBL_SHIFT", line, col, format!("shift={ri}")));
             }
             let sh = u32::try_from(ri).map_err(|_| Flow::Abort)?;
-            let lu = u128::from_le_bytes(li.to_le_bytes()) as u64;
-            Ok(Val::Int(i128::from(lu.wrapping_shr(sh))))
+            // The place is the left operand, so its type selects the shift.
+            let raw = shift_right_64(li, sh, is_signed_ir_ty(target_ty));
+            Ok(Val::Int(i128::from(raw)))
         }
         _ => Err(Flow::Abort),
     }
@@ -2386,14 +2408,14 @@ mod tests {
     #[test]
     fn signed_shifts_and_ensures_result_type_behave_soundly() {
         let src = r#"
-fn lshr_signed(x: I64) -> I64
+fn not_lshr(x: I64) -> I64
     requires x < 0
     ensures result >= 0 && (result >> 1) >= 0
 {
     return x >> 1;
 }
 
-fn bad_ashr(x: I64) -> I64
+fn ashr(x: I64) -> I64
     requires x < 0
     ensures (result >> 1) < 0
 {
@@ -2419,24 +2441,24 @@ fn shl_u64_cmp(x: I64) -> U64
         let consts = BTreeMap::new();
 
         let neg_env = BTreeMap::from([("x".to_owned(), Val::Int(-4))]);
-        let lshr_fn = module
+        let not_lshr_fn = module
             .functions
             .iter()
-            .find(|f| f.name == "lshr_signed")
-            .unwrap_or_else(|| panic!("missing lshr_signed"));
+            .find(|f| f.name == "not_lshr")
+            .unwrap_or_else(|| panic!("missing not_lshr"));
         assert!(
-            run_one_input(&module, lshr_fn, &consts, &neg_env).is_none(),
-            "logical right shift of -4_i64 >> 1 must be non-negative (0x7fff_ffff_ffff_fffe)"
+            run_one_input(&module, not_lshr_fn, &consts, &neg_env).is_some(),
+            "-4_i64 >> 1 is -2, so a non-negative result must be refuted"
         );
 
-        let bad_ashr_fn = module
+        let ashr_fn = module
             .functions
             .iter()
-            .find(|f| f.name == "bad_ashr")
-            .unwrap_or_else(|| panic!("missing bad_ashr"));
+            .find(|f| f.name == "ashr")
+            .unwrap_or_else(|| panic!("missing ashr"));
         assert!(
-            run_one_input(&module, bad_ashr_fn, &consts, &neg_env).is_some(),
-            "arithmetic right shift assumption must be refuted under logical shift semantics"
+            run_one_input(&module, ashr_fn, &consts, &neg_env).is_none(),
+            "arithmetic right shift keeps the sign of -4_i64"
         );
 
         let shl_fn = module

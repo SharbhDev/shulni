@@ -109,6 +109,7 @@ struct UsedHelpers {
     rem_i64: bool,
     shl_u64: bool,
     shr_u64: bool,
+    sar_u64: bool,
     pun_u64: bool,
     /// Unsigned trapping helpers in use: bit 0 add, bit 1 sub, bit 2 mul.
     tarith_u: u8,
@@ -1090,7 +1091,8 @@ fn emit_used_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String
         || used.div_i64
         || used.rem_i64
         || used.shl_u64
-        || used.shr_u64;
+        || used.shr_u64
+        || used.sar_u64;
     if needs_trap {
         match trap_sink {
             TrapSink::Inline => {
@@ -1329,33 +1331,40 @@ fn emit_used_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String
         }
         let _ = writeln!(c_src);
     }
-    if used.shr_u64 {
-        match trap_sink {
-            TrapSink::Inline => {
-                let _ = writeln!(
-                    c_src,
-                    "static uint64_t srx_sn_shr_u64(uint64_t a, uint64_t b, uint32_t width) {{"
-                );
-                let _ = writeln!(
-                    c_src,
-                    "    if (b >= (uint64_t)width) {{ srx_sn_trap(); return 0u; }}"
-                );
-                let _ = writeln!(c_src, "    return (uint64_t)(a >> (unsigned)b);");
-                let _ = writeln!(c_src, "}}");
-            }
-            TrapSink::Platform => {
-                let _ = writeln!(
-                    c_src,
-                    "static uint64_t srx_sn_shr_u64(uint64_t a, uint64_t b, uint32_t width, uint32_t fault_kind_word, uint32_t site_id) {{"
-                );
-                let _ = writeln!(
-                    c_src,
-                    "    if (b >= (uint64_t)width) {{ sn_platform_trap(fault_kind_word, site_id); return 0u; }}"
-                );
-                let _ = writeln!(c_src, "    return (uint64_t)(a >> (unsigned)b);");
-                let _ = writeln!(c_src, "}}");
-            }
+    // `sar` copies the sign bit of the two's-complement value. It shifts only
+    // non-negative values, because C11 leaves a signed `>>` to the compiler.
+    for (wanted, name, result) in [
+        (
+            used.shr_u64,
+            "srx_sn_shr_u64",
+            "(uint64_t)(a >> (unsigned)b)",
+        ),
+        (
+            used.sar_u64,
+            "srx_sn_sar_u64",
+            "(a >> 63) != 0u ? (uint64_t)~((uint64_t)~a >> (unsigned)b) : (uint64_t)(a >> (unsigned)b)",
+        ),
+    ] {
+        if !wanted {
+            continue;
         }
+        let (extra, trap) = match trap_sink {
+            TrapSink::Inline => ("", "srx_sn_trap()"),
+            TrapSink::Platform => (
+                ", uint32_t fault_kind_word, uint32_t site_id",
+                "sn_platform_trap(fault_kind_word, site_id)",
+            ),
+        };
+        let _ = writeln!(
+            c_src,
+            "static uint64_t {name}(uint64_t a, uint64_t b, uint32_t width{extra}) {{"
+        );
+        let _ = writeln!(
+            c_src,
+            "    if (b >= (uint64_t)width) {{ {trap}; return 0u; }}"
+        );
+        let _ = writeln!(c_src, "    return {result};");
+        let _ = writeln!(c_src, "}}");
         let _ = writeln!(c_src);
     }
     emit_int_arith_helpers(used, trap_sink, c_src);
@@ -2806,6 +2815,18 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
         coerce_value(expr, from, to, self.mod_ctx)
     }
 
+    /// The `>>` helper for a left operand of type `lhs`: arithmetic when `lhs`
+    /// is signed, logical otherwise.
+    fn right_shift_helper(&mut self, lhs: &IrTy) -> &'static str {
+        if is_signed_int_ty(lhs) {
+            self.used_helpers.sar_u64 = true;
+            "srx_sn_sar_u64"
+        } else {
+            self.used_helpers.shr_u64 = true;
+            "srx_sn_shr_u64"
+        }
+    }
+
     fn alloc_trap_site(&mut self, fault_kind: u8, span: Span) -> (u32, u32) {
         self.used_helpers.has_trap_site = true;
         if self.trap_sink == TrapSink::Inline {
@@ -3856,8 +3877,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                             self.used_helpers.shl_u64 = true;
                             "srx_sn_shl_u64"
                         } else {
-                            self.used_helpers.shr_u64 = true;
-                            "srx_sn_shr_u64"
+                            self.right_shift_helper(target_ty)
                         };
                         let width = u64::from(shift_bit_width(target_ty));
                         let (fw, sid) = self.alloc_trap_site(SnFaultKind::ShiftRange.as_u8(), span);
@@ -4200,8 +4220,10 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     self.refuse_float_operand(op.as_str(), [&lty, &rty]);
                     let width = u64::from(shift_bit_width(&lty));
                     let tmp = self.fresh_tmp();
+                    // A signed `>>` by a literal also calls the helper.
                     if let Expr::Int(k, _) = rhs.as_ref()
                         && *k < width
+                        && !(*op == BinOp::Shr && is_signed_int_ty(&lty))
                     {
                         let sym = op.as_str();
                         self.writeln(
@@ -4213,8 +4235,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                             self.used_helpers.shl_u64 = true;
                             "srx_sn_shl_u64"
                         } else {
-                            self.used_helpers.shr_u64 = true;
-                            "srx_sn_shr_u64"
+                            self.right_shift_helper(&lty)
                         };
                         let (fw, sid) =
                             self.alloc_trap_site(SnFaultKind::ShiftRange.as_u8(), *span);

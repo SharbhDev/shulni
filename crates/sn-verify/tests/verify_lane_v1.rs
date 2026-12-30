@@ -2688,14 +2688,14 @@ pub fn signed_shl_u64_eq_div(x: I64, d: U64) -> U64 ! {} requires x >= -4 && x <
     0
 }
 
-pub fn signed_shr_logical_branch_div(x: I64, d: U64) -> U64 ! {} requires x < 0 {
-    if (x >> 1) >= 1 {
+pub fn signed_shr_arithmetic_branch_div(x: I64, d: U64) -> U64 ! {} requires x < 0 {
+    if (x >> 1) < 0 {
         return 1 / d
     }
     0
 }
 
-pub fn signed_shr_logical_nonneg(x: I64) -> I64 ! {} requires x < 0 ensures result >= 0 {
+pub fn signed_shr_keeps_sign(x: I64) -> I64 ! {} requires x < 0 ensures result < 0 {
     x >> 1
 }
 
@@ -2703,7 +2703,7 @@ pub fn signed_shl_return_i64_neg(x: I64) -> I64 ! {} requires x == 1 ensures res
     x << 63
 }
 
-pub fn signed_shr_assign_logical() -> I64 ! {} ensures result >= 0 {
+pub fn signed_shr_assign_arithmetic() -> I64 ! {} ensures result == -2 {
     let y: I64 = -4
     y >>= 1
     y
@@ -2721,7 +2721,7 @@ pub fn bitwise_i64_signed(x: I64, y: I64) -> Bool ! {} ensures (~x) >= 0 && (x |
         .map_err(|d| format!("check failed: {d:?}"))?;
     for name in [
         "signed_shl_u64_eq_div",
-        "signed_shr_logical_branch_div",
+        "signed_shr_arithmetic_branch_div",
         "bitwise_i64_signed",
     ] {
         let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
@@ -2732,9 +2732,9 @@ pub fn bitwise_i64_signed(x: I64, y: I64) -> Bool ! {} ensures (~x) >= 0 && (x |
         );
     }
     for name in [
-        "signed_shr_logical_nonneg",
+        "signed_shr_keeps_sign",
         "signed_shl_return_i64_neg",
-        "signed_shr_assign_logical",
+        "signed_shr_assign_arithmetic",
         "bitwise_u64_nonneg",
     ] {
         let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
@@ -6127,5 +6127,40 @@ pub fn call_shadowed_wrap_add(x: U8) -> U64 ! {} requires x == 1 {
         VerifyVerdict::Proved,
         "shadowed wrap_add must not be treated as builtin: {sf:#?}"
     );
+    Ok(())
+}
+
+/// `>>` on a signed operand is arithmetic, as in both backends (`specs/sn.md`).
+#[test]
+fn v1_signed_right_shift_is_arithmetic() -> Result<(), String> {
+    let src = "\
+pub fn sar_neg(x: I64) -> I64 ! {} requires x == -8 ensures result == -4 {
+    x >> 1
+}
+
+pub fn sar_neg_assign(x: I64) -> I64 ! {} requires x == -8 ensures result == -4 {
+    let y = x
+    y >>= 1
+    y
+}
+
+pub fn sar_keeps_sign(x: I64) -> I64 ! {} requires x < 0 ensures result < 0 {
+    x >> 1
+}
+
+pub fn sar_not_logical(x: I64) -> I64 ! {} requires x == -8 ensures result >= 0 {
+    x >> 1
+}
+";
+    let rep = verify_source("v1_sar.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+    for name in ["sar_neg", "sar_neg_assign", "sar_keeps_sign"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(f.verdict, VerifyVerdict::Refuted, "{name}: {f:#?}");
+    }
+    let bad = rep
+        .find_fn("sar_not_logical")
+        .ok_or("missing sar_not_logical")?;
+    assert_eq!(bad.verdict, VerifyVerdict::Refuted, "{bad:#?}");
     Ok(())
 }

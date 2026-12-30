@@ -1061,6 +1061,16 @@ pub fn validate_wasm_allowlist(bytes: &[u8]) -> Result<WasmAllowlistSummary, Was
 ///
 /// Uses only MVP opcodes supported by both `wasmtime` and `srx-wasm`'s pure-Rust interpreter.
 /// Expects globals: `1` = `__heap_cursor` (`mut i32`), `2` = `__realloc_total` (`mut i32`).
+/// Wasm opcode for `<<` or `>>` on `i64` operands. A signed left operand is
+/// sign-extended, so `i64.shr_s` copies its sign bit.
+fn shift_opcode(op: BinOp, lhs: &IrTy) -> u8 {
+    match op {
+        BinOp::Shl => 0x86,                 // i64.shl
+        _ if is_signed_int_ty(lhs) => 0x87, // i64.shr_s
+        _ => 0x88,                          // i64.shr_u
+    }
+}
+
 /// Wasm opcode for integer `+`, `-`, or `*` on `i64` operands.
 fn int_arith_opcode(op: BinOp) -> u8 {
     match op {
@@ -3567,8 +3577,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     self.code.push(0x0B); // end
                     self.emit_local_get(r64);
                     self.free_temp(ValType::I64, r64);
-                    self.code
-                        .push(if matches!(op, BinOp::Shl) { 0x86 } else { 0x88 }); // i64.shl / i64.shr_u
+                    self.code.push(shift_opcode(op, lhs_ty));
                     return IrTy::U64;
                 }
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
@@ -3695,8 +3704,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 self.emit_widen_to_i64(lhs_ty);
                 self.emit_local_get(r64);
                 self.free_temp(ValType::I64, r64);
-                self.code
-                    .push(if matches!(op, BinOp::Shl) { 0x86 } else { 0x88 }); // i64.shl / i64.shr_u
+                self.code.push(shift_opcode(op, lhs_ty));
                 IrTy::U64
             }
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {

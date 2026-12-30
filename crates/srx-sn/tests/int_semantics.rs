@@ -1337,3 +1337,68 @@ fn check_reserves_the_platform_trap_hook_name() {
     let near = "pub fn platform_traps() -> U32 ! {} {\n    1\n}\n";
     assert!(codes(near).is_empty(), "{:?}", codes(near));
 }
+
+/// `>>` on a signed operand copies the sign bit at every width.
+const SAR_MODULE: &str = "\
+pub fn sar_i8(x: I8, k: I8) -> I8 ! {} {
+    x >> k
+}
+pub fn sar_i32(x: I32, k: I32) -> I32 ! {} {
+    x >> k
+}
+pub fn sar_i64(x: I64, k: I64) -> I64 ! {} {
+    x >> k
+}
+pub fn sar_i64_lit(x: I64) -> I64 ! {} {
+    x >> 1
+}
+pub fn sar_i64_expr(x: I64) -> I64 ! {} {
+    (x - 1) >> 1
+}
+pub fn sar_i64_assign(x: I64, k: I64) -> I64 ! {} {
+    let y = x
+    y >>= k
+    y
+}
+pub fn sar_i64_assign_lit(x: I64) -> I64 ! {} {
+    let y = x
+    y >>= 63
+    y
+}
+pub fn shr_u64(x: U64) -> U64 ! {} {
+    x >> 63
+}
+";
+
+fn sar_cases() -> Vec<(String, usize, Vec<i128>, Option<i128>)> {
+    let ty = |name: &str| INT_TYS.iter().position(|t| t.0 == name).unwrap_or(0);
+    let (u64t, i8t, i32t, i64t) = (ty("u64"), ty("i8"), ty("i32"), ty("i64"));
+    let min = i128::from(i64::MIN);
+    let mut cases = Vec::new();
+    let mut c = |f: &str, t: usize, args: &[i128], want: Option<i128>| {
+        cases.push((f.to_owned(), t, args.to_vec(), want));
+    };
+    c("sar_i8", i8t, &[-128, 7], Some(-1));
+    c("sar_i8", i8t, &[-5, 1], Some(-3));
+    c("sar_i8", i8t, &[100, 2], Some(25));
+    c("sar_i8", i8t, &[-1, 8], None);
+    c("sar_i32", i32t, &[-32, 4], Some(-2));
+    c("sar_i64", i64t, &[-8, 1], Some(-4));
+    c("sar_i64", i64t, &[min, 63], Some(-1));
+    c("sar_i64", i64t, &[40, 2], Some(10));
+    c("sar_i64", i64t, &[-1, 64], None);
+    c("sar_i64", i64t, &[-1, -1], None);
+    c("sar_i64_lit", i64t, &[-3], Some(-2));
+    c("sar_i64_expr", i64t, &[-6], Some(-4));
+    c("sar_i64_assign", i64t, &[-16, 2], Some(-4));
+    c("sar_i64_assign", i64t, &[-1, 64], None);
+    c("sar_i64_assign_lit", i64t, &[min], Some(-1));
+    c("sar_i64_assign_lit", i64t, &[5], Some(0));
+    c("shr_u64", u64t, &[i128::from(u64::MAX)], Some(1));
+    cases
+}
+
+#[test]
+fn signed_right_shift_is_arithmetic_on_c11_and_wasm() -> Result<(), String> {
+    assert_backends("sar", SAR_MODULE, &sar_cases())
+}

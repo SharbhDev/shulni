@@ -1117,7 +1117,15 @@ impl<'a> SmtEmitter<'a> {
                     BinOp::BitOr => bits_of(format!("(bvor {le} {re})")),
                     BinOp::BitXor => bits_of(format!("(bvxor {le} {re})")),
                     BinOp::Shl => bits_of(format!("(bvshl {le} {re})")),
-                    BinOp::Shr => bits_of(format!("(bvlshr {le} {re})")),
+                    BinOp::Shr => {
+                        // The left operand alone selects the shift.
+                        let shr = if matches!(lt.sort, SmtSort::Bv { signed: true, .. }) {
+                            "bvashr"
+                        } else {
+                            "bvlshr"
+                        };
+                        bits_of(format!("({shr} {le} {re})"))
+                    }
                     BinOp::Div => {
                         let s = if signed { "bvsdiv" } else { "bvudiv" };
                         (format!("({s} {le} {re})"), common_sort)

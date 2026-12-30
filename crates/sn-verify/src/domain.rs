@@ -227,6 +227,26 @@ impl Interval {
         }
         Self::top()
     }
+
+    /// `>>` on a signed operand is floor division by `2^s`: it is monotone in
+    /// `self` and moves toward `0` or `-1` as `s` grows.
+    pub fn iv_sar(self, rhs: Self) -> Self {
+        if self.is_empty()
+            || rhs.is_empty()
+            || rhs.lo < 0
+            || rhs.hi > 63
+            || self.lo < i128::from(i64::MIN)
+            || self.hi > i128::from(i64::MAX)
+        {
+            return Self::top();
+        }
+        let s_lo = u32::try_from(rhs.lo).unwrap_or(0);
+        let s_hi = u32::try_from(rhs.hi).unwrap_or(63);
+        Self::new(
+            (self.lo >> s_lo).min(self.lo >> s_hi),
+            (self.hi >> s_lo).max(self.hi >> s_hi),
+        )
+    }
 }
 
 /// Integer builtins mirroring `crates/srx-sn/src/backend_common.rs`.
@@ -980,8 +1000,18 @@ impl RelEnv {
                         self.fit_bits(raw, expr, consts)
                     }
                     BinOp::Shr => {
-                        let (li_u, _) = wrap_interval_64(li, false);
-                        self.fit_bits(li_u.iv_shr(ri), expr, consts)
+                        // A signed left operand shifts arithmetically.
+                        match self.expr_int_ty(expr, consts) {
+                            Some(ty) if is_signed_int_ir_ty(&ty) => {
+                                self.fit_bits(li.iv_sar(ri), expr, consts)
+                            }
+                            None if li.lo < 0 => any_int(),
+                            _ => self.fit_bits(
+                                wrap_interval_64(li, false).0.iv_shr(ri),
+                                expr,
+                                consts,
+                            ),
+                        }
                     }
                     BinOp::Eq
                     | BinOp::Ne
