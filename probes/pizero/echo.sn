@@ -1,0 +1,4 @@
+// The POSIX driver supplies one sequence number per input event.
+pub fn echo_sequence(sequence: U32) -> U32 ! {} {
+    sequence
+}
