@@ -3560,24 +3560,73 @@ fn cmd_repo_map(args: &[String]) -> Result<(), (u8, String)> {
     Ok(())
 }
 
-fn cmd_mcp(args: &[String]) -> Result<(), (u8, String)> {
-    let mut cache_dir = PathBuf::from("target/sn-cache");
+fn validate_cli_dir_arg(flag: &str, val: &str) -> Result<PathBuf, (u8, String)> {
+    if val.trim().is_empty()
+        || val.starts_with('-')
+        || val.len() > worker::MAX_WORKER_PATH_BYTES
+        || has_worker_arg_control(val)
+    {
+        return Err((3, format!("Invalid {flag} directory path.")));
+    }
+    Ok(PathBuf::from(val))
+}
+
+fn check_safe_dir_or_missing_nofollow(dir: &Path) -> Result<(), (u8, String)> {
+    check_safe_ancestors_nofollow(dir).map_err(|e| (3, e.to_string()))?;
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err((
+                    3,
+                    format!(
+                        "Directory '{}' must be a regular non-symlink directory.",
+                        dir.display()
+                    ),
+                ));
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err((3, format!("Failed inspecting '{}': {err}", dir.display()))),
+    }
+}
+
+fn parse_mcp_args(args: &[String]) -> Result<PathBuf, (u8, String)> {
+    let mut cache_dir: Option<PathBuf> = None;
     let mut i = 0usize;
     while i < args.len() {
-        match args[i].as_str() {
-            "--cache-dir" => {
-                i += 1;
-                let Some(val) = args.get(i) else {
-                    return Err((3, "mcp --cache-dir requires a directory path.".to_owned()));
-                };
-                cache_dir = PathBuf::from(val);
+        let arg = &args[i];
+        if has_worker_arg_control(arg) {
+            return Err((
+                3,
+                "mcp argument contains disallowed control or BiDi characters.".to_owned(),
+            ));
+        }
+        if arg == "--cache-dir" {
+            if cache_dir.is_some() {
+                return Err((3, "Duplicate --cache-dir flag.".to_owned()));
             }
-            other => {
-                return Err((3, format!("Unknown mcp argument '{other}'.")));
+            i += 1;
+            let Some(val) = args.get(i) else {
+                return Err((3, "mcp --cache-dir requires a directory path.".to_owned()));
+            };
+            cache_dir = Some(validate_cli_dir_arg("mcp --cache-dir", val)?);
+        } else if let Some(val) = arg.strip_prefix("--cache-dir=") {
+            if cache_dir.is_some() {
+                return Err((3, "Duplicate --cache-dir flag.".to_owned()));
             }
+            cache_dir = Some(validate_cli_dir_arg("mcp --cache-dir", val)?);
+        } else {
+            return Err((3, format!("Unknown mcp argument '{arg}'.")));
         }
         i += 1;
     }
+    Ok(cache_dir.unwrap_or_else(|| PathBuf::from("target/sn-cache")))
+}
+
+fn cmd_mcp(args: &[String]) -> Result<(), (u8, String)> {
+    let cache_dir = parse_mcp_args(args)?;
+    check_safe_dir_or_missing_nofollow(&cache_dir)?;
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut reader = stdin.lock();
@@ -3648,7 +3697,7 @@ fn parse_worker_u64(flag: &str, val: &str) -> Result<u64, (u8, String)> {
     Ok(parsed)
 }
 
-fn cmd_worker(args: &[String]) -> Result<(), (u8, String)> {
+fn parse_worker_args(args: &[String]) -> Result<worker::WorkerConfig, (u8, String)> {
     let mut stdio = false;
     let mut seen_profile = false;
     let mut seen_depot = false;
@@ -3664,104 +3713,83 @@ fn cmd_worker(args: &[String]) -> Result<(), (u8, String)> {
                 "worker argument contains disallowed control or BiDi characters.".to_owned(),
             ));
         }
-        match arg.as_str() {
-            "--stdio" => {
-                if stdio {
-                    return Err((3, "Duplicate --stdio flag.".to_owned()));
-                }
-                stdio = true;
+        if arg == "--stdio" {
+            if stdio {
+                return Err((3, "Duplicate --stdio flag.".to_owned()));
             }
-            "--profile" => {
-                if seen_profile {
-                    return Err((3, "Duplicate --profile flag.".to_owned()));
-                }
-                seen_profile = true;
-                i += 1;
-                let Some(val) = args.get(i) else {
-                    return Err((
-                        3,
-                        "worker --profile requires 'host' or 'rp2350'.".to_owned(),
-                    ));
-                };
-                config.profile = parse_profile(val)?;
+            stdio = true;
+        } else if arg == "--profile" {
+            if seen_profile {
+                return Err((3, "Duplicate --profile flag.".to_owned()));
             }
-            other if other.starts_with("--profile=") => {
-                if seen_profile {
-                    return Err((3, "Duplicate --profile flag.".to_owned()));
-                }
-                seen_profile = true;
-                let val = other.strip_prefix("--profile=").unwrap_or("");
-                config.profile = parse_profile(val)?;
+            seen_profile = true;
+            i += 1;
+            let Some(val) = args.get(i) else {
+                return Err((
+                    3,
+                    "worker --profile requires 'host' or 'rp2350'.".to_owned(),
+                ));
+            };
+            config.profile = parse_profile(val)?;
+        } else if let Some(val) = arg.strip_prefix("--profile=") {
+            if seen_profile {
+                return Err((3, "Duplicate --profile flag.".to_owned()));
             }
-            "--depot" => {
-                if seen_depot {
-                    return Err((3, "Duplicate --depot flag.".to_owned()));
-                }
-                seen_depot = true;
-                i += 1;
-                let Some(val) = args.get(i) else {
-                    return Err((3, "worker --depot requires a directory path.".to_owned()));
-                };
-                if val.is_empty() || has_worker_arg_control(val) {
-                    return Err((3, "Invalid worker --depot value.".to_owned()));
-                }
-                config.depot_dir = Some(PathBuf::from(val));
+            seen_profile = true;
+            config.profile = parse_profile(val)?;
+        } else if arg == "--depot" {
+            if seen_depot {
+                return Err((3, "Duplicate --depot flag.".to_owned()));
             }
-            other if other.starts_with("--depot=") => {
-                if seen_depot {
-                    return Err((3, "Duplicate --depot flag.".to_owned()));
-                }
-                seen_depot = true;
-                let val = other.strip_prefix("--depot=").unwrap_or("");
-                if val.is_empty() || has_worker_arg_control(val) {
-                    return Err((3, "Invalid worker --depot value.".to_owned()));
-                }
-                config.depot_dir = Some(PathBuf::from(val));
+            seen_depot = true;
+            i += 1;
+            let Some(val) = args.get(i) else {
+                return Err((3, "worker --depot requires a directory path.".to_owned()));
+            };
+            config.depot_dir = Some(validate_cli_dir_arg("worker --depot", val)?);
+        } else if let Some(val) = arg.strip_prefix("--depot=") {
+            if seen_depot {
+                return Err((3, "Duplicate --depot flag.".to_owned()));
             }
-            "--max-cache-bytes" => {
-                if seen_cache {
-                    return Err((3, "Duplicate --max-cache-bytes flag.".to_owned()));
-                }
-                seen_cache = true;
-                i += 1;
-                let Some(val) = args.get(i) else {
-                    return Err((
-                        3,
-                        "worker --max-cache-bytes requires an integer.".to_owned(),
-                    ));
-                };
-                config.max_cache_bytes = parse_worker_usize("--max-cache-bytes", val)?;
+            seen_depot = true;
+            config.depot_dir = Some(validate_cli_dir_arg("worker --depot", val)?);
+        } else if arg == "--max-cache-bytes" {
+            if seen_cache {
+                return Err((3, "Duplicate --max-cache-bytes flag.".to_owned()));
             }
-            other if other.starts_with("--max-cache-bytes=") => {
-                if seen_cache {
-                    return Err((3, "Duplicate --max-cache-bytes flag.".to_owned()));
-                }
-                seen_cache = true;
-                let val = other.strip_prefix("--max-cache-bytes=").unwrap_or("");
-                config.max_cache_bytes = parse_worker_usize("--max-cache-bytes", val)?;
+            seen_cache = true;
+            i += 1;
+            let Some(val) = args.get(i) else {
+                return Err((
+                    3,
+                    "worker --max-cache-bytes requires an integer.".to_owned(),
+                ));
+            };
+            config.max_cache_bytes = parse_worker_usize("--max-cache-bytes", val)?;
+        } else if let Some(val) = arg.strip_prefix("--max-cache-bytes=") {
+            if seen_cache {
+                return Err((3, "Duplicate --max-cache-bytes flag.".to_owned()));
             }
-            "--timeout-ms" => {
-                if seen_timeout {
-                    return Err((3, "Duplicate --timeout-ms flag.".to_owned()));
-                }
-                seen_timeout = true;
-                i += 1;
-                let Some(val) = args.get(i) else {
-                    return Err((3, "worker --timeout-ms requires an integer.".to_owned()));
-                };
-                config.timeout_ms = parse_worker_u64("--timeout-ms", val)?;
+            seen_cache = true;
+            config.max_cache_bytes = parse_worker_usize("--max-cache-bytes", val)?;
+        } else if arg == "--timeout-ms" {
+            if seen_timeout {
+                return Err((3, "Duplicate --timeout-ms flag.".to_owned()));
             }
-            other if other.starts_with("--timeout-ms=") => {
-                if seen_timeout {
-                    return Err((3, "Duplicate --timeout-ms flag.".to_owned()));
-                }
-                seen_timeout = true;
-                let val = other.strip_prefix("--timeout-ms=").unwrap_or("");
-                config.timeout_ms = parse_worker_u64("--timeout-ms", val)?;
+            seen_timeout = true;
+            i += 1;
+            let Some(val) = args.get(i) else {
+                return Err((3, "worker --timeout-ms requires an integer.".to_owned()));
+            };
+            config.timeout_ms = parse_worker_u64("--timeout-ms", val)?;
+        } else if let Some(val) = arg.strip_prefix("--timeout-ms=") {
+            if seen_timeout {
+                return Err((3, "Duplicate --timeout-ms flag.".to_owned()));
             }
-            other => {
-                return Err((3, format!("Unknown worker argument '{other}'.")));
-            }
+            seen_timeout = true;
+            config.timeout_ms = parse_worker_u64("--timeout-ms", val)?;
+        } else {
+            return Err((3, format!("Unknown worker argument '{arg}'.")));
         }
         i += 1;
     }
@@ -3780,8 +3808,13 @@ fn cmd_worker(args: &[String]) -> Result<(), (u8, String)> {
             format!("--timeout-ms exceeds maximum ({MAX_WORKER_TIMEOUT_MS} ms)."),
         ));
     }
+    Ok(config)
+}
+
+fn cmd_worker(args: &[String]) -> Result<(), (u8, String)> {
+    let config = parse_worker_args(args)?;
     if let Some(ref depot) = config.depot_dir {
-        check_safe_ancestors_nofollow(depot).map_err(|e| (3, e.to_string()))?;
+        check_safe_dir_or_missing_nofollow(depot)?;
     }
     let stdin = io::stdin();
     let stdout = io::stdout();
@@ -4080,5 +4113,47 @@ mod io_hardening_tests {
         }
         assert!(!is_windows_reserved_stem("console"));
         assert!(!is_windows_reserved_stem("com10"));
+    }
+
+    #[test]
+    fn worker_and_mcp_cli_reject_repeated_prefixes_flag_values_and_symlinks() {
+        let s = |xs: &[&str]| xs.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
+        assert!(parse_worker_args(&s(&["--stdio", "--profile=--profile=host"])).is_err());
+        assert!(
+            parse_worker_args(&s(&["--stdio", "--max-cache-bytes=--max-cache-bytes=1024"]))
+                .is_err()
+        );
+        assert!(parse_worker_args(&s(&["--stdio", "--timeout-ms=--timeout-ms=500"])).is_err());
+        assert!(parse_worker_args(&s(&["--stdio", "--depot", "--profile"])).is_err());
+        assert!(parse_worker_args(&s(&["--stdio", "--depot=   "])).is_err());
+        assert!(parse_worker_args(&s(&["--stdio", "--depot=ok\u{3164}dir"])).is_err());
+        assert!(parse_worker_args(&s(&["--stdio", "--profile=rp2350", "--depot=d"])).is_ok());
+
+        assert_eq!(
+            parse_mcp_args(&s(&["--cache-dir=target/cache"])),
+            Ok(PathBuf::from("target/cache"))
+        );
+        assert!(parse_mcp_args(&s(&["--cache-dir", "--other"])).is_err());
+        assert!(parse_mcp_args(&s(&["--cache-dir=a", "--cache-dir=b"])).is_err());
+        assert!(parse_mcp_args(&s(&["--cache-dir=a\u{206A}b"])).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            static SYM_SEQ: AtomicU64 = AtomicU64::new(0);
+            let dir = env::temp_dir().join(format!(
+                "srx-sn-worker-dir-{}-{}",
+                std::process::id(),
+                SYM_SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            let real = dir.join("real");
+            let link = dir.join("link");
+            assert!(fs::create_dir_all(&real).is_ok());
+            assert!(symlink(&real, &link).is_ok());
+            assert!(check_safe_dir_or_missing_nofollow(&real).is_ok());
+            assert!(check_safe_dir_or_missing_nofollow(&link).is_err());
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 }
