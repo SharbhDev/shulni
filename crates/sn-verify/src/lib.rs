@@ -181,8 +181,22 @@ fn is_system_root_symlink(path: &Path) -> bool {
     }
 }
 
+pub(crate) fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
 fn is_real_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+    fs::symlink_metadata(path).is_ok_and(|m| !is_symlink_or_reparse(&m) && m.file_type().is_dir())
 }
 
 /// Rejects any existing symlink or non-directory ancestor along `dir`.
@@ -193,7 +207,7 @@ pub fn check_safe_ancestors_nofollow(dir: &Path, label: &str) -> Result<(), Stri
         }
         match fs::symlink_metadata(ancestor) {
             Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                if is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
                     return Err(format!(
                         "{label} must not traverse a symlink or non-directory ancestor"
                     ));
@@ -286,7 +300,7 @@ pub(crate) fn write_atomic_nofollow(path: &Path, bytes: &[u8], label: &str) -> R
     static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     match fs::symlink_metadata(path) {
         Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            if is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
                 return Err(format!(
                     "{label} target must be a regular file, not a symlink"
                 ));
@@ -368,7 +382,7 @@ pub(crate) fn write_atomic_nofollow(path: &Path, bytes: &[u8], label: &str) -> R
         return Err(e);
     }
     if let Ok(meta) = fs::symlink_metadata(path)
-        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
+        && (is_symlink_or_reparse(&meta) || !meta.file_type().is_file())
     {
         let _ = fs::remove_file(&tmp);
         return Err(format!(
@@ -398,7 +412,7 @@ pub fn read_regular_sn_file(path: &Path) -> Result<String, String> {
     }
     let meta =
         fs::symlink_metadata(path).map_err(|e| scrub_secret_text(&format!("read failed: {e}")))?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
+    if is_symlink_or_reparse(&meta) || !meta.is_file() {
         return Err("input path must be a regular file, not a symlink".to_owned());
     }
     if meta.len() > MAX_SN_FILE_BYTES {

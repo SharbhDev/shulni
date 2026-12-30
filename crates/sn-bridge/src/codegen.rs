@@ -142,10 +142,24 @@ fn is_system_root_symlink(path: &Path) -> bool {
     }
 }
 
+fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
 fn reject_symlink_dir(dir: &Path) -> Result<(), String> {
     let meta = fs::symlink_metadata(dir)
         .map_err(|e| format!("Failed inspecting '{}': {e}", dir.display()))?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+    if is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
         return Err(format!(
             "Refusing to use symlink or non-directory '{}'.",
             dir.display()
@@ -157,7 +171,7 @@ fn reject_symlink_dir(dir: &Path) -> Result<(), String> {
         }
         match fs::symlink_metadata(ancestor) {
             Ok(ameta) => {
-                if ameta.file_type().is_symlink() || !ameta.file_type().is_dir() {
+                if is_symlink_or_reparse(&ameta) || !ameta.file_type().is_dir() {
                     return Err(format!(
                         "Refusing to use symlink or non-directory ancestor '{}'.",
                         ancestor.display()
@@ -215,7 +229,7 @@ fn ensure_safe_dir_nofollow(dir: &Path) -> Result<(), String> {
 fn check_target_not_symlink(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            if is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
                 return Err(format!(
                     "Refusing to overwrite symlink or non-regular path '{}'.",
                     path.display()

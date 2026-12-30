@@ -469,8 +469,22 @@ pub(crate) const fn unix_o_nonblock() -> i32 {
     }
 }
 
+pub(crate) fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
 pub(crate) fn is_real_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+    fs::symlink_metadata(path).is_ok_and(|m| !is_symlink_or_reparse(&m) && m.file_type().is_dir())
 }
 
 pub(crate) fn read_regular_bytes_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
@@ -478,7 +492,7 @@ pub(crate) fn read_regular_bytes_capped(path: &Path, max_bytes: u64) -> Result<V
         reject_symlink_ancestors(parent)?;
     }
     let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+    if is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
         return Err(format!(
             "path '{}' must be a regular non-symlink file",
             path.display()
@@ -542,7 +556,7 @@ fn is_system_root_symlink(path: &Path) -> bool {
 pub(crate) fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            if is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
                 return Err(format!(
                     "path '{}' must be a regular non-symlink file",
                     path.display()
@@ -565,7 +579,7 @@ pub(crate) fn reject_symlink_ancestors(dir: &Path) -> Result<(), String> {
         }
         match fs::symlink_metadata(ancestor) {
             Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                if is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
                     return Err(format!(
                         "directory ancestor '{}' must be a regular non-symlink directory",
                         ancestor.display()
@@ -790,7 +804,7 @@ pub fn collect_files_with_ext(dir: &Path, ext: &str) -> Result<Vec<PathBuf>, Str
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
         Err(e) => return Err(format!("Failed inspecting dir '{}': {e}", dir.display())),
     };
-    if dir_meta.file_type().is_symlink() {
+    if is_symlink_or_reparse(&dir_meta) {
         return Err(format!("Refusing symlink directory '{}'", dir.display()));
     }
     if !dir_meta.file_type().is_dir() {
@@ -833,7 +847,7 @@ fn walk_ext(
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)
             .map_err(|e| format!("Failed reading metadata '{}': {e}", path.display()))?;
-        if meta.file_type().is_symlink() {
+        if is_symlink_or_reparse(&meta) {
             continue;
         }
         if meta.file_type().is_dir() {
@@ -1278,5 +1292,25 @@ mod lib_hardening_tests {
             ag_secrets, c11_secrets,
             "sn-asset-gen SECRET_DIAGNOSTIC_PREFIXES drifted from crates/srx-sn/src/c11.rs"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn is_symlink_or_reparse_distinguishes_regular_dir_and_symlink() -> Result<(), String> {
+        let tmp = crate::bench::TempDirGuard::create("xtask-reparse")?;
+        let file = tmp.path().join("reg.txt");
+        let link = tmp.path().join("link.txt");
+        fs::write(&file, b"ok").map_err(|e| e.to_string())?;
+        std::os::unix::fs::symlink(&file, &link).map_err(|e| e.to_string())?;
+        assert!(!is_symlink_or_reparse(
+            &fs::symlink_metadata(tmp.path()).map_err(|e| e.to_string())?
+        ));
+        assert!(!is_symlink_or_reparse(
+            &fs::symlink_metadata(&file).map_err(|e| e.to_string())?
+        ));
+        assert!(is_symlink_or_reparse(
+            &fs::symlink_metadata(&link).map_err(|e| e.to_string())?
+        ));
+        Ok(())
     }
 }

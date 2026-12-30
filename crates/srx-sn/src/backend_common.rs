@@ -557,8 +557,22 @@ fn is_system_root_symlink(path: &Path) -> bool {
     }
 }
 
+pub(crate) fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
 fn is_real_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+    fs::symlink_metadata(path).is_ok_and(|m| !is_symlink_or_reparse(&m) && m.file_type().is_dir())
 }
 
 pub(crate) fn reject_symlink_dir(dir: &Path) -> Result<(), String> {
@@ -568,7 +582,7 @@ pub(crate) fn reject_symlink_dir(dir: &Path) -> Result<(), String> {
         }
         match fs::symlink_metadata(ancestor) {
             Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                if is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
                     return Err(format!(
                         "Output directory '{}' must be a regular non-symlink directory",
                         ancestor.display()
@@ -662,7 +676,7 @@ pub(crate) fn ensure_safe_dir_nofollow(dir: &Path) -> Result<(), String> {
 pub(crate) fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            if is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
                 return Err(format!(
                     "Artifact path '{}' must be a regular non-symlink file",
                     path.display()
@@ -1200,6 +1214,20 @@ mod tests {
             Ok(()) => panic!("expected symlink ancestor dir rejection"),
         };
         assert!(err.contains("Output directory"), "unexpected error: {err}");
+        #[cfg(unix)]
+        {
+            assert!(!is_symlink_or_reparse(
+                &fs::symlink_metadata(&dir).map_err(|e| e.to_string())?
+            ));
+            let reg = dir.join("reg.bin");
+            fs::write(&reg, b"ok").map_err(|e| e.to_string())?;
+            assert!(!is_symlink_or_reparse(
+                &fs::symlink_metadata(&reg).map_err(|e| e.to_string())?
+            ));
+            assert!(is_symlink_or_reparse(
+                &fs::symlink_metadata(&link_dir).map_err(|e| e.to_string())?
+            ));
+        }
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
