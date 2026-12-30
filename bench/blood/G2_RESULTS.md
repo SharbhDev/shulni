@@ -681,15 +681,39 @@ Run 28 measured commit `4ee11278` on `llama-server` with `--grammar-sn` and `max
 * **Run 28 exact diagnostic counts (`14B` `default`):** `16` `[IR_UNKNOWN_IDENT]` (`4` `requires`, `4` `_`, `2` `return`, `2` `SliceError::InvalidData`, `1` `ensures`, `1` `len` pattern, `1` `len`, `1` `TrapKind::InvalidHandle`), `6` `[MOD_NOT_FOUND]` (`2` `Handle::invalid`, `2` `E::InvalidOperation`, `1` `U32::from_zeroed_const`, `1` `Fixed::Passing`), `4` `[SN_MEM_02]`, `4` `[IR_CALL_ARITY]` (`3` `slab_acquire`, `1` `arena_write_byte`), `3` `[SYN_EXPECTED]`, `2` `[IR_UNKNOWN_FN]` (`1` `returnOk`, `1` `reactor_complete_io`), `2` `[IR_INT_NARROW]`, `1` `[SYN_EXPR]`, `1` `[SN_CONTRACT_FALLBACK_TYPE]`, `1` `[LEX_INT_RANGE]`, `1` `[IR_BOOL_TO_INT]`, `1` `[GEN_UNRESOLVED_TYPE]`, `0` `[SN_INV_01]`, `0` `[SN_MEM_01]`, `0` `[MOD_UNRESOLVED]`.
 * **Run 28 exact diagnostic counts (`7B` `default`):** `12` `[IR_UNKNOWN_FN]`, `8` `[IR_UNKNOWN_IDENT]`, `7` `[IR_UNKNOWN_TYPE]`, `5` `[SN_MEM_01]`, `5` `[SN_CONTRACT_FALLBACK_TYPE]`, `3` `[SN_MEM_02]`, `3` `[MOD_UNRESOLVED]`, `2` `[SYN_IDENT]`, `2` `[IR_CALL_ARITY]`, `1` `[SN_MEM_04]`, `1` `[SN_IR_02]`, `1` `[CONTRACT_NOT_BOOL]`, `0` `[IR_INT_NARROW]`, `0` `[IR_BAD_TRY]`.
 
-## 36. Remaining Follow-Up Actions
+## 36. Run 29: Wildcard, Primitive-Path, and `slab_acquire` Hints (Tuning Split)
 
-* Reduce 2,048-token truncations on `14B` `default` `T-26` (`0/3`) and `T-30` (`1/3`).
-* Reduce remaining body-placed contracts (`4` `requires`, `1` `ensures`) and wildcard `_` uses (`4`) on `14B` `default`.
-* Close `3` 2-argument `slab_acquire` calls, `2` `SliceError::InvalidData` uses, and `2` `Handle::invalid` paths on `14B` `default`.
+Run 29 evaluated ONLY tuning tasks (`T-01`–`T-30`) and `edit-xyz` (`E-01`–`E-10`). It did not run held-out tasks (`H-01`–`H-10`).
+
+* Commit `cde121a7` added hints for `_`, primitive `T::*`, single-letter `E::*` paths, and `min`/`max` in `guide.rs`.
+* It added a 1-arg `slab_acquire` example to `guide:base` and trimmed `summary`/`invariants` to fit `400` BPE tokens.
+* All three suites ran against one release binary built from `7b46211a` plus the `guide.rs` change (`cde121a7`).
+* Tuning harness digest: `9066f78060165e9da7defc9ac2d89377337e9a7818033b0a49153e4cea98ab89`. `edit-xyz` digest: `b9ed10c536bb5bebbe37562de23a0f7a34823363c090b566663fb6f7a65e319b`.
+* **Exact `7B` BPE budgets (`12/12` pass):** `stdlib-index = 1,340 / 2,000`, `crypto-index-slice = 160 / 260`, `guide:base = 379 / 400`, `guide:slice = 372 / 400`, `guide:lease = 331 / 400`, `guide:math = 334 / 400`, `guide:crypto = 397 / 400`, `guide:sys = 126 / 400`, `guide:entropy = 269 / 400`, `guide:reactor = 392 / 400`, `guide:spsc = 261 / 400`, `blood-guide-card = 208 / 400`. All runs had `over_budget_turns = 0`.
+
+| Model / Suite / Arm (`srx-sn`, `--grammar-sn`) | Trials | Verifier `pass@1` / `repair` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` | Total Tokens | Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `14B` `tuning` `shulni_with_guide_pull` | `90` | `81.11%` / `81.11%` | `48.72%` / `62.82%` | `46.67%` `[32.22%, 61.11%]` | `57.78%` `[42.22%, 72.22%]` | **`93.33%` / `100.00%`** | `307,311` | `1,862.1 s` |
+| `14B` `edit-xyz` `shulni_with_guide_pull` | `30` | **`100.00%` / `100.00%`** | **`83.33%` / `93.33%`** | **`83.33%`** `[60.00%, 100.00%]` | **`93.33%`** `[80.00%, 100.00%]` | **`100.00%` / `100.00%`** | `71,200` | `245.6 s` |
+| `14B` `edit-xyz` `shulni_minimal` | `30` | `100.00%` / `100.00%` | `46.67%` / `56.67%` | `46.67%` `[20.00%, 76.67%]` | `56.67%` `[30.00%, 83.33%]` | `83.33%` / **`100.00%`** | `82,615` | `289.7 s` |
+| `7B` `tuning` `shulni_with_guide_pull` | `90` | `78.89%` / `78.89%` | `37.18%` / `62.82%` | `37.78%` `[22.22%, 53.33%]` | `58.89%` `[43.33%, 74.44%]` | **`60.00%` / `80.00%`** | `301,358` | `545.5 s` |
+
+* **`14B` `edit-xyz`:** Matched the all-time record at **`93.33%`** (`28 / 30`, `pass@1 = 83.33%`, `pqc_opacity = 100.00%`). Only `E-08` failed on seeds `43` and `44`.
+* **`7B` `tuning`:** `pass@1` held `37.78%`. `pqc_opacity` `pass@1` rose `53.33%` to **`60.00%`**. `pass@repair` shifted `60.00%` to `58.89%` (`53 / 90`) because `IR_INT_RANGE` caught `T-28` seed `44` (`65535` on `U8`).
+* **`14B` `tuning`:** `T-01`–`T-10` and `T-19`–`T-30` matched Run 28 trial for trial. `[IR_CALL_ARITY]` fell `4` to **`2`** (`slab_acquire` 2-arg fell `3` to `1`).
+* Only `guide:base` tasks (`T-11`–`T-18`) shifted (`56` to `52` passes, `62.22%` to `57.78%`). Adding `SlabPool16` to `guide:base` diluted contract placement on `T-11`–`T-13` and `T-18`.
+* **Run 29 exact diagnostic counts (`14B` `tuning`):** `18` `[IR_UNKNOWN_IDENT]` (`6` `requires`, `4` `_`, `3` `ensures`, `1` `len` pattern, `1` `return`, `1` `result`, `1` `len`, `1` `TrapKind::InvalidHandle`), `6` `[SN_MEM_02]`, `6` `[MOD_NOT_FOUND]` (`2` `Handle::invalid`, `1` `U32::from_zeroed_const`, `1` `Fixed::Passing`, `1` `Fix::Add`, `1` `E::new`), `5` `[IR_UNKNOWN_FN]`, `4` `[SYN_EXPECTED]`, `3` `[IR_INT_NARROW]`, `2` `[IR_CALL_ARITY]` (`1` `arena_write_byte`, `1` `slab_acquire`), `2` `[GEN_UNRESOLVED_TYPE]`, `1` `[SYN_NEST_DEPTH]`, `1` `[SYN_EXPR]`, `1` `[LEX_INT_RANGE]`, `1` `[IR_UNKNOWN_TYPE]`.
+* **Run 29 exact diagnostic counts (`7B` `tuning`):** `10` `[IR_UNKNOWN_IDENT]`, `9` `[IR_UNKNOWN_FN]`, `6` `[IR_UNKNOWN_TYPE]`, `5` `[SN_MEM_01]`, `5` `[SN_CONTRACT_FALLBACK_TYPE]`, `4` `[CONTRACT_NOT_BOOL]`, `3` `[SN_MEM_02]`, `3` `[MOD_UNRESOLVED]`, `3` `[CONTRACT_UNBOUND_IDENT]`, `2` `[SYN_IDENT]`, `2` `[IR_CALL_ARITY]`, `1` `[IR_INT_RANGE]`, `1` `[GEN_UNRESOLVED_TYPE]`.
+
+## 37. Remaining Follow-Up Actions
+
+* Revert `SlabPool16` and `slab_acquire` from `guide:base` while keeping the new diagnostic hints in `guide.rs`.
+* Reduce 2,048-token truncations on `14B` `tuning` `T-26` (`0/3`) and `T-30` (`1/3`).
+* Reduce body-placed contracts (`6` `requires`, `3` `ensures`) and wildcard `_` uses (`4`) on `14B` `tuning`.
 * Prevent `sn_sys::reactor::yield_io` import and EOF truncation on `14B` `edit-xyz` `E-08` (`1/3`).
 * Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.
 
-## 35. Frozen Harness: Measurement Pending
+## 38. Frozen Harness: Measurement Pending
 
 Record the first digest after #340 and #341 land. Do not record a digest from an earlier compiler.
 Use the default suite, five arms, seeds 42–44, `llama-server`, Shulni GBNF, and zero repair turns.
