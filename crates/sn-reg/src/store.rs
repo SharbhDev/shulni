@@ -140,6 +140,26 @@ impl RegistryStore {
             .find(|e| e.name == packed.name && e.version == packed.version)
         {
             if existing.sha256 == packed.bundle_sha256 {
+                if existing.manifest_sha256 != packed.manifest_sha256
+                    || existing.lock_sha256 != packed.lock_sha256
+                    || existing.module_count != packed.module_count
+                    || existing.mcu_ready != packed.mcu_ready
+                {
+                    return Err(format!(
+                        "Indexed metadata drift for {}@{}: index does not match packed bundle.",
+                        packed.name, packed.version
+                    ));
+                }
+                verify_existing_dir_chain(&self.root, Path::new("blobs/sha256"))?;
+                let blob_path = self.blob_path(&existing.sha256)?;
+                let existing_bytes = read_regular_file_capped(&blob_path, MAX_BUNDLE_BLOB_BYTES)?;
+                let actual = sha256_hex(&existing_bytes);
+                if actual != existing.sha256 {
+                    return Err(format!(
+                        "Existing blob '{}' failed integrity check (got {actual}).",
+                        blob_path.display()
+                    ));
+                }
                 return Ok(existing.clone());
             }
             return Err(format!(
@@ -219,9 +239,10 @@ impl RegistryStore {
         allow_yanked: bool,
     ) -> Result<BundleSummary, String> {
         let (entry, bytes) = self.read_bundle_bytes(name, version, allow_yanked)?;
-        let (summary, _) = bundle::parse_and_verify_bundle(&bytes, &entry.sha256)?;
+        let (summary, files) = bundle::parse_and_verify_bundle(&bytes, &entry.sha256)?;
         verify_entry_matches_summary(&entry, &summary)?;
-        bundle::verify_and_unpack_bundle(&bytes, &entry.sha256, dest_dir)
+        bundle::unpack_verified_files(&files, dest_dir)?;
+        Ok(summary)
     }
 
     /// Marks `name@version` as yanked in `index.yaml` without deleting the immutable blob.
@@ -319,7 +340,7 @@ pub(crate) fn verify_entry_matches_summary(
 }
 
 fn validate_yaml_scalar(field: &str, value: &str, allow_empty: bool) -> Result<(), String> {
-    if !allow_empty && value.is_empty() {
+    if !allow_empty && value.trim().is_empty() {
         return Err(format!("index.yaml field '{field}' must not be empty."));
     }
     if value.len() > MAX_INDEX_SCALAR_BYTES {
@@ -327,7 +348,11 @@ fn validate_yaml_scalar(field: &str, value: &str, allow_empty: bool) -> Result<(
             "index.yaml field '{field}' exceeds {MAX_INDEX_SCALAR_BYTES} byte cap."
         ));
     }
-    if has_control_or_invisible(value) || value.contains('"') || value.contains('\\') {
+    if value != value.trim()
+        || has_control_or_invisible(value)
+        || value.contains('"')
+        || value.contains('\\')
+    {
         return Err(format!(
             "Invalid character rejected in index.yaml field '{field}'."
         ));
@@ -514,15 +539,15 @@ fn parse_index_yaml(yaml: &str) -> Result<Vec<RegistryEntry>, String> {
             }
             if let Some(prev) = cur.take() {
                 let finalized = prev.finalize()?;
+                if entries.len() >= MAX_INDEX_ENTRIES {
+                    return Err(format!(
+                        "index.yaml entry count exceeds cap {MAX_INDEX_ENTRIES}."
+                    ));
+                }
                 if !seen_releases.insert((finalized.name.clone(), finalized.version.clone())) {
                     return Err(format!(
                         "Duplicate release entry '{}@{}' in index.yaml.",
                         finalized.name, finalized.version
-                    ));
-                }
-                if entries.len() >= MAX_INDEX_ENTRIES {
-                    return Err(format!(
-                        "index.yaml exceeds maximum entry count ({MAX_INDEX_ENTRIES})."
                     ));
                 }
                 entries.push(finalized);
@@ -564,15 +589,15 @@ fn parse_index_yaml(yaml: &str) -> Result<Vec<RegistryEntry>, String> {
     }
     if let Some(last) = cur.take() {
         let finalized = last.finalize()?;
+        if entries.len() >= MAX_INDEX_ENTRIES {
+            return Err(format!(
+                "index.yaml entry count exceeds cap {MAX_INDEX_ENTRIES}."
+            ));
+        }
         if !seen_releases.insert((finalized.name.clone(), finalized.version.clone())) {
             return Err(format!(
                 "Duplicate release entry '{}@{}' in index.yaml.",
                 finalized.name, finalized.version
-            ));
-        }
-        if entries.len() >= MAX_INDEX_ENTRIES {
-            return Err(format!(
-                "index.yaml exceeds maximum entry count ({MAX_INDEX_ENTRIES})."
             ));
         }
         entries.push(finalized);
@@ -760,6 +785,82 @@ entries:
             "schema_version: 1\nentries:\n  - name: \"a\n    version: \"1.0.0\"\n    sha256: \"{digest}\"\n    manifest_sha256: \"0\"\n    lock_sha256: \"0\"\n    module_count: 1\n    mcu_ready: true\n    yanked: false\n"
         );
         assert!(parse_index_yaml(&unbalanced_quote).is_err());
+
+        // Strict section ordering and untrimmed/backslash scalars.
+        let dup_entries = "schema_version: 1\nentries:\nentries:\n";
+        assert!(parse_index_yaml(dup_entries).is_err());
+
+        let schema_after_entries = "entries:\nschema_version: 1\n";
+        assert!(parse_index_yaml(schema_after_entries).is_err());
+
+        let entry_before_header = format!(
+            "schema_version: 1\n  - name: \"a\"\n    version: \"1.0.0\"\n    sha256: \"{digest}\"\n    manifest_sha256: \"0\"\n    lock_sha256: \"0\"\n    module_count: 1\n    mcu_ready: true\n    yanked: false\n"
+        );
+        assert!(parse_index_yaml(&entry_before_header).is_err());
+
+        let missing_entries_header = "schema_version: 1\n";
+        assert!(parse_index_yaml(missing_entries_header).is_err());
+
+        let untrimmed_name = format!(
+            "schema_version: 1\nentries:\n  - name: \" a \"\n    version: \"1.0.0\"\n    sha256: \"{digest}\"\n    manifest_sha256: \"0\"\n    lock_sha256: \"0\"\n    module_count: 1\n    mcu_ready: true\n    yanked: false\n"
+        );
+        assert!(parse_index_yaml(&untrimmed_name).is_err());
+
+        let backslash_name = format!(
+            "schema_version: 1\nentries:\n  - name: \"a\\\\b\"\n    version: \"1.0.0\"\n    sha256: \"{digest}\"\n    manifest_sha256: \"0\"\n    lock_sha256: \"0\"\n    module_count: 1\n    mcu_ready: true\n    yanked: false\n"
+        );
+        assert!(parse_index_yaml(&backslash_name).is_err());
+    }
+
+    #[test]
+    fn idempotent_republish_rejects_missing_blob_and_index_metadata_drift() -> Result<(), String> {
+        let root = unique_temp_dir("republish-integrity");
+        let pkg_dir = root.join("tiny");
+        let src_dir = pkg_dir.join("src");
+        fs::create_dir_all(&src_dir).map_err(|e| e.to_string())?;
+        fs::write(
+            pkg_dir.join("sn.toml"),
+            "[package]\nname = \"tiny\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n",
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(src_dir.join("lib.sn"), "pub fn ok() -> U32 ! {} { 1 }\n")
+            .map_err(|e| e.to_string())?;
+        crate::srx_cli::pkg_lock(&pkg_dir.join("sn.toml"))?;
+
+        let reg_dir = root.join("reg");
+        let store = RegistryStore::open(reg_dir.clone());
+        let entry = store.publish(&pkg_dir.join("sn.toml"), TargetProfile::HostOsSlab)?;
+        assert_eq!(
+            store.publish(&pkg_dir.join("sn.toml"), TargetProfile::HostOsSlab)?,
+            entry
+        );
+
+        // Tamper index metadata (flip mcu_ready) while keeping sha256 identical.
+        let idx_path = reg_dir.join("index.yaml");
+        let orig_idx = fs::read_to_string(&idx_path).map_err(|e| e.to_string())?;
+        let drifted_idx = orig_idx.replace("mcu_ready: true", "mcu_ready: false");
+        fs::write(&idx_path, drifted_idx).map_err(|e| e.to_string())?;
+        assert!(
+            store
+                .publish(&pkg_dir.join("sn.toml"), TargetProfile::HostOsSlab)
+                .is_err()
+        );
+
+        // Restore index metadata, then delete blob on disk -> republish must fail closed.
+        fs::write(&idx_path, orig_idx).map_err(|e| e.to_string())?;
+        let blob_path = reg_dir
+            .join("blobs")
+            .join("sha256")
+            .join(format!("{}.bundle", entry.sha256));
+        fs::remove_file(&blob_path).map_err(|e| e.to_string())?;
+        assert!(
+            store
+                .publish(&pkg_dir.join("sn.toml"), TargetProfile::HostOsSlab)
+                .is_err()
+        );
+
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
     }
 
     #[test]
