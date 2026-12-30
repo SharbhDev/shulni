@@ -186,6 +186,19 @@ fn has_control_or_invisible(s: &str) -> bool {
         .any(|c| c.is_control() || crate::scrub::is_disallowed_invisible(c))
 }
 
+fn validate_overlay_path(path: &str) -> Result<(), String> {
+    if path.trim().is_empty()
+        || path.len() > MAX_WORKER_PATH_BYTES
+        || has_control_or_invisible(path)
+    {
+        return Err(
+            "Overlay path is empty, oversized, or contains control/invisible characters."
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
 fn validate_env_bin(val: &std::ffi::OsStr) -> Result<PathBuf, String> {
     if val.is_empty() {
         return Err("SRX_SN_BIN must not be empty.".to_owned());
@@ -396,13 +409,23 @@ impl WorkerSupervisor {
                     return Err("Worker depot path is empty, oversized, or invalid.".to_owned());
                 }
                 crate::manifest_local::check_safe_ancestors_nofollow(depot)?;
-                if let Ok(meta) = fs::symlink_metadata(depot)
-                    && (crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_dir())
-                {
-                    return Err(format!(
-                        "Worker depot path '{}' must be a regular non-symlink directory.",
-                        depot.display()
-                    ));
+                match fs::symlink_metadata(depot) {
+                    Ok(meta)
+                        if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() =>
+                    {
+                        return Err(format!(
+                            "Worker depot path '{}' must be a regular non-symlink directory.",
+                            sanitize_path_display(depot)
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return Err(format!(
+                            "Failed inspecting worker depot '{}': {e}",
+                            sanitize_path_display(depot)
+                        ));
+                    }
                 }
                 let depot_arg = if depot.is_relative() && s.starts_with('-') {
                     Path::new(".").join(depot).into_os_string()
@@ -417,9 +440,12 @@ impl WorkerSupervisor {
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed spawning worker '{}': {e}", bin.display()))?;
+        let mut child = cmd.spawn().map_err(|e| {
+            format!(
+                "Failed spawning worker '{}': {e}",
+                sanitize_path_display(&bin)
+            )
+        })?;
         let stdin = child
             .stdin
             .take()
@@ -563,6 +589,7 @@ impl WorkerSupervisor {
 
     /// Sends an `overlay_update` operation and records it for crash replay.
     pub fn overlay_update(&mut self, path: &str, version: u64, text: &str) -> Result<Json, String> {
+        validate_overlay_path(path)?;
         if text.len() > MAX_SUPERVISOR_SOURCE_BYTES {
             return Err("Overlay source exceeds 16 MiB cap.".to_owned());
         }
@@ -597,6 +624,7 @@ impl WorkerSupervisor {
 
     /// Removes a tracked overlay from both the supervisor and the worker.
     pub fn remove_overlay(&mut self, path: &str, version: u64) -> Result<Json, String> {
+        validate_overlay_path(path)?;
         self.apply_local_remove(path, version);
         let params = Json::obj([
             ("path", Json::s(path)),
@@ -638,6 +666,62 @@ impl WorkerSupervisor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_update_and_remove_reject_invalid_paths_and_spawn_scrubs_depot_errors()
+    -> Result<(), String> {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let mut sup = WorkerSupervisor::new(WorkerClientConfig::default());
+        let oversized = "a".repeat(MAX_WORKER_PATH_BYTES + 1);
+        for bad in [
+            "",
+            "   ",
+            "bad\0path.sn",
+            "bad\npath.sn",
+            "bad\u{202E}path.sn",
+            "bad\u{3164}path.sn",
+            oversized.as_str(),
+        ] {
+            assert!(
+                sup.overlay_update(bad, 1, "fn main() {}").is_err(),
+                "expected overlay_update rejection for {bad:?}"
+            );
+            assert!(
+                sup.remove_overlay(bad, 1).is_err(),
+                "expected remove_overlay rejection for {bad:?}"
+            );
+        }
+        assert!(sup.overlays.is_empty());
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            env::temp_dir().join(format!("sn-lsp-depot-scrub-{}-{nanos}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let fake_bin = dir.join("fake_srx_sn");
+        fs::write(&fake_bin, b"stub").map_err(|e| e.to_string())?;
+        let canary_file = dir.join("ghp_worker_depot_canary12345");
+        fs::write(&canary_file, b"not a dir").map_err(|e| e.to_string())?;
+
+        let mut sup = WorkerSupervisor::new(WorkerClientConfig {
+            bin: Some(fake_bin),
+            depot_dir: Some(canary_file),
+            ..WorkerClientConfig::default()
+        });
+        let err = sup.spawn_child().err().unwrap_or_default();
+        assert!(err.contains("[REDACTED:K-INV-12]"), "unexpected: {err}");
+        assert!(
+            !err.contains("worker_depot_canary12345"),
+            "leaked secret: {err}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
 
     #[test]
     fn stale_remove_overlay_preserves_newer_overlay() {
