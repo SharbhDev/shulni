@@ -4,6 +4,7 @@ use crate::domain::{
     IntBuiltin, arith_int_ty, int_builtin_ret_ty, int_ty_bounds, is_int_ir_ty, is_int_literal_expr,
     is_signed_int_ir_ty, parse_int_builtin,
 };
+use crate::nested::{bound_arm_tys, enclosing_arm_tys, is_nested, nested_tys};
 use crate::scrub::scrub_secret_text;
 
 fn module_has_fn_or_extern(module: &ModuleIr, callee: &str) -> bool {
@@ -1390,10 +1391,11 @@ fn resolve_expr_ty(
         }
         Expr::ArrayLit(items, _) => items
             .first()
-            .and_then(|e| resolve_expr_ty(var_tys, env, module, e))
+            .and_then(|e| resolve_expr_ty(&nested_tys(var_tys), env, module, e))
             .map(|el| IrTy::Array(Box::new(el), items.len())),
         Expr::ArrayRepeat { value, len, .. } => {
-            resolve_expr_ty(var_tys, env, module, value).map(|el| IrTy::Array(Box::new(el), *len))
+            resolve_expr_ty(&nested_tys(var_tys), env, module, value)
+                .map(|el| IrTy::Array(Box::new(el), *len))
         }
         Expr::StructLit { name, .. } => Some(IrTy::Named(name.clone())),
         Expr::Unary {
@@ -1411,9 +1413,19 @@ fn resolve_expr_ty(
             }
         }
         Expr::Unary {
+            op: UnOp::BitNot,
+            expr: inner,
+            ..
+        } if is_nested(var_tys) => resolve_expr_ty(var_tys, env, module, inner),
+        Expr::Unary {
             op: UnOp::BitNot, ..
         } => Some(IrTy::U64),
         Expr::Unary { op: UnOp::Not, .. } => Some(IrTy::Bool),
+        Expr::Bin {
+            op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
+            lhs,
+            ..
+        } if is_nested(var_tys) => resolve_expr_ty(var_tys, env, module, lhs),
         Expr::Bin {
             op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
             ..
@@ -1470,7 +1482,7 @@ fn resolve_expr_ty(
                     return None;
                 };
                 if body.len() == 1 {
-                    return resolve_arm_ty(var_tys, env, module, e);
+                    return resolve_arm_ty(&nested_tys(var_tys), env, module, e);
                 }
                 let mut arm_tys = var_tys.clone();
                 let mut arm_env = env.clone();
@@ -1494,7 +1506,7 @@ fn resolve_expr_ty(
                         }
                     }
                 }
-                resolve_arm_ty(&arm_tys, &arm_env, module, e)
+                resolve_arm_ty(&nested_tys(&arm_tys), &arm_env, module, e)
             };
             match (is_exit(then_body), is_exit(else_body)) {
                 (true, true) => None,
@@ -1526,21 +1538,25 @@ fn resolve_expr_ty(
             let scrut_ty = resolve_expr_ty(var_tys, env, module, scrutinee);
             let mut acc: Option<IrTy> = None;
             for (idx, arm) in arms.iter().enumerate() {
-                let arm_ty = if let Some(b) = &arm.binding {
-                    let dot_prefix = format!("{b}.");
-                    let mut arm_tys = var_tys.clone();
-                    arm_tys.retain(|k, _| k != b && !k.starts_with(&dot_prefix));
-                    let mut arm_env = env.clone();
-                    arm_env.insert(b.clone(), Val::Int(0));
-                    if let Some(bt) = scrut_ty
-                        .as_ref()
-                        .and_then(|st| crate::analyzer::match_arm_binding_ty(module, st, arm))
+                let arm_ty = match &arm.binding {
+                    Some(b)
+                        if !is_nested(var_tys)
+                            || matches!(&arm.expr, Expr::Ident(n, _) if n == b) =>
                     {
-                        arm_tys.insert(b.clone(), bt);
+                        let payload = scrut_ty
+                            .as_ref()
+                            .and_then(|st| crate::analyzer::match_arm_binding_ty(module, st, arm));
+                        let mut arm_env = env.clone();
+                        arm_env.insert(b.clone(), Val::Int(0));
+                        let tys = bound_arm_tys(var_tys, b, payload);
+                        resolve_arm_ty(&tys, &arm_env, module, &arm.expr)
                     }
-                    resolve_arm_ty(&arm_tys, &arm_env, module, &arm.expr)
-                } else {
-                    resolve_arm_ty(var_tys, env, module, &arm.expr)
+                    binding => {
+                        let is_local = |n: &str| env.contains_key(n);
+                        let bound = binding.iter().map(String::as_str);
+                        let tys = enclosing_arm_tys(module, var_tys, is_local, bound);
+                        resolve_arm_ty(&tys, env, module, &arm.expr)
+                    }
                 };
                 acc = if idx == 0 {
                     arm_ty

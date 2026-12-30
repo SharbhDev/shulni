@@ -6,6 +6,7 @@ use crate::domain::{
     wrap_interval_to_ty,
 };
 use crate::falsify;
+use crate::nested::{bound_arm_tys, enclosing_arm_tys, is_nested, nested_tys};
 use srx_sn::frontend::{BinOp, Effect, Expr, MatchArm, Stmt, UnOp};
 use srx_sn::ir::{ContractKind, FnIr, IrTy, ModuleIr};
 use std::collections::{BTreeMap, BTreeSet};
@@ -2090,15 +2091,25 @@ impl<'a> Analyzer<'a> {
             }
             Expr::Unary { op: UnOp::Not, .. } => Some(IrTy::Bool),
             Expr::Unary {
+                op: UnOp::BitNot,
+                expr: inner,
+                ..
+            } if is_nested(var_tys) => self.infer_expr_ty_in(var_tys, active_locals, inner),
+            Expr::Unary {
                 op: UnOp::BitNot, ..
             } => Some(IrTy::U64),
             Expr::ArrayLit(items, _) => items
                 .first()
-                .and_then(|e| self.infer_expr_ty_in(var_tys, active_locals, e))
+                .and_then(|e| self.infer_expr_ty_in(&nested_tys(var_tys), active_locals, e))
                 .map(|el| IrTy::Array(Box::new(el), items.len())),
             Expr::ArrayRepeat { value, len, .. } => self
-                .infer_expr_ty_in(var_tys, active_locals, value)
+                .infer_expr_ty_in(&nested_tys(var_tys), active_locals, value)
                 .map(|el| IrTy::Array(Box::new(el), *len)),
+            Expr::Bin {
+                op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
+                lhs,
+                ..
+            } if is_nested(var_tys) => self.infer_expr_ty_in(var_tys, active_locals, lhs),
             Expr::Bin {
                 op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
                 ..
@@ -2213,21 +2224,25 @@ impl<'a> Analyzer<'a> {
                     .or_else(|| self.infer_expr_ty_in(var_tys, active_locals, scrutinee));
                 let mut acc: Option<IrTy> = None;
                 for (idx, arm) in arms.iter().enumerate() {
-                    let arm_ty = if let Some(b) = &arm.binding {
-                        let bound_ty = scrut_ty
-                            .as_ref()
-                            .and_then(|st| match_arm_binding_ty(self.module, st, arm));
-                        let dot_prefix = format!("{b}.");
-                        let mut arm_tys = var_tys.clone();
-                        arm_tys.retain(|k, _| k != b && !k.starts_with(&dot_prefix));
-                        let mut arm_locals = active_locals.clone();
-                        arm_locals.insert(b.clone());
-                        if let Some(bt) = bound_ty {
-                            arm_tys.insert(b.clone(), bt);
+                    let arm_ty = match &arm.binding {
+                        Some(b)
+                            if !is_nested(var_tys)
+                                || matches!(&arm.expr, Expr::Ident(n, _) if n == b) =>
+                        {
+                            let payload = scrut_ty
+                                .as_ref()
+                                .and_then(|st| match_arm_binding_ty(self.module, st, arm));
+                            let mut arm_locals = active_locals.clone();
+                            arm_locals.insert(b.clone());
+                            let tys = bound_arm_tys(var_tys, b, payload);
+                            self.infer_arm_ty_in(&tys, &arm_locals, &arm.expr)
                         }
-                        self.infer_arm_ty_in(&arm_tys, &arm_locals, &arm.expr)
-                    } else {
-                        self.infer_arm_ty_in(var_tys, active_locals, &arm.expr)
+                        binding => {
+                            let is_local = |n: &str| active_locals.contains(n);
+                            let bound = binding.iter().map(String::as_str);
+                            let tys = enclosing_arm_tys(self.module, var_tys, is_local, bound);
+                            self.infer_arm_ty_in(&tys, active_locals, &arm.expr)
+                        }
                     };
                     acc = if idx == 0 {
                         arm_ty
@@ -2253,7 +2268,7 @@ impl<'a> Analyzer<'a> {
                         return None;
                     };
                     if body.len() == 1 {
-                        return self.infer_arm_ty_in(var_tys, active_locals, e);
+                        return self.infer_arm_ty_in(&nested_tys(var_tys), active_locals, e);
                     }
                     let mut arm_tys = var_tys.clone();
                     let mut arm_locals = active_locals.clone();
@@ -2274,7 +2289,7 @@ impl<'a> Analyzer<'a> {
                             }
                         }
                     }
-                    self.infer_arm_ty_in(&arm_tys, &arm_locals, e)
+                    self.infer_arm_ty_in(&nested_tys(&arm_tys), &arm_locals, e)
                 };
                 match (t_exit, e_exit) {
                     (true, true) => None,

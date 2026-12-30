@@ -15,8 +15,9 @@ use crate::domain::{
     is_signed_int_ir_ty, parse_int_builtin,
 };
 use crate::json_escape;
+use crate::nested::{enclosing_arm_tys, is_nested, nested_tys};
 use crate::scrub::scrub_secret_text;
-use srx_sn::frontend::{BinOp, Diagnostic, Expr, Stmt, UnOp};
+use srx_sn::frontend::{BinOp, Diagnostic, Expr, MatchArm, Stmt, UnOp};
 use srx_sn::ir::{ContractKind, FnIr, IrTy, ModuleIr, TargetProfile};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -548,8 +549,18 @@ impl<'a> SmtEmitter<'a> {
             }
             Expr::Unary { op: UnOp::Not, .. } => Some(IrTy::Bool),
             Expr::Unary {
+                op: UnOp::BitNot,
+                expr: inner,
+                ..
+            } if is_nested(&ctx.var_tys) => self.resolve_expr_ty(ctx, inner),
+            Expr::Unary {
                 op: UnOp::BitNot, ..
             } => Some(IrTy::U64),
+            Expr::Bin {
+                op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
+                lhs,
+                ..
+            } if is_nested(&ctx.var_tys) => self.resolve_expr_ty(ctx, lhs),
             Expr::Bin {
                 op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
                 ..
@@ -606,7 +617,8 @@ impl<'a> SmtEmitter<'a> {
                         return None;
                     };
                     if body.len() == 1 {
-                        return self.resolve_arm_ty(ctx, e);
+                        return self
+                            .resolve_arm_ty(&self.enclosing_arm_ctx(ctx, std::iter::empty()), e);
                     }
                     let mut arm_ctx = ctx.clone();
                     for stmt in &body[..body.len() - 1] {
@@ -634,6 +646,7 @@ impl<'a> SmtEmitter<'a> {
                             }
                         }
                     }
+                    arm_ctx.var_tys = nested_tys(&arm_ctx.var_tys);
                     self.resolve_arm_ty(&arm_ctx, e)
                 };
                 match (is_exit(then_body), is_exit(else_body)) {
@@ -656,23 +669,8 @@ impl<'a> SmtEmitter<'a> {
                 let scrut_ty = self.resolve_expr_ty(ctx, scrutinee);
                 let mut acc: Option<IrTy> = None;
                 for (idx, arm) in arms.iter().enumerate() {
-                    let arm_ty = if let Some(b) = &arm.binding {
-                        let mut arm_ctx = ctx.clone();
-                        arm_ctx.remove_prefix(b);
-                        arm_ctx.shadowed_names.insert(b.clone());
-                        if let Some(b_ty) = scrut_ty
-                            .as_ref()
-                            .and_then(|st| match_arm_binding_ty(self.module, st, arm))
-                        {
-                            arm_ctx.var_tys.insert(b.clone(), b_ty.clone());
-                            if let Some(sort) = SmtSort::from_ir_ty(unwrap_ref_ty(&b_ty)) {
-                                arm_ctx.ssa.insert(b.clone(), (b.clone(), sort));
-                            }
-                        }
-                        self.resolve_arm_ty(&arm_ctx, &arm.expr)
-                    } else {
-                        self.resolve_arm_ty(ctx, &arm.expr)
-                    };
+                    let arm_ctx = self.match_arm_ctx(ctx, scrut_ty.as_ref(), arm);
+                    let arm_ty = self.resolve_arm_ty(&arm_ctx, &arm.expr);
                     acc = if idx == 0 {
                         arm_ty
                     } else {
@@ -701,10 +699,12 @@ impl<'a> SmtEmitter<'a> {
             Expr::StructLit { name, .. } => Some(IrTy::Named(name.clone())),
             Expr::ArrayLit(items, _) => items
                 .first()
-                .and_then(|e| self.resolve_expr_ty(ctx, e))
+                .and_then(|e| {
+                    self.resolve_expr_ty(&self.enclosing_arm_ctx(ctx, std::iter::empty()), e)
+                })
                 .map(|el| IrTy::Array(Box::new(el), items.len())),
             Expr::ArrayRepeat { value, len, .. } => self
-                .resolve_expr_ty(ctx, value)
+                .resolve_expr_ty(&self.enclosing_arm_ctx(ctx, std::iter::empty()), value)
                 .map(|el| IrTy::Array(Box::new(el), *len)),
             Expr::Index { target, .. } => {
                 let tgt = self.resolve_expr_ty(ctx, target)?;
@@ -963,7 +963,8 @@ impl<'a> SmtEmitter<'a> {
                         return None;
                     };
                     if body.len() == 1 {
-                        return self.infer_arm_sort(ctx, e);
+                        return self
+                            .infer_arm_sort(&self.enclosing_arm_ctx(ctx, std::iter::empty()), e);
                     }
                     let mut arm_ctx = ctx.clone();
                     for stmt in &body[..body.len() - 1] {
@@ -991,6 +992,7 @@ impl<'a> SmtEmitter<'a> {
                             }
                         }
                     }
+                    arm_ctx.var_tys = nested_tys(&arm_ctx.var_tys);
                     self.infer_arm_sort(&arm_ctx, e)
                 };
                 match (is_exit(then_body), is_exit(else_body)) {
@@ -1009,23 +1011,8 @@ impl<'a> SmtEmitter<'a> {
                 let scrut_ty = self.resolve_expr_ty(ctx, scrutinee);
                 let mut acc: Option<SmtSort> = None;
                 for (idx, arm) in arms.iter().enumerate() {
-                    let arm_sort = if let Some(b) = &arm.binding {
-                        let mut arm_ctx = ctx.clone();
-                        arm_ctx.remove_prefix(b);
-                        arm_ctx.shadowed_names.insert(b.clone());
-                        if let Some(b_ty) = scrut_ty
-                            .as_ref()
-                            .and_then(|st| match_arm_binding_ty(self.module, st, arm))
-                        {
-                            arm_ctx.var_tys.insert(b.clone(), b_ty.clone());
-                            if let Some(sort) = SmtSort::from_ir_ty(unwrap_ref_ty(&b_ty)) {
-                                arm_ctx.ssa.insert(b.clone(), (b.clone(), sort));
-                            }
-                        }
-                        self.infer_arm_sort(&arm_ctx, &arm.expr)
-                    } else {
-                        self.infer_arm_sort(ctx, &arm.expr)
-                    };
+                    let arm_ctx = self.match_arm_ctx(ctx, scrut_ty.as_ref(), arm);
+                    let arm_sort = self.infer_arm_sort(&arm_ctx, &arm.expr);
                     acc = if idx == 0 {
                         arm_sort
                     } else {
@@ -1062,6 +1049,46 @@ impl<'a> SmtEmitter<'a> {
                 ..
             } => self.infer_c11_raw_sort(ctx, lhs),
             _ => self.infer_expr_sort(ctx, expr),
+        }
+    }
+
+    /// The context the emitter types an arm value in. See [`enclosing_arm_tys`].
+    fn enclosing_arm_ctx<'n>(&self, ctx: &FnCtx, bound: impl Iterator<Item = &'n str>) -> FnCtx {
+        let mut arm_ctx = ctx.clone();
+        let is_local = |n: &str| ctx.ssa.contains_key(n) || ctx.shadowed_names.contains(n);
+        for (name, ty) in enclosing_arm_tys(self.module, &ctx.var_tys, is_local, bound) {
+            if ctx.var_tys.contains_key(&name) || ctx.ssa.contains_key(&name) {
+                continue;
+            }
+            if let Some(sort) = SmtSort::from_ir_ty(&ty) {
+                arm_ctx.ssa.insert(name.clone(), (name.clone(), sort));
+            }
+            arm_ctx.var_tys.insert(name, ty);
+        }
+        arm_ctx
+    }
+
+    /// The context the emitter types one `match` arm value in.
+    fn match_arm_ctx(&self, ctx: &FnCtx, scrut_ty: Option<&IrTy>, arm: &MatchArm) -> FnCtx {
+        match &arm.binding {
+            Some(b)
+                if !is_nested(&ctx.var_tys) || matches!(&arm.expr, Expr::Ident(n, _) if n == b) =>
+            {
+                let mut arm_ctx = ctx.clone();
+                arm_ctx.var_tys = nested_tys(&ctx.var_tys);
+                arm_ctx.remove_prefix(b);
+                arm_ctx.shadowed_names.insert(b.clone());
+                if let Some(b_ty) =
+                    scrut_ty.and_then(|st| match_arm_binding_ty(self.module, st, arm))
+                {
+                    if let Some(sort) = SmtSort::from_ir_ty(unwrap_ref_ty(&b_ty)) {
+                        arm_ctx.ssa.insert(b.clone(), (b.clone(), sort));
+                    }
+                    arm_ctx.var_tys.insert(b.clone(), b_ty);
+                }
+                arm_ctx
+            }
+            binding => self.enclosing_arm_ctx(ctx, binding.iter().map(String::as_str)),
         }
     }
 
