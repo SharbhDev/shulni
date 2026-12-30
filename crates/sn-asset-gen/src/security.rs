@@ -315,6 +315,23 @@ pub fn validate_safe_rel_path(rel: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn validate_cli_path_components(path: &Path) -> Result<(), String> {
+    for comp in path.components() {
+        if let std::path::Component::Normal(raw_seg) = comp {
+            let seg = raw_seg
+                .to_str()
+                .ok_or_else(|| "CLI path component must be valid UTF-8.".to_owned())?;
+            if seg.ends_with(' ') || seg.ends_with('.') {
+                return Err(format!("Trailing dot or space rejected: '{seg}'."));
+            }
+            if is_windows_reserved_device_name(seg) {
+                return Err(format!("Reserved Windows device name rejected: '{seg}'."));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn is_system_root_symlink(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {

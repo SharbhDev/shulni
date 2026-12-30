@@ -33,12 +33,12 @@ pub fn parse_args(raw_args: &[OsString]) -> Result<CliArgs, String> {
     let mut manifest_path: Option<PathBuf> = None;
 
     for raw in raw_args {
+        if raw.as_encoded_bytes().len() > MAX_CLI_ARG_BYTES {
+            return Err("CLI argument exceeds maximum byte length.".to_owned());
+        }
         let arg = raw
             .to_str()
             .ok_or_else(|| "CLI argument must be valid UTF-8.".to_owned())?;
-        if arg.len() > MAX_CLI_ARG_BYTES {
-            return Err("CLI argument exceeds maximum byte length.".to_owned());
-        }
         if has_control_or_invisible(arg) {
             return Err(
                 "CLI argument contains forbidden control or invisible characters.".to_owned(),
@@ -46,6 +46,9 @@ pub fn parse_args(raw_args: &[OsString]) -> Result<CliArgs, String> {
         }
         match arg {
             "-h" | "--help" => {
+                if raw_args.len() != 1 {
+                    return Err(format!("Unexpected arguments alongside '{arg}'."));
+                }
                 help = true;
             }
             "--check" => {
@@ -64,7 +67,9 @@ pub fn parse_args(raw_args: &[OsString]) -> Result<CliArgs, String> {
                 if manifest_path.is_some() {
                     return Err("Expected exactly one <manifest-path> argument.".to_owned());
                 }
-                manifest_path = Some(PathBuf::from(path));
+                let p = PathBuf::from(path);
+                security::validate_cli_path_components(&p)?;
+                manifest_path = Some(p);
             }
         }
     }
@@ -135,6 +140,52 @@ mod tests {
         assert!(!ok.help);
         assert!(ok.check_only);
         assert_eq!(ok.manifest_path, Some(PathBuf::from("sn.assets.toml")));
+
+        let help_ok = parse_args(&[OsString::from("--help")])?;
+        assert!(help_ok.help);
+        assert!(!help_ok.check_only);
+        assert!(help_ok.manifest_path.is_none());
+
+        for bad_help in [
+            vec![OsString::from("--help"), OsString::from("--check")],
+            vec![OsString::from("--help"), OsString::from("sn.assets.toml")],
+            vec![OsString::from("--help"), OsString::from("--help")],
+        ] {
+            assert!(
+                parse_args(&bad_help).is_err(),
+                "expected rejection for {bad_help:?}"
+            );
+        }
+
+        for bad_path in [
+            "CON.toml",
+            "CONIN$.toml",
+            "CONOUT$.toml",
+            "COM0.toml",
+            "LPT0.toml",
+            "dir/CON .toml",
+            "dir/sn.assets.toml.",
+            "dir /sn.assets.toml",
+        ] {
+            assert!(
+                parse_args(&[OsString::from(bad_path)]).is_err(),
+                "expected rejection for manifest path {bad_path:?}"
+            );
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt as _;
+            let mut oversized_invalid = vec![b'x'; MAX_CLI_ARG_BYTES + 1];
+            oversized_invalid.push(0xff);
+            let err = parse_args(&[OsString::from_vec(oversized_invalid)])
+                .err()
+                .unwrap_or_default();
+            assert!(
+                err.contains("maximum byte length"),
+                "unexpected error: {err}"
+            );
+        }
         Ok(())
     }
 }

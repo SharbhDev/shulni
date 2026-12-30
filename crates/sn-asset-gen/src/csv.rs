@@ -209,7 +209,10 @@ fn parse_col_type(raw: &str, path: &str) -> Result<ColType, Diagnostic> {
         other => {
             if let Some(inner) = other.strip_prefix("[U8;").and_then(|s| s.strip_suffix(']')) {
                 let k_str = inner.trim();
-                if !k_str.is_empty() && k_str.bytes().all(|b| b.is_ascii_digit()) {
+                if !k_str.is_empty()
+                    && k_str.bytes().all(|b| b.is_ascii_digit())
+                    && !(k_str.len() > 1 && k_str.starts_with('0'))
+                {
                     let k = k_str.parse::<usize>().map_err(|_| {
                         Diagnostic::invalid_spec(path, format!("Invalid [U8; K] length '{k_str}'."))
                     })?;
@@ -296,7 +299,10 @@ fn format_cell(field: &CsvField, ty: ColType, path: &str) -> Result<String, Diag
     }
     match ty {
         ColType::U32 => {
-            if field.value.is_empty() || !field.value.bytes().all(|b| b.is_ascii_digit()) {
+            if field.value.is_empty()
+                || !field.value.bytes().all(|b| b.is_ascii_digit())
+                || (field.value.len() > 1 && field.value.starts_with('0'))
+            {
                 return Err(Diagnostic::invalid_spec(
                     path,
                     format!("Invalid U32 CSV cell '{}'.", field.value),
@@ -312,7 +318,11 @@ fn format_cell(field: &CsvField, ty: ColType, path: &str) -> Result<String, Diag
         }
         ColType::I64 => {
             let digits = field.value.strip_prefix('-').unwrap_or(&field.value);
-            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            if digits.is_empty()
+                || !digits.bytes().all(|b| b.is_ascii_digit())
+                || (digits.len() > 1 && digits.starts_with('0'))
+                || field.value == "-0"
+            {
                 return Err(Diagnostic::invalid_spec(
                     path,
                     format!("Invalid I64 CSV cell '{}'.", field.value),
@@ -571,5 +581,25 @@ mod tests {
                 .map(|d| d.code),
             Some(DiagCode::AssetSecretLeak)
         );
+    }
+
+    #[test]
+    fn rejects_leading_zeros_and_negative_zero_in_csv_ints() {
+        for bad in [
+            b"tag:[U8; 04]\n\"a\"\n".as_slice(),
+            b"id:U32\n01\n".as_slice(),
+            b"id:U32\n00\n".as_slice(),
+            b"delta:I64\n01\n".as_slice(),
+            b"delta:I64\n-01\n".as_slice(),
+            b"delta:I64\n-0\n".as_slice(),
+        ] {
+            assert_eq!(
+                lower_csv(&spec(256), bad).err().map(|d| d.code),
+                Some(DiagCode::AssetInvalidSpec),
+                "expected AssetInvalidSpec for {:?}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+        assert!(lower_csv(&spec(256), b"id:U32,delta:I64\n0,0\n").is_ok());
     }
 }
