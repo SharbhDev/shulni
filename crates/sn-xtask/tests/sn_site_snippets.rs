@@ -1,101 +1,99 @@
+//! Each Compiler Studio preset that `sn-site` ships does what its label says.
+
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const EXPECTED_PANELS: &[(&str, &str)] = &[
-    (
-        "eff-panel-pure",
-        "pub fn add(a: I32, b: I32) -&gt; I32 ! {{}}",
-    ),
-    (
-        "eff-panel-io",
-        "pub fn dispatch_batch(rounds: U32, seed: U64) -&gt; U64 ! {{Io, Timer}}",
-    ),
-    (
-        "eff-panel-arena",
-        "pub fn vault_keygen_handle(v: &amp;mut McuVault8, suite: CryptoSuite, task_id: U32) -&gt; Result&lt;Handle&lt;U64&gt;, CryptoError&gt; ! {{Alloc}}",
-    ),
-    (
-        "eff-panel-secret",
-        "pub fn vault_authorize_sign(v: &amp;McuVault8, handle: Handle&lt;U64&gt;, suite: CryptoSuite) -&gt; Result&lt;U32, CryptoError&gt; ! {{PqcSign}}",
-    ),
-];
+const PRESETS: usize = 8;
 
-fn unescape_format_html(raw: &str) -> String {
-    raw.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("{{", "{")
-        .replace("}}", "}")
-}
-
-fn repo_root() -> PathBuf {
+fn repo_root() -> Result<PathBuf, String> {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .and_then(|p| p.parent())
+        .and_then(Path::parent)
         .map(PathBuf::from)
-        .unwrap_or_else(|| panic!("sn-xtask manifest must sit at crates/sn-xtask"))
+        .ok_or_else(|| "sn-xtask manifest must sit at crates/sn-xtask".to_owned())
+}
+
+fn unescape_html(raw: &str) -> String {
+    [
+        ("&gt;", ">"),
+        ("&lt;", "<"),
+        ("&#123;", "{"),
+        ("&#125;", "}"),
+        ("&#10;", "\n"),
+        ("&amp;", "&"),
+    ]
+    .iter()
+    .fold(raw.to_owned(), |text, (from, to)| text.replace(from, to))
+}
+
+/// Returns the `(label, source)` pair of each `<option data-sn>` in `routes.rs`.
+fn presets(routes: &str) -> Result<Vec<(String, String)>, String> {
+    routes
+        .split("data-sn=\\\"")
+        .skip(1)
+        .map(|chunk| {
+            let (source, rest) = chunk.split_once("\\\"").ok_or("unterminated data-sn")?;
+            let (_, rest) = rest.split_once('>').ok_or("unterminated <option>")?;
+            let (label, _) = rest.split_once("</option>").ok_or("missing </option>")?;
+            Ok((unescape_html(label), unescape_html(source)))
+        })
+        .collect()
+}
+
+/// Runs `srx-sn` and returns its exit state with both output streams.
+fn srx_sn(root: &Path, args: &[&str]) -> Result<(bool, String), String> {
+    let output = Command::new("cargo")
+        .current_dir(root)
+        .args(["run", "-q", "--manifest-path", "crates/srx-sn/Cargo.toml"])
+        .arg("--")
+        .args(args)
+        .output()
+        .map_err(|e| format!("run srx-sn {args:?}: {e}"))?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok((output.status.success(), text))
 }
 
 #[test]
-fn sn_site_eff_panel_snippets_pass_srx_sn_check() {
-    let root = repo_root();
-    let routes_rs = fs::read_to_string(root.join("crates/sn-site/src/routes.rs"))
-        .unwrap_or_else(|e| panic!("read sn-site routes.rs: {e}"));
+fn sn_site_studio_presets_behave_as_labelled() -> Result<(), String> {
+    let root = repo_root()?;
+    let routes = fs::read_to_string(root.join("crates/sn-site/src/routes.rs"))
+        .map_err(|e| format!("read sn-site routes.rs: {e}"))?;
+    let presets = presets(&routes)?;
+    assert_eq!(presets.len(), PRESETS, "studio preset count changed");
 
-    let mut sigs = Vec::with_capacity(EXPECTED_PANELS.len());
-    for &(class_name, expected_sig) in EXPECTED_PANELS {
-        let marker = format!("class=\\\"eff-panel {class_name}\\\"");
-        let idx = routes_rs
-            .find(&marker)
-            .unwrap_or_else(|| panic!("missing {class_name} in sn-site/src/routes.rs"));
-        let window = &routes_rs[idx..(idx + 320).min(routes_rs.len())];
-        assert!(
-            window.contains(expected_sig),
-            "{class_name} missing canonical signature '{expected_sig}' in sn-site/src/routes.rs"
-        );
-        sigs.push(unescape_format_html(expected_sig));
+    let tmp = std::env::temp_dir().join(format!("sn-site-presets-{}", std::process::id()));
+    for (index, (label, source)) in presets.iter().enumerate() {
+        let dir = tmp.join(index.to_string());
+        fs::create_dir_all(&dir).map_err(|e| format!("create {dir:?}: {e}"))?;
+        let file = dir.join("preset.sn");
+        fs::write(&file, source).map_err(|e| format!("write {file:?}: {e}"))?;
+        let file = file.to_string_lossy().into_owned();
+        let out = dir.join("out").to_string_lossy().into_owned();
+        let abi = dir.join("abi").to_string_lossy().into_owned();
+        let emit = ["emit-c11", &file, "--out-dir", &out, "--abi-dir", &abi];
+
+        if let Some(code) = label.strip_prefix("Reject: ") {
+            // `check` names front-end codes; a backend rejection appears at emission.
+            let (mut ok, mut text) = srx_sn(&root, &["check", &file])?;
+            if ok {
+                (ok, text) = srx_sn(&root, &emit)?;
+            }
+            assert!(!ok && text.contains(code), "{label}: {text}");
+        } else {
+            if label.starts_with("Mechanical Fix") {
+                let (ok, text) = srx_sn(&root, &["check", &file])?;
+                assert!(!ok, "{label} needs no fix: {text}");
+                let (ok, text) = srx_sn(&root, &["fix", &file])?;
+                assert!(ok, "{label}: {text}");
+            }
+            let (ok, text) = srx_sn(&root, &emit)?;
+            assert!(ok, "{label}: {text}");
+        }
     }
-
-    let module = format!(
-        "enum CryptoSuite {{ Ed25519 }}\n\
-enum CryptoError {{ Denied }}\n\
-struct McuVault8 {{ active_keys: U32 }}\n\
-\n\
-{} {{\n    return a + b;\n}}\n\
-\n\
-{} {{\n    return seed;\n}}\n\
-\n\
-{} {{\n    let _ = v.active_keys;\n    let _ = suite;\n    let _ = task_id;\n    return Err(CryptoError::Denied);\n}}\n\
-\n\
-{} {{\n    let _ = suite;\n    let _ = handle;\n    return Ok(v.active_keys);\n}}\n",
-        sigs[0], sigs[1], sigs[2], sigs[3]
-    );
-
-    let tmp_path = std::env::temp_dir().join(format!("sn-site-snippets-{}.sn", std::process::id()));
-    fs::write(&tmp_path, &module).unwrap_or_else(|e| panic!("write temp .sn: {e}"));
-
-    let output = Command::new("cargo")
-        .current_dir(&root)
-        .args([
-            "run",
-            "--manifest-path",
-            "crates/srx-sn/Cargo.toml",
-            "--",
-            "check",
-        ])
-        .arg(&tmp_path)
-        .output()
-        .unwrap_or_else(|e| panic!("run srx-sn check: {e}"));
-
-    let _ = fs::remove_file(&tmp_path);
-
-    if !output.status.success() {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        panic!(
-            "srx-sn check failed ({}):\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}\nMODULE:\n{module}",
-            output.status
-        );
-    }
+    fs::remove_dir_all(&tmp).map_err(|e| format!("remove {tmp:?}: {e}"))
 }
