@@ -1,0 +1,11 @@
+schema_version: 1
+repo_id: shulni
+worktree_prefix: shulni
+landing_mode: direct-main
+hooks_path: .githooks
+xtask:
+  binary: sn-xtask
+  manifest_path: crates/sn-xtask/Cargo.toml
+  source_paths:
+    - crates/sn-xtask
+    - Cargo.lock

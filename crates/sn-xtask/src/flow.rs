@@ -20,7 +20,7 @@ const SRX_FLOW_BIN_NAME: &str = "srx-flow.exe";
 #[cfg(not(windows))]
 const SRX_FLOW_BIN_NAME: &str = "srx-flow";
 
-const INSTALL_HINT: &str = "Install canonical srx-flow: cargo install --path crates/srx-flow --locked --force --root ~/.local";
+const INSTALL_HINT: &str = "Install canonical srx-flow: cargo install --path tools/srx-flow --locked --force --root ~/.local";
 
 const VALUE_FLAGS: &[&str] = &[
     "--body",
@@ -53,6 +53,9 @@ const VALUE_FLAGS: &[&str] = &[
     "--max-diff-bytes",
     "--runtime",
     "--session",
+    "--wait",
+    "--ref",
+    "--mode",
 ];
 
 fn is_unsafe_control_or_bidi(c: char) -> bool {
@@ -414,7 +417,7 @@ pub fn should_append_repo(args: &[String]) -> bool {
     };
     if matches!(
         first,
-        "-h" | "--help" | "help" | "-V" | "--version" | "check-ref-tx"
+        "-h" | "--help" | "help" | "-V" | "--version" | "check-ref-tx" | "cargo" | "xtask"
     ) {
         return false;
     }
@@ -508,6 +511,8 @@ mod tests {
         assert!(!should_append_repo(&s(&["--version"])));
         assert!(!should_append_repo(&s(&["issue", "--help"])));
         assert!(!should_append_repo(&s(&["check-ref-tx", "prepared"])));
+        assert!(!should_append_repo(&s(&["cargo", "check"])));
+        assert!(!should_append_repo(&s(&["xtask", "docs", "check"])));
         assert!(!should_append_repo(&s(&["report", "schema", "bug"])));
         assert!(!should_append_repo(&s(&[
             "issue", "fetch", "--repo", "/tmp/x"
