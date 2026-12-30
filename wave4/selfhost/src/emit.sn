@@ -2971,7 +2971,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                 continue
             }
             if uk == EX_BIN {
-                if sp + 5 <= 768 {
+                if sp + 6 <= 768 {
                     let blhs = a.ex_lhs[val]
                     let brhs = a.ex_rhs[val]
                     let bop = a.ex_op[val]
@@ -3065,19 +3065,39 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                             put_trap_bin_call_pfx(o, trap_fn)
                             tags[sp] = 1
                             vals[sp] = 41
-                            tags[sp + 1] = rtag
-                            vals[sp + 1] = brhs
-                            b_ln[sp + 1] = cur_bln
-                            b_h[sp + 1] = cur_bh
-                            b_sc[sp + 1] = cur_bsc
-                            tags[sp + 2] = 3
-                            vals[sp + 2] = 0
-                            tags[sp + 3] = ltag
-                            vals[sp + 3] = blhs
-                            b_ln[sp + 3] = cur_bln
-                            b_h[sp + 3] = cur_bh
-                            b_sc[sp + 3] = cur_bsc
-                            sp += 4
+                            if trap_fn == 7 && rhs_s {
+                                tags[sp + 1] = 1
+                                vals[sp + 1] = 41
+                                tags[sp + 2] = rtag
+                                vals[sp + 2] = brhs
+                                b_ln[sp + 2] = cur_bln
+                                b_h[sp + 2] = cur_bh
+                                b_sc[sp + 2] = cur_bsc
+                                tags[sp + 3] = 36
+                                vals[sp + 3] = 0
+                                tags[sp + 4] = 3
+                                vals[sp + 4] = 0
+                                tags[sp + 5] = ltag
+                                vals[sp + 5] = blhs
+                                b_ln[sp + 5] = cur_bln
+                                b_h[sp + 5] = cur_bh
+                                b_sc[sp + 5] = cur_bsc
+                                sp += 6
+                            } else {
+                                tags[sp + 1] = rtag
+                                vals[sp + 1] = brhs
+                                b_ln[sp + 1] = cur_bln
+                                b_h[sp + 1] = cur_bh
+                                b_sc[sp + 1] = cur_bsc
+                                tags[sp + 2] = 3
+                                vals[sp + 2] = 0
+                                tags[sp + 3] = ltag
+                                vals[sp + 3] = blhs
+                                b_ln[sp + 3] = cur_bln
+                                b_h[sp + 3] = cur_bh
+                                b_sc[sp + 3] = cur_bsc
+                                sp += 4
+                            }
                             continue
                         }
                     }
