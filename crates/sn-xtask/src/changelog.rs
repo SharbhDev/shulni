@@ -1,8 +1,8 @@
 //! `CHANGELOG.d/` fragment validation and deterministic folding into `CHANGELOG.md`.
 
 use crate::{
-    collect_files_with_ext, read_regular_utf8_capped, read_version, reject_symlink_or_nonfile,
-    write_atomic_nofollow,
+    collect_files_with_ext, is_real_dir, read_regular_utf8_capped, read_version,
+    reject_symlink_ancestors, reject_symlink_or_nonfile, write_atomic_nofollow,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -16,10 +16,6 @@ fn is_real_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
 }
 
-fn is_real_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
-}
-
 fn is_forbidden_fragment_char(ch: char) -> bool {
     (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')) || crate::is_invisible_or_bidi(ch)
 }
@@ -27,6 +23,7 @@ fn is_forbidden_fragment_char(ch: char) -> bool {
 pub fn check(repo_root: &Path) -> Result<(), String> {
     let version = read_version(repo_root)?;
     let dir = repo_root.join("CHANGELOG.d");
+    reject_symlink_ancestors(&dir)?;
     if !is_real_dir(&dir) {
         return Err("CHANGELOG.d must be a regular non-symlink directory.".to_owned());
     }
@@ -43,7 +40,11 @@ pub fn check(repo_root: &Path) -> Result<(), String> {
         let text = read_regular_utf8_capped(&changelog_path, MAX_CHANGELOG_BYTES)
             .map_err(|e| format!("Failed reading CHANGELOG.md: {e}"))?;
         let ver_header = format!("## [{version}]");
-        if !text.contains(&ver_header) && !text.contains("## [Unreleased]") {
+        let has_heading = text.lines().any(|line| {
+            let t = line.trim();
+            t == "## [Unreleased]" || t.starts_with(&ver_header)
+        });
+        if !has_heading {
             errors.push(format!(
                 "CHANGELOG.md must contain '{ver_header}' or '## [Unreleased]'."
             ));
@@ -85,6 +86,7 @@ pub fn check(repo_root: &Path) -> Result<(), String> {
 
 pub fn fold(repo_root: &Path) -> Result<(), String> {
     let dir = repo_root.join("CHANGELOG.d");
+    reject_symlink_ancestors(&dir)?;
     if !is_real_dir(&dir) {
         return Err("CHANGELOG.d must be a regular non-symlink directory.".to_owned());
     }
@@ -164,6 +166,9 @@ pub fn fold(repo_root: &Path) -> Result<(), String> {
     write_atomic_nofollow(&changelog_path, updated.as_bytes())
         .map_err(|e| format!("Failed writing CHANGELOG.md: {e}"))?;
     for path in &fragments {
+        if let Some(parent) = path.parent() {
+            reject_symlink_ancestors(parent)?;
+        }
         reject_symlink_or_nonfile(path)?;
         fs::remove_file(path)
             .map_err(|e| format!("Failed removing folded fragment '{}': {e}", path.display()))?;
@@ -387,5 +392,36 @@ mod tests {
             assert!(check(&dir).is_err());
             let _ = fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn check_rejects_prose_only_unreleased_and_symlink_ancestor() {
+        let dir = temp_dir("prose-check");
+        assert!(fs::write(dir.join("VERSION"), "0.1.0\n").is_ok());
+        assert!(
+            fs::write(
+                dir.join("CHANGELOG.md"),
+                "# Changelog\n\nSee `## [Unreleased]` notes later.\n"
+            )
+            .is_ok()
+        );
+        assert!(fs::write(dir.join("CHANGELOG.d/README.md"), "# Fragments\n").is_ok());
+        assert!(check(&dir).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let real_root = dir.join("real_root");
+            assert!(fs::create_dir_all(real_root.join("CHANGELOG.d")).is_ok());
+            assert!(fs::write(real_root.join("VERSION"), "0.1.0\n").is_ok());
+            assert!(fs::write(real_root.join("CHANGELOG.md"), "## [Unreleased]\n").is_ok());
+            assert!(fs::write(real_root.join("CHANGELOG.d/README.md"), "# Fragments\n").is_ok());
+            let link_root = dir.join("link_root");
+            assert!(symlink(&real_root, &link_root).is_ok());
+            assert!(check(&link_root).is_err());
+            assert!(fold(&link_root).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

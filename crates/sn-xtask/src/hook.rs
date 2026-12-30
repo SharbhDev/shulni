@@ -7,6 +7,40 @@ const MAX_COMMIT_MSG_BYTES: u64 = 256 * 1024;
 
 pub const HOOK_NAMES: &[&str] = &["pre-commit", "commit-msg"];
 
+#[cfg(unix)]
+fn chmod_hooks_nofollow(hooks_dir: &Path) -> Result<(), String> {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    crate::reject_symlink_ancestors(hooks_dir)?;
+    if !crate::is_real_dir(hooks_dir) {
+        return Err(format!(
+            "Hooks directory '{}' must be a regular non-symlink directory.",
+            hooks_dir.display()
+        ));
+    }
+    for name in HOOK_NAMES {
+        let path = hooks_dir.join(name);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                    return Err(format!(
+                        "Refusing symlink or non-regular hook '{}'.",
+                        path.display()
+                    ));
+                }
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+                    .map_err(|e| format!("Cannot chmod 0755 {}: {e}", path.display()))?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                return Err(format!("Failed inspecting hook '{}': {e}", path.display()));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn install_hooks(repo_root: &Path) -> Result<(), String> {
     // Submodule `.git` is a pointer file, not a directory; set core.hooksPath cleanly.
     let status = Command::new("git")
@@ -18,19 +52,7 @@ pub fn install_hooks(repo_root: &Path) -> Result<(), String> {
         return Err(format!("git config core.hooksPath exited with {status}."));
     }
     #[cfg(unix)]
-    {
-        use std::fs;
-        use std::os::unix::fs::PermissionsExt;
-        for name in HOOK_NAMES {
-            let path = repo_root.join(".githooks").join(name);
-            if fs::symlink_metadata(&path)
-                .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
-            {
-                fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
-                    .map_err(|e| format!("Cannot chmod 0755 {}: {e}", path.display()))?;
-            }
-        }
-    }
+    chmod_hooks_nofollow(&repo_root.join(".githooks"))?;
     println!("OK: configured core.hooksPath = .githooks.");
     Ok(())
 }
@@ -360,5 +382,51 @@ mod tests {
         let facts_only = select_pre_commit_checks(&[".srx/reference-facts.yaml".to_owned()]);
         assert!(facts_only.docs);
         assert!(!facts_only.fmt);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn chmod_hooks_nofollow_checks_real_dir_and_rejects_symlinks() -> Result<(), String> {
+        use std::fs;
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sn-xtask-hook-chmod-{}-{nanos}",
+            std::process::id()
+        ));
+        let real_hooks = dir.join("real_hooks");
+        fs::create_dir_all(&real_hooks).map_err(|e| e.to_string())?;
+        let pre_commit = real_hooks.join("pre-commit");
+        let commit_msg = real_hooks.join("commit-msg");
+        fs::write(&pre_commit, "#!/bin/sh\n").map_err(|e| e.to_string())?;
+        fs::write(&commit_msg, "#!/bin/sh\n").map_err(|e| e.to_string())?;
+        fs::set_permissions(&pre_commit, fs::Permissions::from_mode(0o644))
+            .map_err(|e| e.to_string())?;
+        fs::set_permissions(&commit_msg, fs::Permissions::from_mode(0o644))
+            .map_err(|e| e.to_string())?;
+
+        super::chmod_hooks_nofollow(&real_hooks)?;
+        let mode = fs::metadata(&pre_commit)
+            .map_err(|e| e.to_string())?
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o755);
+
+        let link_hooks = dir.join("link_hooks");
+        symlink(&real_hooks, &link_hooks).map_err(|e| e.to_string())?;
+        assert!(super::chmod_hooks_nofollow(&link_hooks).is_err());
+
+        let sym_hook_dir = dir.join("sym_hook_dir");
+        fs::create_dir_all(&sym_hook_dir).map_err(|e| e.to_string())?;
+        symlink(&pre_commit, sym_hook_dir.join("pre-commit")).map_err(|e| e.to_string())?;
+        assert!(super::chmod_hooks_nofollow(&sym_hook_dir).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

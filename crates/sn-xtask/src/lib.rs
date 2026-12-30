@@ -783,12 +783,16 @@ pub fn detect_repo_root() -> Result<PathBuf, String> {
 /// Collect files with a given extension recursively in deterministic sorted order.
 pub fn collect_files_with_ext(dir: &Path, ext: &str) -> Result<Vec<PathBuf>, String> {
     let mut out = Vec::new();
+    reject_symlink_ancestors(dir)?;
     let dir_meta = match fs::symlink_metadata(dir) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
         Err(e) => return Err(format!("Failed inspecting dir '{}': {e}", dir.display())),
     };
-    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+    if dir_meta.file_type().is_symlink() {
+        return Err(format!("Refusing symlink directory '{}'", dir.display()));
+    }
+    if !dir_meta.file_type().is_dir() {
         return Ok(out);
     }
     let mut visited = 0usize;
@@ -885,6 +889,18 @@ mod lib_hardening_tests {
 
             let _ = symlink(&outside, dir.join("sym.md"));
             assert_eq!(collect_files_with_ext(&dir, "md").map(|v| v.len()), Ok(1));
+
+            let real_sub = dir.join("real_sub");
+            let _ = fs::create_dir_all(real_sub.join("inner"));
+            let _ = fs::write(real_sub.join("inner/doc.md"), "# doc\n");
+            let link_sub = dir.join("link_sub");
+            let _ = symlink(&real_sub, &link_sub);
+            assert!(collect_files_with_ext(&link_sub, "md").is_err());
+            assert!(collect_files_with_ext(&link_sub.join("inner"), "md").is_err());
+            assert_eq!(
+                collect_files_with_ext(&real_sub.join("missing"), "md"),
+                Ok(Vec::new())
+            );
         }
 
         let _ = fs::remove_dir_all(&dir);
