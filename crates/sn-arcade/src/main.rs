@@ -292,6 +292,10 @@ fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&tmp);
         return Err(err);
     }
+    if let Err(err) = reject_symlink_dir(parent) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
     if let Err(err) = fs::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(err);
@@ -603,12 +607,51 @@ fn collect_cli_args<I: IntoIterator<Item = std::ffi::OsString>>(
         if args.len() >= MAX_CLI_ARGS {
             return Err(format!("Too many CLI arguments (max {MAX_CLI_ARGS})."));
         }
+        if item.len() > MAX_CLI_ARG_BYTES {
+            return Err(format!(
+                "CLI argument exceeds {MAX_CLI_ARG_BYTES} byte limit."
+            ));
+        }
         let s = item
             .into_string()
             .map_err(|_| "CLI arguments must be valid UTF-8.".to_owned())?;
         args.push(s);
     }
     Ok(args)
+}
+
+fn is_windows_reserved_device_name(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg).trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
+            | "COM0"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT0"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
 }
 
 fn validate_out_path(val: &str) -> Result<PathBuf, String> {
@@ -626,6 +669,20 @@ fn validate_out_path(val: &str) -> Result<PathBuf, String> {
     let path = PathBuf::from(val);
     if path.file_name().is_none() {
         return Err("--out path must name a file.".to_owned());
+    }
+    for comp in path.components() {
+        if let std::path::Component::Normal(os) = comp
+            && let Some(seg) = os.to_str()
+            && (seg.contains(':')
+                || seg.ends_with('.')
+                || seg.ends_with(' ')
+                || is_windows_reserved_device_name(seg))
+        {
+            return Err(
+                "--out path contains an unsafe Windows device name, ADS colon, or trailing dot/space."
+                    .to_owned(),
+            );
+        }
     }
     Ok(path)
 }
@@ -837,10 +894,28 @@ mod tests {
         }
 
         let oversized = "a".repeat(MAX_CLI_ARG_BYTES + 1);
+        assert!(collect_cli_args(vec![std::ffi::OsString::from(&oversized)]).is_err());
         assert!(validate_out_path(&oversized).is_err());
         assert!(validate_out_path("dir/").is_err());
         assert!(validate_out_path("..").is_err());
         assert!(validate_out_path("a\u{FFF9}.js").is_err());
+        for bad in [
+            "CON",
+            "CONIN$",
+            "CONOUT$.js",
+            "COM0",
+            "LPT0",
+            "con .js",
+            "dir/aux.js",
+            "out.js:stream",
+            "dir/boot.js.",
+            "dir/boot.js ",
+        ] {
+            assert!(
+                validate_out_path(bad).is_err(),
+                "expected validate_out_path to reject {bad:?}"
+            );
+        }
 
         let raw = "a\x1b[31m\x1b]0;t\x07\u{009B}2J\u{009D}0;c1\u{009C}\r\n\t\u{202E}SRX-PQC-\x1b[31mSK1:s1 SRX-PQC-\u{009B}31mSK1:s2 SRX-PQC-\rSK1:s3 Bea\rrer tok_jwt -----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----";
         let clean = sanitize_terminal_text(raw);

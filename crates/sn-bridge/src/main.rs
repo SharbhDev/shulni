@@ -80,6 +80,40 @@ fn set_seam_arg(seam_sel: &mut Option<String>, val: &str) -> Result<(), String> 
     Ok(())
 }
 
+fn is_windows_reserved_device_name(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg).trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
+            | "COM0"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT0"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn set_out_dir_arg(out_dir: &mut Option<PathBuf>, val: &str) -> Result<(), String> {
     if out_dir.is_some() {
         return Err("Duplicate --out-dir argument.".to_owned());
@@ -96,7 +130,22 @@ fn set_out_dir_arg(out_dir: &mut Option<PathBuf>, val: &str) -> Result<(), Strin
     {
         return Err("--out-dir requires a valid non-empty directory path.".to_owned());
     }
-    *out_dir = Some(PathBuf::from(val));
+    let path = PathBuf::from(val);
+    for comp in path.components() {
+        if let std::path::Component::Normal(os) = comp
+            && let Some(seg) = os.to_str()
+            && (seg.contains(':')
+                || seg.ends_with('.')
+                || seg.ends_with(' ')
+                || is_windows_reserved_device_name(seg))
+        {
+            return Err(
+                "--out-dir contains an unsafe Windows device name, ADS colon, or trailing dot/space."
+                    .to_owned(),
+            );
+        }
+    }
+    *out_dir = Some(path);
     Ok(())
 }
 
@@ -189,17 +238,29 @@ fn parse_cli_args(args: &[String]) -> Result<BridgeCommand, String> {
     }
 }
 
-fn run() -> Result<(), String> {
+fn collect_cli_args<I: IntoIterator<Item = std::ffi::OsString>>(
+    raw: I,
+) -> Result<Vec<String>, String> {
     let mut args: Vec<String> = Vec::new();
-    for raw in std::env::args_os().skip(1) {
+    for item in raw {
         if args.len() >= MAX_CLI_ARGS {
             return Err(format!("Too many CLI arguments (max {MAX_CLI_ARGS})."));
         }
-        let s = raw
+        if item.len() > MAX_CLI_ARG_BYTES {
+            return Err(format!(
+                "CLI argument exceeds maximum length of {MAX_CLI_ARG_BYTES} bytes."
+            ));
+        }
+        let s = item
             .into_string()
             .map_err(|_| "CLI arguments must be valid UTF-8.".to_owned())?;
         args.push(s);
     }
+    Ok(args)
+}
+
+fn run() -> Result<(), String> {
+    let args = collect_cli_args(std::env::args_os().skip(1))?;
     if args.is_empty() {
         print_usage();
         return Err("Missing subcommand.".to_owned());
@@ -431,6 +492,25 @@ mod tests {
             })
         );
         assert!(parse_cli_args(&args(&["emit", "--out-dir", &over_dir])).is_err());
+        assert!(
+            collect_cli_args(vec![std::ffi::OsString::from(
+                "a".repeat(MAX_CLI_ARG_BYTES + 1)
+            )])
+            .is_err()
+        );
+        for bad in [
+            "CONIN$",
+            "COM0",
+            "dir/con .out",
+            "dir/out:ads",
+            "dir/out.",
+            "dir/sub /leaf",
+        ] {
+            assert!(
+                parse_cli_args(&args(&["emit", "--out-dir", bad])).is_err(),
+                "expected --out-dir to reject {bad:?}"
+            );
+        }
     }
 
     #[test]

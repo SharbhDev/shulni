@@ -296,6 +296,10 @@ fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
         let _ = fs::remove_file(&tmp);
         return Err(err);
     }
+    if let Err(err) = reject_symlink_dir(parent) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
     if let Err(err) = fs::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(format!(

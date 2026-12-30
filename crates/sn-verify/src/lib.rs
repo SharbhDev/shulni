@@ -373,6 +373,10 @@ pub(crate) fn write_atomic_nofollow(path: &Path, bytes: &[u8], label: &str) -> R
             "{label} target must be a regular file, not a symlink"
         ));
     }
+    if let Err(e) = check_safe_ancestors_nofollow(parent, label) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
     if let Err(e) = fs::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(scrub_secret_text(&format!(

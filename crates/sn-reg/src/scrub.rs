@@ -58,7 +58,7 @@ pub fn check_no_secret_patterns(text: &str) -> Result<(), String> {
         );
     }
     for prefix in SECRET_DIAGNOSTIC_PREFIXES {
-        if *prefix != "Bearer " && text.contains(prefix) {
+        if *prefix != "Bearer " && find_prefix_match(text, prefix).is_some() {
             return Err(format!(
                 "K-INV-12 scrub rejected diagnostic containing secret prefix '{prefix}'."
             ));
@@ -75,7 +75,7 @@ pub fn check_no_secret_patterns(text: &str) -> Result<(), String> {
             );
         }
         for prefix in SECRET_DIAGNOSTIC_PREFIXES {
-            if *prefix != "Bearer " && stripped.contains(prefix) {
+            if *prefix != "Bearer " && find_prefix_match(&stripped, prefix).is_some() {
                 return Err(format!(
                     "K-INV-12 scrub rejected diagnostic containing secret prefix '{prefix}'."
                 ));
@@ -576,5 +576,7 @@ mod tests {
             ),
             "pre [REDACTED:K-INV-12] post"
         );
+        assert!(check_no_secret_patterns("-----begin private key-----").is_err());
+        assert!(check_no_secret_patterns("-----be\x1b[31mgin private key-----").is_err());
     }
 }
