@@ -72,7 +72,7 @@ fn g1_ten_thousand_loc_check_runs_without_smt() -> Result<(), String> {
     let mut notrap = String::with_capacity(280_000);
     for i in 0..2_000usize {
         notrap.push_str(&format!(
-            "@no_trap\nfn nt{i}(x: U32) -> U32 ! {{}} requires x > 0 else 1 {{\n    let y: U32 = x + 1\n    y\n}}\n"
+            "@no_trap\nfn nt{i}(x: U32) -> U32 ! {{}} requires x > 0 && x < 4294967295 else 1 {{\n    let y: U32 = x + 1\n    y\n}}\n"
         ));
     }
     assert_eq!(notrap.lines().count(), 10_000);
