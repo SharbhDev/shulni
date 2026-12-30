@@ -117,10 +117,24 @@ fn is_system_root_symlink(path: &Path) -> bool {
     }
 }
 
+pub(crate) fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
 pub(crate) fn reject_symlink_dir(dir: &Path) -> Result<(), String> {
     let meta = fs::symlink_metadata(dir)
         .map_err(|e| format!("Failed inspecting '{}': {e}", dir.display()))?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+    if is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
         return Err(format!(
             "Refusing to use symlink or non-directory '{}'.",
             dir.display()
@@ -132,7 +146,7 @@ pub(crate) fn reject_symlink_dir(dir: &Path) -> Result<(), String> {
         }
         match fs::symlink_metadata(ancestor) {
             Ok(ameta) => {
-                if ameta.file_type().is_symlink() || !ameta.file_type().is_dir() {
+                if is_symlink_or_reparse(&ameta) || !ameta.file_type().is_dir() {
                     return Err(format!(
                         "Refusing to use symlink or non-directory ancestor '{}'.",
                         ancestor.display()
@@ -144,6 +158,35 @@ pub(crate) fn reject_symlink_dir(dir: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Verifies `path` (if it exists) or its nearest existing ancestor is a real non-symlink directory.
+///
+/// Returns `Ok(true)` if `path` already exists, or `Ok(false)` if it does not yet exist.
+pub(crate) fn check_existing_ancestors_not_symlink(path: &Path) -> Result<bool, String> {
+    if path.as_os_str().is_empty() {
+        return Ok(false);
+    }
+    let mut cur = path;
+    let mut target_exists = true;
+    loop {
+        match fs::symlink_metadata(cur) {
+            Ok(_) => {
+                reject_symlink_dir(cur)?;
+                return Ok(target_exists);
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                target_exists = false;
+                match cur.parent() {
+                    Some(parent) if !parent.as_os_str().is_empty() && parent != cur => {
+                        cur = parent;
+                    }
+                    _ => return Ok(false),
+                }
+            }
+            Err(err) => return Err(format!("Failed inspecting '{}': {err}", cur.display())),
+        }
+    }
 }
 
 /// Ensures `dir` exists as a real (non-symlink) directory without creating subdirectories
@@ -201,7 +244,7 @@ pub(crate) fn ensure_safe_dir_under(root: &Path, rel_dir: &Path) -> Result<(), S
         cur.push(seg);
         match fs::symlink_metadata(&cur) {
             Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                if is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
                     return Err(format!(
                         "Refusing to use symlink or non-directory '{}'.",
                         cur.display()
@@ -262,7 +305,7 @@ pub(crate) fn reject_symlink_rel_parents(root: &Path, rel_path: &Path) -> Result
         cur.push(seg);
         match fs::symlink_metadata(&cur) {
             Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                if is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
                     return Err(format!(
                         "Refusing to use symlink or non-directory '{}'.",
                         cur.display()
@@ -282,7 +325,7 @@ pub(crate) fn read_regular_file_capped(path: &Path, max_bytes: usize) -> Result<
     }
     let pre = fs::symlink_metadata(path)
         .map_err(|e| format!("Failed inspecting '{}': {e}", path.display()))?;
-    if pre.file_type().is_symlink() || !pre.file_type().is_file() {
+    if is_symlink_or_reparse(&pre) || !pre.file_type().is_file() {
         return Err(format!(
             "Refusing to read symlink or non-regular file '{}'.",
             path.display()
@@ -308,7 +351,7 @@ pub(crate) fn read_regular_file_capped(path: &Path, max_bytes: usize) -> Result<
     let post = file
         .metadata()
         .map_err(|e| format!("Failed stating '{}': {e}", path.display()))?;
-    if !post.file_type().is_file() {
+    if is_symlink_or_reparse(&post) || !post.file_type().is_file() {
         return Err(format!(
             "Opened descriptor '{}' is not a regular file.",
             path.display()
@@ -348,7 +391,7 @@ pub(crate) fn read_regular_file_capped(path: &Path, max_bytes: usize) -> Result<
 pub(crate) fn check_target_not_symlink(path: &Path) -> Result<(), String> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            if is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
                 return Err(format!(
                     "Refusing to overwrite symlink or non-regular path '{}'.",
                     path.display()
@@ -415,7 +458,7 @@ pub(crate) fn write_atomic_nofollow(
         let meta = file
             .metadata()
             .map_err(|e| format!("Failed stating temp file '{}': {e}", tmp.display()))?;
-        if !meta.file_type().is_file() {
+        if is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
             return Err(format!(
                 "Temp file '{}' is not a regular file.",
                 tmp.display()

@@ -1,13 +1,14 @@
 //! Transitive dependency resolution and air-gapped `sn.depot.yaml` verification (`ADR-0006`).
 
-use crate::bundle;
+use crate::bundle::{self, BundleFile};
 use crate::pkg_local;
 use crate::profile::TargetProfile;
 use crate::srx_cli;
 use crate::store::{RegistryEntry, RegistryStore};
 use crate::{
-    ensure_safe_dir_nofollow, has_control_or_invisible, read_regular_file_capped,
-    reject_symlink_dir, write_atomic_nofollow,
+    check_existing_ancestors_not_symlink, check_target_not_symlink, ensure_safe_dir_nofollow,
+    has_control_or_invisible, is_symlink_or_reparse, read_regular_file_capped, reject_symlink_dir,
+    write_atomic_nofollow,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -138,7 +139,7 @@ fn pick_latest_version<'a>(
 struct ResolvedNode {
     entry: RegistryEntry,
     dir_name: String,
-    bundle_bytes: Vec<u8>,
+    files: Vec<BundleFile>,
 }
 
 struct ResolveCtx<'a> {
@@ -243,7 +244,7 @@ impl ResolveCtx<'_> {
             ResolvedNode {
                 entry,
                 dir_name,
-                bundle_bytes,
+                files,
             },
         );
         self.topo_order.push(pkg_name.to_owned());
@@ -285,13 +286,24 @@ pub fn resolve_closure(
         }
     }
 
+    let depot_path = dest_dir.join(DEPOT_FILENAME);
+    if check_existing_ancestors_not_symlink(dest_dir)? {
+        check_target_not_symlink(&depot_path)?;
+        for pkg_name in &topo_order {
+            if let Some(node) = resolved.get(pkg_name) {
+                let pkg_out = dest_dir.join(&node.dir_name);
+                bundle::preflight_unpack_targets(&node.files, &pkg_out)?;
+            }
+        }
+    }
+
     ensure_safe_dir_nofollow(dest_dir)?;
 
     let mut packages = Vec::with_capacity(topo_order.len());
     for pkg_name in &topo_order {
         if let Some(node) = resolved.get(pkg_name) {
             let pkg_out = dest_dir.join(&node.dir_name);
-            bundle::verify_and_unpack_bundle(&node.bundle_bytes, &node.entry.sha256, &pkg_out)?;
+            bundle::unpack_verified_files(&node.files, &pkg_out)?;
             packages.push(DepotEntry {
                 name: node.entry.name.clone(),
                 version: node.entry.version.clone(),
@@ -318,7 +330,6 @@ pub fn resolve_closure(
         validate_depot_scalar("sha256", &p.sha256)?;
     }
     let rendered = render_depot_yaml(&depot);
-    let depot_path = dest_dir.join(DEPOT_FILENAME);
     write_atomic_nofollow(&depot_path, rendered.as_bytes(), "depot")?;
     Ok(depot)
 }
@@ -379,7 +390,7 @@ pub fn verify_depot_with_strict_caps(
         };
         let meta = fs::symlink_metadata(item.path())
             .map_err(|e| format!("Failed inspecting '{}': {e}", item.path().display()))?;
-        if meta.file_type().is_symlink() {
+        if is_symlink_or_reparse(&meta) {
             return Err(format!(
                 "Refusing symlink entry '{}' inside depot.",
                 item.path().display()
@@ -402,7 +413,7 @@ pub fn verify_depot_with_strict_caps(
         let pkg_dir = depot_dir.join(&entry.dir_name);
         let pkg_meta = fs::symlink_metadata(&pkg_dir)
             .map_err(|e| format!("Failed inspecting '{}': {e}", pkg_dir.display()))?;
-        if pkg_meta.file_type().is_symlink() || !pkg_meta.file_type().is_dir() {
+        if is_symlink_or_reparse(&pkg_meta) || !pkg_meta.file_type().is_dir() {
             return Err(format!(
                 "Refusing symlink or non-directory package dir '{}'.",
                 pkg_dir.display()
@@ -417,7 +428,7 @@ pub fn verify_depot_with_strict_caps(
                 entry.version
             )
         })?;
-        if manifest_meta.file_type().is_symlink() || !manifest_meta.file_type().is_file() {
+        if is_symlink_or_reparse(&manifest_meta) || !manifest_meta.file_type().is_file() {
             return Err(format!(
                 "Refusing symlink or non-regular manifest '{}' for {}@{}.",
                 manifest_path.display(),
@@ -634,11 +645,6 @@ fn push_unique_depot_entry(
         return Err(format!(
             "Duplicate or case-colliding depot dir_name '{}' in sn.depot.yaml.",
             entry.dir_name
-        ));
-    }
-    if packages.len() >= MAX_CLOSURE_PACKAGES {
-        return Err(format!(
-            "sn.depot.yaml exceeds maximum package count ({MAX_CLOSURE_PACKAGES})."
         ));
     }
     packages.push(entry);
@@ -1342,6 +1348,61 @@ mod tests {
         )?;
         assert!(resolve_closure(&store, "spoof", "0.1.0", &dest4, false).is_err());
         assert!(!dest4.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_closure_preflights_depot_manifest_target_before_unpacking() -> Result<(), String> {
+        use crate::sha256::sha256_hex;
+
+        let dir = unique_temp_dir("resolve-preflight");
+        let reg_dir = dir.join("reg");
+        let blobs_dir = reg_dir.join("blobs/sha256");
+        fs::create_dir_all(&blobs_dir).map_err(|e| e.to_string())?;
+
+        let manifest =
+            b"[package]\nname = \"clean\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n";
+        let lib = b"pub fn ok() -> U32 ! {} { 1 }\n";
+        let m_sha = sha256_hex(manifest);
+        let lock = format!(
+            "schema_version = 1\npackage_name = \"clean\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{m_sha}\"\n"
+        );
+        let l_sha = sha256_hex(lock.as_bytes());
+        let files = vec![
+            BundleFile {
+                rel_path: "sn.toml".to_owned(),
+                sha256: m_sha.clone(),
+                bytes: manifest.to_vec(),
+            },
+            BundleFile {
+                rel_path: "sn.lock".to_owned(),
+                sha256: l_sha.clone(),
+                bytes: lock.as_bytes().to_vec(),
+            },
+            BundleFile {
+                rel_path: "src/lib.sn".to_owned(),
+                sha256: sha256_hex(lib),
+                bytes: lib.to_vec(),
+            },
+        ];
+        let (raw, b_sha) = bundle::encode_bundle("clean", "0.1.0", &m_sha, &l_sha, true, 1, files)?;
+        fs::write(blobs_dir.join(format!("{b_sha}.bundle")), raw).map_err(|e| e.to_string())?;
+        let index = format!(
+            "schema_version: 1\nentries:\n  - name: \"clean\"\n    version: \"0.1.0\"\n    sha256: \"{b_sha}\"\n    manifest_sha256: \"{m_sha}\"\n    lock_sha256: \"{l_sha}\"\n    module_count: 1\n    mcu_ready: true\n    yanked: false\n"
+        );
+        fs::write(reg_dir.join("index.yaml"), index).map_err(|e| e.to_string())?;
+
+        // Pre-create sn.depot.yaml as a directory so writing it must fail before unpacking `clean/`.
+        let out_dir = dir.join("out");
+        fs::create_dir_all(out_dir.join(DEPOT_FILENAME)).map_err(|e| e.to_string())?;
+        let store = RegistryStore::open(reg_dir);
+        assert!(resolve_closure(&store, "clean", "0.1.0", &out_dir, false).is_err());
+        assert!(
+            !out_dir.join("clean").exists(),
+            "resolve_closure must preflight sn.depot.yaml before unpacking any package"
+        );
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

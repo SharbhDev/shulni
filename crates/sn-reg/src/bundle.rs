@@ -6,8 +6,10 @@ use crate::scrub;
 use crate::sha256::sha256_hex;
 use crate::srx_cli;
 use crate::{
-    ensure_safe_dir_nofollow, ensure_safe_dir_under, has_control_or_invisible,
-    read_regular_file_capped, reject_symlink_dir, write_atomic_nofollow,
+    check_existing_ancestors_not_symlink, check_target_not_symlink, ensure_safe_dir_nofollow,
+    ensure_safe_dir_under, has_control_or_invisible, is_symlink_or_reparse,
+    read_regular_file_capped, reject_symlink_dir, reject_symlink_rel_parents,
+    write_atomic_nofollow,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -58,7 +60,7 @@ pub struct BundleSummary {
     pub bundle_sha256: String,
 }
 
-fn is_windows_reserved_device_name(seg: &str) -> bool {
+pub(crate) fn is_windows_reserved_device_name(seg: &str) -> bool {
     let stem = seg.split('.').next().unwrap_or(seg).trim_end();
     let upper = stem.to_ascii_uppercase();
     matches!(
@@ -350,7 +352,7 @@ pub fn pack_package(manifest_path: &Path, profile: TargetProfile) -> Result<Pack
         let full = root_dir.join(&entry.path);
         match fs::symlink_metadata(&full) {
             Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                if is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
                     return Err(format!(
                         "Refusing symlink or non-regular module '{}'.",
                         full.display()
@@ -622,7 +624,23 @@ pub fn parse_and_verify_bundle(
     ))
 }
 
+pub(crate) fn preflight_unpack_targets(
+    files: &[BundleFile],
+    dest_dir: &Path,
+) -> Result<(), String> {
+    if !check_existing_ancestors_not_symlink(dest_dir)? {
+        return Ok(());
+    }
+    for f in files {
+        let rel = Path::new(&f.rel_path);
+        reject_symlink_rel_parents(dest_dir, rel)?;
+        check_target_not_symlink(&dest_dir.join(rel))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn unpack_verified_files(files: &[BundleFile], dest_dir: &Path) -> Result<(), String> {
+    preflight_unpack_targets(files, dest_dir)?;
     ensure_safe_dir_nofollow(dest_dir)?;
     for f in files {
         let rel = Path::new(&f.rel_path);
@@ -1059,6 +1077,44 @@ mod tests {
             err.is_err_and(|e| e.contains("symlink")),
             "expected symlink root rejection from pack_package"
         );
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn unpack_preflights_all_targets_before_writing_any_file() -> Result<(), String> {
+        let dir = unique_temp_dir("preflight-atomic");
+        let dest = dir.join("dest");
+        fs::create_dir_all(dest.join("src").join("lib.sn")).map_err(|e| e.to_string())?;
+
+        let a_bytes = b"pub fn a() -> U32 ! {} { 1 }\n".to_vec();
+        let b_bytes = b"pub fn b() -> U32 ! {} { 2 }\n".to_vec();
+        let (bundle_bytes, digest) = encode_bundle(
+            "preflight",
+            "0.1.0",
+            "0",
+            "0",
+            true,
+            2,
+            vec![
+                BundleFile {
+                    rel_path: "a.sn".to_owned(),
+                    sha256: sha256_hex(&a_bytes),
+                    bytes: a_bytes,
+                },
+                BundleFile {
+                    rel_path: "src/lib.sn".to_owned(),
+                    sha256: sha256_hex(&b_bytes),
+                    bytes: b_bytes,
+                },
+            ],
+        )?;
+        assert!(verify_and_unpack_bundle(&bundle_bytes, &digest, &dest).is_err());
+        assert!(
+            !dest.join("a.sn").exists(),
+            "preflight must reject colliding directory target before writing earlier files"
+        );
+
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
