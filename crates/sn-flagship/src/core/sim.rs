@@ -377,6 +377,17 @@ pub enum SlideMutator {
     PrismFreeze,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Vial Purge chamber.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VialMutator {
+    /// Sharbh `vial`: `B` purges up to 2 lowest viruses and slows fall for 4.0s.
+    CedarSanitize,
+    /// Shulni `slagvial`: `B` clears the lowest infected vial row and awards 150 per cell.
+    SlagSterilize,
+    /// Prangri `prismvial`: `B` purges viruses adjacent to pills matching the active color.
+    PrismPurge,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -413,6 +424,7 @@ pub trait WorldPack: Copy {
     fn burst_title(self) -> &'static str;
     fn dash_title(self) -> &'static str;
     fn slide_title(self) -> &'static str;
+    fn vial_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -447,6 +459,7 @@ pub trait WorldPack: Copy {
     fn burst_mutator(self) -> BurstMutator;
     fn dash_mutator(self) -> DashMutator;
     fn slide_mutator(self) -> SlideMutator;
+    fn vial_mutator(self) -> VialMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -494,6 +507,7 @@ pub trait WorldPack: Copy {
     fn burst_caption_start(self) -> &'static str;
     fn dash_caption_start(self) -> &'static str;
     fn slide_caption_start(self) -> &'static str;
+    fn vial_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 
     /// Per-world cinema optics palette (`Sharbh` Legacy cyan, `Shulni` Ares crimson, `Prangri` ISO silver).

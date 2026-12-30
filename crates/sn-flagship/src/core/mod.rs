@@ -37,6 +37,7 @@ pub mod stack;
 pub mod star;
 pub mod tank;
 pub mod tower;
+pub mod vial;
 pub mod viper;
 pub mod vortex;
 pub mod webgl2;

@@ -307,10 +307,10 @@ impl<W: WorldPack> VortexGame<W> {
             &mut self.sparks,
             &mut self.rng,
             self.reduced_motion,
-            MAX_SPARKS,
-            pos,
-            pal[1],
             18,
+            pal[1],
+            pos,
+            MAX_SPARKS,
         );
         push_ring(&mut self.rings, pos, pal[1], MAX_RINGS, self.reduced_motion);
         self.flash_t = 0.28;
@@ -330,8 +330,6 @@ impl<W: WorldPack> FlagshipGame for VortexGame<W> {
     fn tick(&mut self, dt_s: f32, input: InputState, audio: &mut Vec<u8>) {
         let dt = dt_s.clamp(0.0, 0.05);
         self.time_s += dt;
-        self.cvd_safe = (input.options & OPT_CVD_SAFE) != 0;
-        self.reduced_motion = (input.options & OPT_REDUCED_MOTION) != 0;
         self.flash_t = (self.flash_t - dt).max(0.0);
         self.fire_cd = (self.fire_cd - dt).max(0.0);
         self.step_cd = (self.step_cd - dt).max(0.0);
@@ -428,10 +426,10 @@ impl<W: WorldPack> FlagshipGame for VortexGame<W> {
                         &mut self.sparks,
                         &mut self.rng,
                         self.reduced_motion,
-                        MAX_SPARKS,
-                        pos,
-                        pal[1],
                         10,
+                        pal[1],
+                        pos,
+                        MAX_SPARKS,
                     );
                     push_ring(&mut self.rings, pos, pal[0], MAX_RINGS, self.reduced_motion);
                     self.enemies.swap_remove(ei);

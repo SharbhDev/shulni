@@ -284,10 +284,10 @@ impl<W: WorldPack> BlitzGame<W> {
             &mut self.sparks,
             &mut self.rng,
             self.reduced_motion,
-            MAX_FX_SPARKS,
-            [self.px, self.py, 0.35],
-            pal[1],
             18,
+            pal[1],
+            [self.px, self.py, 0.35],
+            MAX_FX_SPARKS,
         );
         push_ring(
             &mut self.rings,
@@ -352,8 +352,6 @@ impl<W: WorldPack> FlagshipGame for BlitzGame<W> {
     fn tick(&mut self, dt_s: f32, input: InputState, audio: &mut Vec<u8>) {
         let dt = dt_s.clamp(0.0, 0.05);
         self.time_s += dt;
-        self.cvd_safe = (input.options & OPT_CVD_SAFE) != 0;
-        self.reduced_motion = (input.options & OPT_REDUCED_MOTION) != 0;
         self.flash_t = (self.flash_t - dt).max(0.0);
         self.fire_cd = (self.fire_cd - dt).max(0.0);
         self.shield_t = (self.shield_t - dt).max(0.0);
@@ -438,10 +436,10 @@ impl<W: WorldPack> FlagshipGame for BlitzGame<W> {
                                 &mut self.sparks,
                                 &mut self.rng,
                                 self.reduced_motion,
-                                MAX_FX_SPARKS,
-                                [f.x, f.y, 0.3],
-                                pal[2],
                                 8,
+                                pal[2],
+                                [f.x, f.y, 0.3],
+                                MAX_FX_SPARKS,
                             );
                             audio.push(AudioCue::SpecialBlast as u8);
                             self.foes.swap_remove(fi);

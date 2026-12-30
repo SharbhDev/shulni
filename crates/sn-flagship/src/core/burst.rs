@@ -324,10 +324,10 @@ impl<W: WorldPack> BurstGame<W> {
                 &mut self.sparks,
                 &mut self.rng,
                 self.reduced_motion,
-                MAX_SPARKS,
-                [wx, wy, 0.4],
-                [1.0, 0.55, 0.16],
                 18,
+                [1.0, 0.55, 0.16],
+                [wx, wy, 0.4],
+                MAX_SPARKS,
             );
             self.push_audio(audio, AudioCue::SpecialBlast);
         } else if orb.wild {
@@ -374,10 +374,10 @@ impl<W: WorldPack> BurstGame<W> {
                     &mut self.sparks,
                     &mut self.rng,
                     self.reduced_motion,
-                    MAX_SPARKS,
-                    [wx, wy, 0.4],
-                    gcol,
                     14,
+                    gcol,
+                    [wx, wy, 0.4],
+                    MAX_SPARKS,
                 );
                 self.push_audio(audio, AudioCue::GemMatch);
             } else {
@@ -555,7 +555,7 @@ impl<W: WorldPack> FlagshipGame for BurstGame<W> {
         if self.laser_t <= 0.0 {
             self.laser_x = None;
         }
-        step_sparks(&mut self.sparks, dt, 10.0);
+        step_sparks(&mut self.sparks, dt, -10.0);
         step_rings(&mut self.rings, dt, 0.45);
 
         for fo in &mut self.falling {

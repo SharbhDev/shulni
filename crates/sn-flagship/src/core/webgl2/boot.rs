@@ -40,89 +40,89 @@ let fSamples=[],selCell=null,dragStart=null,shareLine="",lastPtr=[0,0],cellSwap=
 let progs=[],meshes=[],instBuf=null,fboSh=null,texSh=null,fboSc=null,texSc=null,depSc=null,fboCp=null,texCp=null,fboB0=null,texB0=null,fboB1=null,texB1=null;
 let texA=null,texN=null,texE=null,fullW=960,fullH=540,vA=0;
 function mkProg(vs,fs){{
-  const s=(t,src)=>{{const o=gl.createShader(t);gl.shaderSource(o,src);gl.compileShader(o);if(!gl.getShaderParameter(o,35713)){{console.error("GLSL",gl.getShaderInfoLog(o));const st=$("fs-status");if(st)st.textContent="WebGL2 shader error.";root.dataset.glError="shader";}}return o;}};
-  const p=gl.createProgram();gl.attachShader(p,s(35633,vs));gl.attachShader(p,s(35632,fs));gl.linkProgram(p);
-  if(!gl.getProgramParameter(p,35714)){{console.error("LINK",gl.getProgramInfoLog(p));const st=$("fs-status");if(st)st.textContent="WebGL2 shader error.";root.dataset.glError="shader";}}
-  return p;
+const s=(t,src)=>{{const o=gl.createShader(t);gl.shaderSource(o,src);gl.compileShader(o);if(!gl.getShaderParameter(o,35713)){{console.error("GLSL",gl.getShaderInfoLog(o));const st=$("fs-status");if(st)st.textContent="WebGL2 shader error.";root.dataset.glError="shader";}}return o;}};
+const p=gl.createProgram();gl.attachShader(p,s(35633,vs));gl.attachShader(p,s(35632,fs));gl.linkProgram(p);
+if(!gl.getProgramParameter(p,35714)){{console.error("LINK",gl.getProgramInfoLog(p));const st=$("fs-status");if(st)st.textContent="WebGL2 shader error.";root.dataset.glError="shader";}}
+return p;
 }}
 function mkTex(w,h,ifmt,fmt,typ,lin){{
-  const t=gl.createTexture();gl.bindTexture(3553,t);
-  gl.texImage2D(3553,0,ifmt,w,h,0,fmt,typ,null);
-  gl.texParameteri(3553,10241,lin?9729:9728);gl.texParameteri(3553,10240,lin?9729:9728);
-  gl.texParameteri(3553,10242,33071);gl.texParameteri(3553,10243,33071);return t;
+const t=gl.createTexture();gl.bindTexture(3553,t);
+gl.texImage2D(3553,0,ifmt,w,h,0,fmt,typ,null);
+gl.texParameteri(3553,10241,lin?9729:9728);gl.texParameteri(3553,10240,lin?9729:9728);
+gl.texParameteri(3553,10242,33071);gl.texParameteri(3553,10243,33071);return t;
 }}
 function mkFbo(t,dep){{
-  const f=gl.createFramebuffer();gl.bindFramebuffer(36160,f);
-  gl.framebufferTexture2D(36160,36064,3553,t,0);
-  if(dep)gl.framebufferTexture2D(36160,36096,3553,dep,0);return f;
+const f=gl.createFramebuffer();gl.bindFramebuffer(36160,f);
+gl.framebufferTexture2D(36160,36064,3553,t,0);
+if(dep)gl.framebufferTexture2D(36160,36096,3553,dep,0);return f;
 }}
 function allocTargets(){{
-  const w=fullW,h=fullH,fmt=useRgbm?32856:35898,cfmt=useRgbm?6408:6407,typ=useRgbm?5121:35899;
-  if(texSh)gl.deleteTexture(texSh);if(fboSh)gl.deleteFramebuffer(fboSh);
-  texSh=mkTex(shSz,shSz,33190,6402,5125,false);fboSh=gl.createFramebuffer();
-  gl.bindFramebuffer(36160,fboSh);gl.framebufferTexture2D(36160,36096,3553,texSh,0);
-  if(texSc)gl.deleteTexture(texSc);if(depSc)gl.deleteRenderbuffer(depSc);if(fboSc)gl.deleteFramebuffer(fboSc);
-  texSc=mkTex(w,h,fmt,cfmt,typ,true);depSc=gl.createRenderbuffer();gl.bindRenderbuffer(36161,depSc);gl.renderbufferStorage(36161,35056,w,h);
-  fboSc=gl.createFramebuffer();gl.bindFramebuffer(36160,fboSc);gl.framebufferTexture2D(36160,36064,3553,texSc,0);gl.framebufferRenderbuffer(36160,33306,36161,depSc);
-  const cw=Math.max(1,w>>1),ch=Math.max(1,h>>1),bw=Math.max(1,w>>2),bh=Math.max(1,h>>2);
-  if(texCp)gl.deleteTexture(texCp);if(fboCp)gl.deleteFramebuffer(fboCp);
-  texCp=mkTex(cw,ch,fmt,cfmt,typ,true);fboCp=mkFbo(texCp,null);
-  if(texB0)gl.deleteTexture(texB0);if(fboB0)gl.deleteFramebuffer(fboB0);
-  if(texB1)gl.deleteTexture(texB1);if(fboB1)gl.deleteFramebuffer(fboB1);
-  texB0=mkTex(bw,bh,fmt,cfmt,typ,true);fboB0=mkFbo(texB0,null);
-  texB1=mkTex(bw,bh,fmt,cfmt,typ,true);fboB1=mkFbo(texB1,null);
-  gl.bindFramebuffer(36160,null);
+const w=fullW,h=fullH,fmt=useRgbm?32856:35898,cfmt=useRgbm?6408:6407,typ=useRgbm?5121:35899;
+if(texSh)gl.deleteTexture(texSh);if(fboSh)gl.deleteFramebuffer(fboSh);
+texSh=mkTex(shSz,shSz,33190,6402,5125,false);fboSh=gl.createFramebuffer();
+gl.bindFramebuffer(36160,fboSh);gl.framebufferTexture2D(36160,36096,3553,texSh,0);
+if(texSc)gl.deleteTexture(texSc);if(depSc)gl.deleteRenderbuffer(depSc);if(fboSc)gl.deleteFramebuffer(fboSc);
+texSc=mkTex(w,h,fmt,cfmt,typ,true);depSc=gl.createRenderbuffer();gl.bindRenderbuffer(36161,depSc);gl.renderbufferStorage(36161,35056,w,h);
+fboSc=gl.createFramebuffer();gl.bindFramebuffer(36160,fboSc);gl.framebufferTexture2D(36160,36064,3553,texSc,0);gl.framebufferRenderbuffer(36160,33306,36161,depSc);
+const cw=Math.max(1,w>>1),ch=Math.max(1,h>>1),bw=Math.max(1,w>>2),bh=Math.max(1,h>>2);
+if(texCp)gl.deleteTexture(texCp);if(fboCp)gl.deleteFramebuffer(fboCp);
+texCp=mkTex(cw,ch,fmt,cfmt,typ,true);fboCp=mkFbo(texCp,null);
+if(texB0)gl.deleteTexture(texB0);if(fboB0)gl.deleteFramebuffer(fboB0);
+if(texB1)gl.deleteTexture(texB1);if(fboB1)gl.deleteFramebuffer(fboB1);
+texB0=mkTex(bw,bh,fmt,cfmt,typ,true);fboB0=mkFbo(texB0,null);
+texB1=mkTex(bw,bh,fmt,cfmt,typ,true);fboB1=mkFbo(texB1,null);
+gl.bindFramebuffer(36160,null);
 }}
 function bake(){{
-  const t0=performance.now(),p=progs[0],f=gl.createFramebuffer(),vao=gl.createVertexArray();
-  const sz=512,mk=()=>{{const t=mkTex(sz,sz,32856,6408,5121,true);gl.texParameteri(3553,10242,10497);gl.texParameteri(3553,10243,10497);return t;}};
-  texA=mk();texN=mk();texE=mkTex(512,256,32856,6408,5121,true);
-  gl.texParameteri(3553,10242,10497);
-  gl.useProgram(p);gl.bindVertexArray(vao);gl.bindFramebuffer(36160,f);gl.disable(2929);
-  const u=uL(p,"uMode");
-  const run=(tex,w,h,m)=>{{gl.viewport(0,0,w,h);gl.framebufferTexture2D(36160,36064,3553,tex,0);gl.uniform1f(u,m);gl.drawArrays(4,0,3);}};
-  run(texA,sz,sz,0);run(texN,sz,sz,1);run(texE,512,256,2);
-  for(const t of[texA,texN,texE]){{gl.bindTexture(3553,t);gl.generateMipmap(3553);gl.texParameteri(3553,10241,9987);}}
-  gl.bindFramebuffer(36160,null);gl.deleteFramebuffer(f);gl.deleteVertexArray(vao);
-  bakeMs=Math.round((performance.now()-t0)*10)/10;
+const t0=performance.now(),p=progs[0],f=gl.createFramebuffer(),vao=gl.createVertexArray();
+const sz=512,mk=()=>{{const t=mkTex(sz,sz,32856,6408,5121,true);gl.texParameteri(3553,10242,10497);gl.texParameteri(3553,10243,10497);return t;}};
+texA=mk();texN=mk();texE=mkTex(512,256,32856,6408,5121,true);
+gl.texParameteri(3553,10242,10497);
+gl.useProgram(p);gl.bindVertexArray(vao);gl.bindFramebuffer(36160,f);gl.disable(2929);
+const u=uL(p,"uMode");
+const run=(tex,w,h,m)=>{{gl.viewport(0,0,w,h);gl.framebufferTexture2D(36160,36064,3553,tex,0);gl.uniform1f(u,m);gl.drawArrays(4,0,3);}};
+run(texA,sz,sz,0);run(texN,sz,sz,1);run(texE,512,256,2);
+for(const t of[texA,texN,texE]){{gl.bindTexture(3553,t);gl.generateMipmap(3553);gl.texParameteri(3553,10241,9987);}}
+gl.bindFramebuffer(36160,null);gl.deleteFramebuffer(f);gl.deleteVertexArray(vao);
+bakeMs=Math.round((performance.now()-t0)*10)/10;
 }}
 function fit(){{
-  const r=cv.getBoundingClientRect();
-  fullW=Math.max(320,Math.round((r.width||960)*dprCap));
-  fullH=Math.max(180,Math.round((r.height||540)*dprCap));
-  if(cv.width!==fullW||cv.height!==fullH){{cv.width=fullW;cv.height=fullH;if(progs.length)allocTargets();if(ex)ex.flagship_resize(fullW,fullH);}}
+const r=cv.getBoundingClientRect();
+fullW=Math.max(320,Math.round((r.width||960)*dprCap));
+fullH=Math.max(180,Math.round((r.height||540)*dprCap));
+if(cv.width!==fullW||cv.height!==fullH){{cv.width=fullW;cv.height=fullH;if(progs.length)allocTargets();if(ex)ex.flagship_resize(fullW,fullH);}}
 }}
 function playCue(id){{
-  if(muted)return;
-  if(!ac){{const C=window.AudioContext||window.webkitAudioContext;if(!C)return;ac=new C();nBuf=ac.createBuffer(1,ac.sampleRate*0.18,ac.sampleRate);const ch=nBuf.getChannelData(0);for(let i=0;i<ch.length;i++)ch[i]=(Math.random()*2-1)*Math.exp(-i/1200);}}
-  if(ac.state==="suspended")ac.resume().catch(()=>{{}});
-  const t=ac.currentTime,o=ac.createOscillator(),o2=ac.createOscillator(),g=ac.createGain();
-  const hz=[0,120,260,340,180,587,440,145,92,420,160,523,659,784,880][id]||320;
-  o.type=id===8||id===7?"sawtooth":(id>=11?"triangle":"sine");o2.type="sine";
-  o.frequency.setValueAtTime(hz,t);o.frequency.exponentialRampToValueAtTime(id>=11?hz*1.5:hz*0.58,t+0.13);
-  o2.frequency.setValueAtTime(hz*2,t);o2.frequency.exponentialRampToValueAtTime(hz*(id>=11?3:1.1),t+0.1);
-  g.gain.setValueAtTime(0.085,t);g.gain.exponentialRampToValueAtTime(0.001,t+0.15);
-  o.connect(g);o2.connect(g);g.connect(ac.destination);o.start(t);o2.start(t);o.stop(t+0.16);o2.stop(t+0.12);
-  if(nBuf&&(id===7||id===8||id===13||id===14||id===3||id===4)){{const ns=ac.createBufferSource(),nf=ac.createBiquadFilter(),ng=ac.createGain();ns.buffer=nBuf;nf.type="bandpass";nf.frequency.value=id===8?420:1400;ng.gain.setValueAtTime(id===8?0.12:0.06,t);ng.gain.exponentialRampToValueAtTime(0.001,t+0.14);ns.connect(nf);nf.connect(ng);ng.connect(ac.destination);ns.start(t);}}
-  if(id===7||id===8||id===13){{const gp=navigator.getGamepads?.()?.[0];gp?.vibrationActuator?.playEffect?.("dual-rumble",{{duration:90,weakMagnitude:0.35,strongMagnitude:0.6}})?.catch?.(()=>{{}});}}
+if(muted)return;
+if(!ac){{const C=window.AudioContext||window.webkitAudioContext;if(!C)return;ac=new C();nBuf=ac.createBuffer(1,ac.sampleRate*0.18,ac.sampleRate);const ch=nBuf.getChannelData(0);for(let i=0;i<ch.length;i++)ch[i]=(Math.random()*2-1)*Math.exp(-i/1200);}}
+if(ac.state==="suspended")ac.resume().catch(()=>{{}});
+const t=ac.currentTime,o=ac.createOscillator(),o2=ac.createOscillator(),g=ac.createGain();
+const hz=[0,120,260,340,180,587,440,145,92,420,160,523,659,784,880][id]||320;
+o.type=id===8||id===7?"sawtooth":(id>=11?"triangle":"sine");o2.type="sine";
+o.frequency.setValueAtTime(hz,t);o.frequency.exponentialRampToValueAtTime(id>=11?hz*1.5:hz*0.58,t+0.13);
+o2.frequency.setValueAtTime(hz*2,t);o2.frequency.exponentialRampToValueAtTime(hz*(id>=11?3:1.1),t+0.1);
+g.gain.setValueAtTime(0.085,t);g.gain.exponentialRampToValueAtTime(0.001,t+0.15);
+o.connect(g);o2.connect(g);g.connect(ac.destination);o.start(t);o2.start(t);o.stop(t+0.16);o2.stop(t+0.12);
+if(nBuf&&(id===7||id===8||id===13||id===14||id===3||id===4)){{const ns=ac.createBufferSource(),nf=ac.createBiquadFilter(),ng=ac.createGain();ns.buffer=nBuf;nf.type="bandpass";nf.frequency.value=id===8?420:1400;ng.gain.setValueAtTime(id===8?0.12:0.06,t);ng.gain.exponentialRampToValueAtTime(0.001,t+0.14);ns.connect(nf);nf.connect(ng);ng.connect(ac.destination);ns.start(t);}}
+if(id===7||id===8||id===13){{const gp=navigator.getGamepads?.()?.[0];gp?.vibrationActuator?.playEffect?.("dual-rumble",{{duration:90,weakMagnitude:0.35,strongMagnitude:0.6}})?.catch?.(()=>{{}});}}
 }}
 function pollPad(){{
-  const gp=navigator.getGamepads?.()?.[0];if(!gp)return;
-  const b=i=>!!gp.buttons?.[i]?.pressed,ax=gp.axes?.[0]||0,ay=gp.axes?.[1]||0;
-  let cur=0;
-  if(b(14)||ax<-0.55)cur|={IN_LEFT};
-  if(b(15)||ax>0.55)cur|={IN_RIGHT};
-  if(b(0)||b(12)||ay<-0.55)cur|={IN_JUMP};
-  if(b(1)||b(13)||ay>0.55)cur|={IN_ROLL};
-  if(b(2))cur|={IN_BOARD};
-  act|=cur&~padPrev;padPrev=cur;
+const gp=navigator.getGamepads?.()?.[0];if(!gp)return;
+const b=i=>!!gp.buttons?.[i]?.pressed,ax=gp.axes?.[0]||0,ay=gp.axes?.[1]||0;
+let cur=0;
+if(b(14)||ax<-0.55)cur|={IN_LEFT};
+if(b(15)||ax>0.55)cur|={IN_RIGHT};
+if(b(0)||b(12)||ay<-0.55)cur|={IN_JUMP};
+if(b(1)||b(13)||ay>0.55)cur|={IN_ROLL};
+if(b(2))cur|={IN_BOARD};
+act|=cur&~padPrev;padPrev=cur;
 }}
 function bindInst(stride,cnt,arr,hasCol,hasMat){{
-  gl.bindBuffer(34962,instBuf);gl.bufferData(34962,arr,35048);
-  for(let k=0;k<4;k++){{gl.enableVertexAttribArray(3+k);gl.vertexAttribPointer(3+k,4,5126,false,stride,k*16);gl.vertexAttribDivisor(3+k,1);}}
-  if(hasCol){{gl.enableVertexAttribArray(7);gl.vertexAttribPointer(7,4,5126,false,stride,64);gl.vertexAttribDivisor(7,1);}}
-  if(hasMat){{gl.enableVertexAttribArray(8);gl.vertexAttribPointer(8,4,5126,false,stride,80);gl.vertexAttribDivisor(8,1);}}
-  else gl.disableVertexAttribArray(8);
+gl.bindBuffer(34962,instBuf);gl.bufferData(34962,arr,35048);
+for(let k=0;k<4;k++){{gl.enableVertexAttribArray(3+k);gl.vertexAttribPointer(3+k,4,5126,false,stride,k*16);gl.vertexAttribDivisor(3+k,1);}}
+if(hasCol){{gl.enableVertexAttribArray(7);gl.vertexAttribPointer(7,4,5126,false,stride,64);gl.vertexAttribDivisor(7,1);}}
+if(hasMat){{gl.enableVertexAttribArray(8);gl.vertexAttribPointer(8,4,5126,false,stride,80);gl.vertexAttribDivisor(8,1);}}
+else gl.disableVertexAttribArray(8);
 }}
 function exec(ptr,len){{
   if(len<32)return;
@@ -285,7 +285,7 @@ function stepFrame(ts){{
   const ip=ex.flagship_input_ptr()>>>0;
   if(!ip||ip+64>mem.buffer.byteLength)return;
   const dv=new DataView(mem.buffer,ip,64);
-  const aOut=act|stageReq|(gid===3||gid===5||gid===6||gid===7||gid===8||gid===9||gid===10||gid===11||gid===13||gid===15||gid===17||gid===19||gid===20||gid===21||gid===22||gid===23||gid===24||gid===25||gid===26||gid===27||gid===28||gid===29||gid===30||gid===31||gid===32||gid===33||gid===34?keysHeld:gid===12?(keysHeld&{IN_ROLL}):0);
+  const aOut=act|stageReq|(gid===3||gid===5||gid===6||gid===7||gid===8||gid===9||gid===10||gid===11||gid===13||gid===15||gid===17||gid===19||gid===20||gid===21||gid===22||gid===23||gid===24||gid===25||gid===26||gid===27||gid===28||gid===29||gid===30||gid===31||gid===32||gid===33||gid===34||gid===35?keysHeld:gid===12?(keysHeld&{IN_ROLL}):0);
   dv.setUint32(0,aOut,true);dv.setUint32(4,opt,true);
   dv.setFloat32(8,lastPtr[0],true);dv.setFloat32(12,lastPtr[1],true);
   dv.setUint8(16,cellSwap[0]);dv.setUint8(17,cellSwap[1]);dv.setUint8(18,cellSwap[2]);dv.setUint8(19,cellSwap[3]);
@@ -421,7 +421,7 @@ mod tests {
         assert!(js.contains("if(!need(384))return;"));
         assert!(js.contains("if(ex.flagship_init(gid,day,fullW,fullH,opt)!==0)"));
         assert!(js.contains(
-            "gid===13||gid===15||gid===17||gid===19||gid===20||gid===21||gid===22||gid===23||gid===24||gid===25||gid===26||gid===27||gid===28||gid===29||gid===30||gid===31||gid===32||gid===33||gid===34?keysHeld:gid===12?"
+            "gid===13||gid===15||gid===17||gid===19||gid===20||gid===21||gid===22||gid===23||gid===24||gid===25||gid===26||gid===27||gid===28||gid===29||gid===30||gid===31||gid===32||gid===33||gid===34||gid===35?keysHeld:gid===12?"
         ));
     }
 }
