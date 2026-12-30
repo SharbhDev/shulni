@@ -291,10 +291,10 @@ impl<W: WorldPack> DefendGame<W> {
                             &mut self.sparks,
                             &mut self.rng,
                             self.reduced_motion,
-                            10,
-                            pal[1],
-                            [dx, f.y, 0.2],
                             MAX_SPARKS,
+                            [dx, f.y, 0.2],
+                            pal[1],
+                            10,
                         );
                         self.foes.swap_remove(i);
                     } else {
@@ -387,10 +387,10 @@ impl<W: WorldPack> DefendGame<W> {
             &mut self.sparks,
             &mut self.rng,
             self.reduced_motion,
-            18,
-            pal[1],
-            [0.0, self.py, 0.2],
             MAX_SPARKS,
+            [0.0, self.py, 0.2],
+            pal[1],
+            18,
         );
         push_ring(
             &mut self.rings,
@@ -568,10 +568,10 @@ impl<W: WorldPack> FlagshipGame for DefendGame<W> {
                         &mut self.sparks,
                         &mut self.rng,
                         self.reduced_motion,
-                        10,
-                        pal[1],
-                        [rx, f.y, 0.2],
                         MAX_SPARKS,
+                        [rx, f.y, 0.2],
+                        pal[1],
+                        10,
                     );
                     self.foes.swap_remove(fi);
                     audio.push(AudioCue::SpecialBlast as u8);

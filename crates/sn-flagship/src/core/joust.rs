@@ -259,10 +259,10 @@ impl<W: WorldPack> JoustGame<W> {
             &mut self.sparks,
             &mut self.rng,
             self.reduced_motion,
-            16,
-            pal[1],
-            [self.px, self.py, 0.25],
             MAX_SPARKS,
+            [self.px, self.py, 0.25],
+            pal[1],
+            16,
         );
         push_ring(
             &mut self.rings,
@@ -414,10 +414,10 @@ impl<W: WorldPack> FlagshipGame for JoustGame<W> {
                         &mut self.sparks,
                         &mut self.rng,
                         self.reduced_motion,
-                        12,
-                        pal[1],
-                        [k.x, k.y, 0.25],
                         MAX_SPARKS,
+                        [k.x, k.y, 0.25],
+                        pal[1],
+                        12,
                     );
                     push_ring(
                         &mut self.rings,

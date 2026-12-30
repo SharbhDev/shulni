@@ -290,10 +290,10 @@ impl<W: WorldPack> ClimbGame<W> {
             &mut self.sparks,
             &mut self.rng,
             self.reduced_motion,
-            16,
-            pal[1],
-            [self.px, self.py, 0.3],
             MAX_FX_SPARKS,
+            [self.px, self.py, 0.3],
+            pal[1],
+            16,
         );
         push_ring(
             &mut self.rings,
@@ -600,10 +600,10 @@ impl<W: WorldPack> FlagshipGame for ClimbGame<W> {
                         &mut self.sparks,
                         &mut self.rng,
                         self.reduced_motion,
-                        10,
-                        pal[3],
-                        [b.x, b.y, 0.3],
                         MAX_FX_SPARKS,
+                        [b.x, b.y, 0.3],
+                        pal[3],
+                        10,
                     );
                     audio.push(AudioCue::SpecialBlast as u8);
                     self.barrels.swap_remove(bi);

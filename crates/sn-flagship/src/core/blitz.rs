@@ -284,10 +284,10 @@ impl<W: WorldPack> BlitzGame<W> {
             &mut self.sparks,
             &mut self.rng,
             self.reduced_motion,
-            18,
-            pal[1],
-            [self.px, self.py, 0.35],
             MAX_FX_SPARKS,
+            [self.px, self.py, 0.35],
+            pal[1],
+            18,
         );
         push_ring(
             &mut self.rings,
@@ -436,10 +436,10 @@ impl<W: WorldPack> FlagshipGame for BlitzGame<W> {
                                 &mut self.sparks,
                                 &mut self.rng,
                                 self.reduced_motion,
-                                8,
-                                pal[2],
-                                [f.x, f.y, 0.3],
                                 MAX_FX_SPARKS,
+                                [f.x, f.y, 0.3],
+                                pal[2],
+                                8,
                             );
                             audio.push(AudioCue::SpecialBlast as u8);
                             self.foes.swap_remove(fi);

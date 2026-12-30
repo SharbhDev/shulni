@@ -330,10 +330,10 @@ impl<W: WorldPack> DigGame<W> {
                         &mut self.sparks,
                         &mut self.rng,
                         self.reduced_motion,
-                        14,
-                        pal[1],
-                        [f.x, f.y, 0.2],
                         MAX_SPARKS,
+                        [f.x, f.y, 0.2],
+                        pal[1],
+                        14,
                     );
                     push_ring(
                         &mut self.rings,
@@ -361,10 +361,10 @@ impl<W: WorldPack> DigGame<W> {
             &mut self.sparks,
             &mut self.rng,
             self.reduced_motion,
-            18,
-            pal[1],
-            [self.px, self.py, 0.2],
             MAX_SPARKS,
+            [self.px, self.py, 0.2],
+            pal[1],
+            18,
         );
         push_ring(
             &mut self.rings,
@@ -497,10 +497,10 @@ impl<W: WorldPack> FlagshipGame for DigGame<W> {
                             &mut self.sparks,
                             &mut self.rng,
                             self.reduced_motion,
-                            12,
-                            pal[3],
-                            [bx, by, 0.2],
                             MAX_SPARKS,
+                            [bx, by, 0.2],
+                            pal[3],
+                            12,
                         );
                         push_ring(
                             &mut self.rings,
