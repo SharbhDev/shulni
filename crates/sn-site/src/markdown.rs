@@ -440,6 +440,32 @@ fn is_url_ignorable(c: char) -> bool {
         )
 }
 
+fn is_valid_http_port(port_str: &str) -> bool {
+    if port_str.is_empty()
+        || (port_str.len() > 1 && port_str.starts_with('0'))
+        || !port_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return false;
+    }
+    port_str.parse::<u16>().is_ok_and(|port| port > 0)
+}
+
+fn is_valid_http_hostname(host: &str) -> bool {
+    let trimmed = host.strip_suffix('.').unwrap_or(host);
+    if trimmed.is_empty() || trimmed.len() > 253 {
+        return false;
+    }
+    trimmed.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
 fn has_non_empty_http_host(url_lower: &str) -> bool {
     let rest = url_lower
         .strip_prefix("https://")
@@ -451,15 +477,29 @@ fn has_non_empty_http_host(url_lower: &str) -> bool {
     if authority.is_empty() || authority.contains('@') {
         return false;
     }
-    let host = if let Some(after_open) = authority.strip_prefix('[') {
-        let Some((ipv6, _)) = after_open.split_once(']') else {
+    if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((ipv6, tail)) = after_open.split_once(']') else {
             return false;
         };
-        ipv6
-    } else {
-        authority.split(':').next().unwrap_or("")
+        if ipv6.is_empty() || ipv6.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        return if tail.is_empty() {
+            true
+        } else if let Some(port_str) = tail.strip_prefix(':') {
+            is_valid_http_port(port_str)
+        } else {
+            false
+        };
+    }
+    let (host, port_opt) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
     };
-    !host.is_empty()
+    if !is_valid_http_hostname(host) {
+        return false;
+    }
+    port_opt.is_none_or(is_valid_http_port)
 }
 
 pub fn sanitize_href(
@@ -901,9 +941,11 @@ fn extract_attr(tag: &str, attr: &str) -> Option<String> {
     while i < bytes.len() && !bytes[i].is_ascii_whitespace() && !matches!(bytes[i], b'>' | b'/') {
         i += 1;
     }
+    let mut need_ws = true;
     while i < bytes.len() {
-        let saw_ws = bytes[i].is_ascii_whitespace();
+        let mut saw_ws = !need_ws;
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            saw_ws = true;
             i += 1;
         }
         if i >= bytes.len() || bytes[i] == b'>' || bytes[i] == b'/' {
@@ -920,12 +962,15 @@ fn extract_attr(tag: &str, attr: &str) -> Option<String> {
             i += 1;
         }
         let name = &tag[name_start..i];
+        let ws_after_name = i;
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
         if i >= bytes.len() || bytes[i] != b'=' {
+            need_ws = i == ws_after_name;
             continue;
         }
+        need_ws = true;
         i += 1;
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
@@ -987,6 +1032,18 @@ mod href_hardening_tests {
             extract_attr(r#"<img data-src="evil.png" alt="ok">"#, "src"),
             None
         );
+        assert_eq!(
+            extract_attr(r#"<a download href="/docs/">x</a>"#, "href").as_deref(),
+            Some("/docs/")
+        );
+        assert_eq!(
+            extract_attr(r#"<img ismap src="brand/assets/mark.svg" alt="ok">"#, "src").as_deref(),
+            Some("brand/assets/mark.svg")
+        );
+        assert_eq!(
+            extract_attr(r#"<a title="x"href="/evil">x</a>"#, "href"),
+            None
+        );
     }
 
     #[test]
@@ -1003,6 +1060,17 @@ mod href_hardening_tests {
             "https://:80",
             "https://user@shulni.dev/",
             "http:///path",
+            "https://[not-ipv6]/",
+            "https://[::1]evil.example/",
+            "https://[::1]:0/",
+            "https://shulni.dev:0/",
+            "https://shulni.dev:080/",
+            "https://shulni.dev:99999/",
+            "https://shulni.dev:abc/",
+            "https://shulni.dev:80:443/",
+            "https://-bad.example/",
+            "https://a..b/",
+            "https://bad<host>/",
             "java\u{200b}script:alert(1)",
             "\u{202e}javascript:alert(1)",
             "\u{3164}javascript:alert(1)",
@@ -1013,6 +1081,10 @@ mod href_hardening_tests {
         assert_eq!(
             sanitize_href("https://shulni.dev/docs/", None, "", &routes),
             "https://shulni.dev/docs/"
+        );
+        assert_eq!(
+            sanitize_href("https://[2001:db8::1]:8443/docs/", None, "", &routes),
+            "https://[2001:db8::1]:8443/docs/"
         );
         assert_eq!(sanitize_href("#intro", None, "", &routes), "#intro");
     }
