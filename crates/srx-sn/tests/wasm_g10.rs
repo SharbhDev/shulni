@@ -88,7 +88,7 @@ fn compile_and_run_c11_opts(
     let tc = find_c11_cc();
     let bin = dir.join(format!("{bin_name}{}", tc.exe_suffix()));
     let extra: &[&str] = if tc.driver == srx_sn::cc_driver::CcDriver::MsvcCl {
-        // MSVC `/O2 /W4 /WX` emits C4702 unreachable-code warnings after `sn_trap()`
+        // MSVC `/O2 /W4 /WX` emits C4702 unreachable-code warnings after `srx_sn_trap()`
         // (`abort()`) in generated C11, whereas GCC/Clang `-O2 -Wall -Wextra -Werror` does not.
         &["/wd4702"]
     } else {

@@ -315,10 +315,10 @@ pub fn ints(a: U64, b: U64, s: I64) -> U64 ! {} {
         ") / (double)(sn_v_y));",
         " = (double)(sn_v_n);",
         "(uint8_t)(((double)(sn_v_x) < (double)((uint64_t)1ull)) ? 1u : 0u);",
-        "sn_rem_u64((uint64_t)(sn_v_a), (uint64_t)(sn_v_b));",
+        "srx_sn_rem_u64((uint64_t)(sn_v_a), (uint64_t)(sn_v_b));",
         ") & (uint64_t)(sn_v_b));",
         ") << 2u);",
-        "sn_rem_i64((int64_t)(sn_v_s), (int64_t)((uint64_t)7ull));",
+        "srx_sn_rem_i64((int64_t)(sn_v_s), (int64_t)((uint64_t)7ull));",
         " == 0u ? 1u : 0u);",
         "(uint64_t)(~((uint64_t)(",
     ] {

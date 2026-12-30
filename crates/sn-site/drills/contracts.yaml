@@ -37,7 +37,7 @@ rounds:
       - label: "It returns 0 early and bypasses ensures"
         correct: true
         feedback: "The fallback executes under both Erase and Trap modes and skips postcondition checks on the error path."
-      - label: "It calls abort() inside sn_trap()"
+      - label: "It calls abort() inside srx_sn_trap()"
         correct: false
         feedback: "requires ... else <err> returns its typed fallback value instead of trapping."
   - prompt: "Which command locks existing requires/ensures clauses against silent AI edits via Sidecar schema v3?"

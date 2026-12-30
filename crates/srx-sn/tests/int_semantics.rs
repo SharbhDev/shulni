@@ -1172,3 +1172,74 @@ fn assert_backends(
     }
     Ok(())
 }
+
+/// A user function can have the name of a runtime helper.
+#[test]
+fn runtime_helper_names_are_free_for_user_functions() -> Result<(), String> {
+    const HELPERS: &[&str] = &[
+        "trap",
+        "memcpy",
+        "div_u64",
+        "rem_u64",
+        "u64_to_i64",
+        "div_i64",
+        "rem_i64",
+        "shl_u64",
+        "shr_u64",
+        "pun_u64",
+        "tadd_u",
+        "tsub_u",
+        "tmul_u",
+        "tadd_s",
+        "tsub_s",
+        "tmul_s",
+        "tneg_s",
+        "trange_s",
+        "wrap_s",
+    ];
+    // The body of `use_helpers` needs each helper.
+    let mut src = String::from(
+        "pub fn use_helpers(a: U64, b: U64, c: I64, d: I64, e: U8, f: I8, x: F64) -> I64 ! {} {
+    let q = a / b
+    let r = a % b
+    let i = c / d
+    let j = c % d
+    let l = a << b
+    let m = a >> b
+    let s = e + e - e * e
+    let t = f + f - f * f
+    let n = -f
+    let w = f & f
+    i
+}
+",
+    );
+    for name in HELPERS {
+        let _ = writeln!(src, "pub fn {name}(v: U8) -> U8 ! {{}} {{\n    v\n}}");
+    }
+    let module = check_source("helpers.sn", &src).map_err(|d| format!("{d:?}"))?;
+    let dir = Tmp(std::env::temp_dir().join(format!("sn-helper-names-{}", std::process::id())));
+    fs::create_dir_all(&dir.0).map_err(|e| e.to_string())?;
+    let art = c11::emit_c11_with_options(&module, "helpers", C11Options::default())
+        .map_err(|d| format!("{d:?}"))?;
+    let c_path = dir.0.join("helpers.c");
+    fs::write(&c_path, art.c_source).map_err(|e| e.to_string())?;
+    fs::write(dir.0.join("helpers.h"), art.header_source).map_err(|e| e.to_string())?;
+    let drv_path = dir.0.join("driver.c");
+    fs::write(
+        &drv_path,
+        "#include \"helpers.h\"\nint main(void) { return sn_shl_u64(7u) == 7u ? 0 : 1; }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let mut sources = vec![c_path.as_path(), drv_path.as_path()];
+    let shim_path = dir.0.join("shim.c");
+    if let Some(shim) = art.trap_shim_c {
+        fs::write(&shim_path, shim).map_err(|e| e.to_string())?;
+        sources.push(&shim_path);
+    }
+    if let Some(bin) = run_c(&dir.0, &dir.0, &sources)? {
+        let status = Command::new(&bin).status().map_err(|e| e.to_string())?;
+        assert!(status.success(), "driver failed: {status}");
+    }
+    Ok(())
+}

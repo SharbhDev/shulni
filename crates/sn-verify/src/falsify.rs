@@ -800,7 +800,7 @@ impl<'a> Interp<'a> {
                             let (lo, hi) = int_ty_bounds(&ty).ok_or(Flow::Abort)?;
                             let neg = v.checked_neg().ok_or(Flow::Abort)?;
                             if neg < lo || neg > hi {
-                                // C11 `sn_tneg_s` traps with SubUnderflow on `-MIN`.
+                                // C11 `srx_sn_tneg_s` traps with SubUnderflow on `-MIN`.
                                 return Err(Flow::Abort);
                             }
                             return Ok(Val::Int(neg));

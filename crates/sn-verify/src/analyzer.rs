@@ -955,7 +955,7 @@ impl<'a> Analyzer<'a> {
         };
         let status = if nz {
             // Also check signed MIN / -1 overflow across every signed integer width,
-            // including narrow `I8`/`I16`/`I32` division (`sn_trange_s`) and 64-bit `/` or `%`.
+            // including narrow `I8`/`I16`/`I32` division (`srx_sn_trange_s`) and 64-bit `/` or `%`.
             let (li, _) = env.eval_interval(lhs, &self.consts);
             let signed_min_risk = if op_may_be_signed {
                 let (li_s, _) = wrap_interval_64(li, true);

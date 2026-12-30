@@ -1099,9 +1099,9 @@ fn emit_used_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String
                     "#if defined(__STDC_HOSTED__) && (__STDC_HOSTED__ == 1)"
                 );
                 let _ = writeln!(c_src, "#include <stdlib.h>");
-                let _ = writeln!(c_src, "static void sn_trap(void) {{ abort(); }}");
+                let _ = writeln!(c_src, "static void srx_sn_trap(void) {{ abort(); }}");
                 let _ = writeln!(c_src, "#else");
-                let _ = writeln!(c_src, "static void sn_trap(void) {{");
+                let _ = writeln!(c_src, "static void srx_sn_trap(void) {{");
                 let _ = writeln!(c_src, "    volatile uint8_t sn_spin = 1u;");
                 let _ = writeln!(c_src, "    while (sn_spin != 0u) {{}}");
                 let _ = writeln!(c_src, "}}");
@@ -1132,12 +1132,12 @@ fn emit_used_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String
         let _ = writeln!(c_src, "#include <string.h>");
         let _ = writeln!(
             c_src,
-            "static void sn_memcpy(void *dst, const void *src, size_t n) {{ (void)memcpy(dst, src, n); }}"
+            "static void srx_sn_memcpy(void *dst, const void *src, size_t n) {{ (void)memcpy(dst, src, n); }}"
         );
         let _ = writeln!(c_src, "#else");
         let _ = writeln!(
             c_src,
-            "static void sn_memcpy(void *dst, const void *src, size_t n) {{"
+            "static void srx_sn_memcpy(void *dst, const void *src, size_t n) {{"
         );
         let _ = writeln!(c_src, "    uint8_t *d = (uint8_t *)dst;");
         let _ = writeln!(c_src, "    const uint8_t *s = (const uint8_t *)src;");
@@ -1179,16 +1179,16 @@ fn emit_used_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String
             TrapSink::Inline => {
                 let _ = writeln!(
                     c_src,
-                    "static uint64_t sn_div_u64(uint64_t a, uint64_t b) {{"
+                    "static uint64_t srx_sn_div_u64(uint64_t a, uint64_t b) {{"
                 );
-                let _ = writeln!(c_src, "    if (b == 0u) {{ sn_trap(); return 0u; }}");
+                let _ = writeln!(c_src, "    if (b == 0u) {{ srx_sn_trap(); return 0u; }}");
                 let _ = writeln!(c_src, "    return (uint64_t)(a / b);");
                 let _ = writeln!(c_src, "}}");
             }
             TrapSink::Platform => {
                 let _ = writeln!(
                     c_src,
-                    "static uint64_t sn_div_u64(uint64_t a, uint64_t b, uint32_t fault_kind_word, uint32_t site_id) {{"
+                    "static uint64_t srx_sn_div_u64(uint64_t a, uint64_t b, uint32_t fault_kind_word, uint32_t site_id) {{"
                 );
                 let _ = writeln!(
                     c_src,
@@ -1205,16 +1205,16 @@ fn emit_used_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String
             TrapSink::Inline => {
                 let _ = writeln!(
                     c_src,
-                    "static uint64_t sn_rem_u64(uint64_t a, uint64_t b) {{"
+                    "static uint64_t srx_sn_rem_u64(uint64_t a, uint64_t b) {{"
                 );
-                let _ = writeln!(c_src, "    if (b == 0u) {{ sn_trap(); return 0u; }}");
+                let _ = writeln!(c_src, "    if (b == 0u) {{ srx_sn_trap(); return 0u; }}");
                 let _ = writeln!(c_src, "    return (uint64_t)(a % b);");
                 let _ = writeln!(c_src, "}}");
             }
             TrapSink::Platform => {
                 let _ = writeln!(
                     c_src,
-                    "static uint64_t sn_rem_u64(uint64_t a, uint64_t b, uint32_t fault_kind_word, uint32_t site_id) {{"
+                    "static uint64_t srx_sn_rem_u64(uint64_t a, uint64_t b, uint32_t fault_kind_word, uint32_t site_id) {{"
                 );
                 let _ = writeln!(
                     c_src,
@@ -1227,9 +1227,9 @@ fn emit_used_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String
         let _ = writeln!(c_src);
     }
     if used.u64_to_i64 {
-        let _ = writeln!(c_src, "static int64_t sn_u64_to_i64(uint64_t u) {{");
+        let _ = writeln!(c_src, "static int64_t srx_sn_u64_to_i64(uint64_t u) {{");
         let _ = writeln!(c_src, "    int64_t s = 0;");
-        let _ = writeln!(c_src, "    sn_memcpy(&s, &u, sizeof(s));");
+        let _ = writeln!(c_src, "    srx_sn_memcpy(&s, &u, sizeof(s));");
         let _ = writeln!(c_src, "    return s;");
         let _ = writeln!(c_src, "}}");
         let _ = writeln!(c_src);
@@ -1237,10 +1237,13 @@ fn emit_used_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String
     if used.div_i64 {
         match trap_sink {
             TrapSink::Inline => {
-                let _ = writeln!(c_src, "static int64_t sn_div_i64(int64_t a, int64_t b) {{");
                 let _ = writeln!(
                     c_src,
-                    "    if (b == 0 || (a == (-9223372036854775807LL - 1LL) && b == -1)) {{ sn_trap(); return 0; }}"
+                    "static int64_t srx_sn_div_i64(int64_t a, int64_t b) {{"
+                );
+                let _ = writeln!(
+                    c_src,
+                    "    if (b == 0 || (a == (-9223372036854775807LL - 1LL) && b == -1)) {{ srx_sn_trap(); return 0; }}"
                 );
                 let _ = writeln!(c_src, "    return (int64_t)(a / b);");
                 let _ = writeln!(c_src, "}}");
@@ -1248,7 +1251,7 @@ fn emit_used_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String
             TrapSink::Platform => {
                 let _ = writeln!(
                     c_src,
-                    "static int64_t sn_div_i64(int64_t a, int64_t b, uint32_t mod_word, uint32_t site_id) {{"
+                    "static int64_t srx_sn_div_i64(int64_t a, int64_t b, uint32_t mod_word, uint32_t site_id) {{"
                 );
                 let _ = writeln!(
                     c_src,
@@ -1267,10 +1270,13 @@ fn emit_used_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String
     if used.rem_i64 {
         match trap_sink {
             TrapSink::Inline => {
-                let _ = writeln!(c_src, "static int64_t sn_rem_i64(int64_t a, int64_t b) {{");
                 let _ = writeln!(
                     c_src,
-                    "    if (b == 0 || (a == (-9223372036854775807LL - 1LL) && b == -1)) {{ sn_trap(); return 0; }}"
+                    "static int64_t srx_sn_rem_i64(int64_t a, int64_t b) {{"
+                );
+                let _ = writeln!(
+                    c_src,
+                    "    if (b == 0 || (a == (-9223372036854775807LL - 1LL) && b == -1)) {{ srx_sn_trap(); return 0; }}"
                 );
                 let _ = writeln!(c_src, "    return (int64_t)(a % b);");
                 let _ = writeln!(c_src, "}}");
@@ -1278,7 +1284,7 @@ fn emit_used_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String
             TrapSink::Platform => {
                 let _ = writeln!(
                     c_src,
-                    "static int64_t sn_rem_i64(int64_t a, int64_t b, uint32_t mod_word, uint32_t site_id) {{"
+                    "static int64_t srx_sn_rem_i64(int64_t a, int64_t b, uint32_t mod_word, uint32_t site_id) {{"
                 );
                 let _ = writeln!(
                     c_src,
@@ -1299,11 +1305,11 @@ fn emit_used_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String
             TrapSink::Inline => {
                 let _ = writeln!(
                     c_src,
-                    "static uint64_t sn_shl_u64(uint64_t a, uint64_t b, uint32_t width) {{"
+                    "static uint64_t srx_sn_shl_u64(uint64_t a, uint64_t b, uint32_t width) {{"
                 );
                 let _ = writeln!(
                     c_src,
-                    "    if (b >= (uint64_t)width) {{ sn_trap(); return 0u; }}"
+                    "    if (b >= (uint64_t)width) {{ srx_sn_trap(); return 0u; }}"
                 );
                 let _ = writeln!(c_src, "    return (uint64_t)(a << (unsigned)b);");
                 let _ = writeln!(c_src, "}}");
@@ -1311,7 +1317,7 @@ fn emit_used_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String
             TrapSink::Platform => {
                 let _ = writeln!(
                     c_src,
-                    "static uint64_t sn_shl_u64(uint64_t a, uint64_t b, uint32_t width, uint32_t fault_kind_word, uint32_t site_id) {{"
+                    "static uint64_t srx_sn_shl_u64(uint64_t a, uint64_t b, uint32_t width, uint32_t fault_kind_word, uint32_t site_id) {{"
                 );
                 let _ = writeln!(
                     c_src,
@@ -1328,11 +1334,11 @@ fn emit_used_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String
             TrapSink::Inline => {
                 let _ = writeln!(
                     c_src,
-                    "static uint64_t sn_shr_u64(uint64_t a, uint64_t b, uint32_t width) {{"
+                    "static uint64_t srx_sn_shr_u64(uint64_t a, uint64_t b, uint32_t width) {{"
                 );
                 let _ = writeln!(
                     c_src,
-                    "    if (b >= (uint64_t)width) {{ sn_trap(); return 0u; }}"
+                    "    if (b >= (uint64_t)width) {{ srx_sn_trap(); return 0u; }}"
                 );
                 let _ = writeln!(c_src, "    return (uint64_t)(a >> (unsigned)b);");
                 let _ = writeln!(c_src, "}}");
@@ -1340,7 +1346,7 @@ fn emit_used_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String
             TrapSink::Platform => {
                 let _ = writeln!(
                     c_src,
-                    "static uint64_t sn_shr_u64(uint64_t a, uint64_t b, uint32_t width, uint32_t fault_kind_word, uint32_t site_id) {{"
+                    "static uint64_t srx_sn_shr_u64(uint64_t a, uint64_t b, uint32_t width, uint32_t fault_kind_word, uint32_t site_id) {{"
                 );
                 let _ = writeln!(
                     c_src,
@@ -1356,11 +1362,11 @@ fn emit_used_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String
     if used.pun_u64 {
         let _ = writeln!(
             c_src,
-            "static uint64_t sn_pun_u64(const void *src, size_t n) {{"
+            "static uint64_t srx_sn_pun_u64(const void *src, size_t n) {{"
         );
         let _ = writeln!(c_src, "    uint64_t out = 0u;");
         let _ = writeln!(c_src, "    if (n <= sizeof(out)) {{");
-        let _ = writeln!(c_src, "        sn_memcpy(&out, src, n);");
+        let _ = writeln!(c_src, "        srx_sn_memcpy(&out, src, n);");
         let _ = writeln!(c_src, "    }}");
         let _ = writeln!(c_src, "    return out;");
         let _ = writeln!(c_src, "}}");
@@ -1381,7 +1387,7 @@ fn c_i64_lit(v: i128) -> String {
 /// Every check runs before the operation, so no helper performs a C operation that overflows.
 fn emit_int_arith_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut String) {
     let (site_params, trap) = match trap_sink {
-        TrapSink::Inline => ("", "sn_trap()"),
+        TrapSink::Inline => ("", "srx_sn_trap()"),
         TrapSink::Platform => (
             ", uint32_t fault_kind_word, uint32_t site_id",
             "sn_platform_trap(fault_kind_word, site_id)",
@@ -1393,7 +1399,7 @@ fn emit_int_arith_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut S
     let u = used.tarith_u;
     if u & 1 != 0 {
         put(format!(
-            "static inline uint64_t sn_tadd_u(uint64_t a, uint64_t b, uint64_t max{site_params}) {{"
+            "static inline uint64_t srx_sn_tadd_u(uint64_t a, uint64_t b, uint64_t max{site_params}) {{"
         ));
         put(format!(
             "    if (b > max || a > max - b) {{ {trap}; return 0u; }}"
@@ -1403,7 +1409,7 @@ fn emit_int_arith_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut S
     }
     if u & 2 != 0 {
         put(format!(
-            "static inline uint64_t sn_tsub_u(uint64_t a, uint64_t b, uint64_t max{site_params}) {{"
+            "static inline uint64_t srx_sn_tsub_u(uint64_t a, uint64_t b, uint64_t max{site_params}) {{"
         ));
         put("    (void)max;".to_owned());
         put(format!("    if (a < b) {{ {trap}; return 0u; }}"));
@@ -1412,7 +1418,7 @@ fn emit_int_arith_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut S
     }
     if u & 4 != 0 {
         put(format!(
-            "static inline uint64_t sn_tmul_u(uint64_t a, uint64_t b, uint64_t max{site_params}) {{"
+            "static inline uint64_t srx_sn_tmul_u(uint64_t a, uint64_t b, uint64_t max{site_params}) {{"
         ));
         put(format!(
             "    if (a != 0u && b > max / a) {{ {trap}; return 0u; }}"
@@ -1426,7 +1432,7 @@ fn emit_int_arith_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut S
     let s = used.tarith_s;
     if s & 1 != 0 {
         put(format!(
-            "static inline int64_t sn_tadd_s(int64_t a, int64_t b, int64_t lo, int64_t hi{site_params}) {{"
+            "static inline int64_t srx_sn_tadd_s(int64_t a, int64_t b, int64_t lo, int64_t hi{site_params}) {{"
         ));
         put(format!(
             "    if ((b > 0 && a > hi - b) || (b < 0 && a < lo - b)) {{ {trap}; return 0; }}"
@@ -1436,7 +1442,7 @@ fn emit_int_arith_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut S
     }
     if s & 2 != 0 {
         put(format!(
-            "static inline int64_t sn_tsub_s(int64_t a, int64_t b, int64_t lo, int64_t hi{site_params}) {{"
+            "static inline int64_t srx_sn_tsub_s(int64_t a, int64_t b, int64_t lo, int64_t hi{site_params}) {{"
         ));
         put(format!(
             "    if ((b < 0 && a > hi + b) || (b > 0 && a < lo + b)) {{ {trap}; return 0; }}"
@@ -1446,7 +1452,7 @@ fn emit_int_arith_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut S
     }
     if s & 4 != 0 {
         put(format!(
-            "static inline int64_t sn_tmul_s(int64_t a, int64_t b, int64_t lo, int64_t hi{site_params}) {{"
+            "static inline int64_t srx_sn_tmul_s(int64_t a, int64_t b, int64_t lo, int64_t hi{site_params}) {{"
         ));
         put("    int ovf = 0;".to_owned());
         put("    if (a > 0) {".to_owned());
@@ -1463,7 +1469,7 @@ fn emit_int_arith_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut S
     }
     if s & 8 != 0 {
         put(format!(
-            "static inline int64_t sn_tneg_s(int64_t a, int64_t lo{site_params}) {{"
+            "static inline int64_t srx_sn_tneg_s(int64_t a, int64_t lo{site_params}) {{"
         ));
         put(format!("    if (a == lo) {{ {trap}; return 0; }}"));
         put("    return (int64_t)(-a);".to_owned());
@@ -1474,7 +1480,7 @@ fn emit_int_arith_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut S
     }
     if used.trange_s {
         put(format!(
-            "static inline int64_t sn_trange_s(int64_t v, int64_t hi{site_params}) {{"
+            "static inline int64_t srx_sn_trange_s(int64_t v, int64_t hi{site_params}) {{"
         ));
         put(format!("    if (v > hi) {{ {trap}; return 0; }}"));
         put("    return v;".to_owned());
@@ -1482,13 +1488,13 @@ fn emit_int_arith_helpers(used: &UsedHelpers, trap_sink: TrapSink, c_src: &mut S
         put(String::new());
     }
     if used.wrap_s {
-        put("static inline int64_t sn_wrap_s(uint64_t v, uint32_t bits) {".to_owned());
+        put("static inline int64_t srx_sn_wrap_s(uint64_t v, uint32_t bits) {".to_owned());
         put("    if (bits < 64u) {".to_owned());
         put("        uint64_t m = (((uint64_t)1u) << bits) - 1u;".to_owned());
         put("        v &= m;".to_owned());
         put("        if (((v >> (bits - 1u)) & 1u) != 0u) { v |= ~m; }".to_owned());
         put("    }".to_owned());
-        put("    return sn_u64_to_i64(v);".to_owned());
+        put("    return srx_sn_u64_to_i64(v);".to_owned());
         put("}".to_owned());
         put(String::new());
     }
@@ -1602,7 +1608,7 @@ fn coerce_value(expr: &str, from: &IrTy, to: &IrTy, mod_ctx: &ModuleCtx<'_>) -> 
         }
         let cty = c_type_name(to, mod_ctx);
         if is_signed_int_ty(to) && !is_signed_int_ty(from) && !is_float_ty(from) {
-            return format!("({cty})sn_u64_to_i64((uint64_t)({expr}))");
+            return format!("({cty})srx_sn_u64_to_i64((uint64_t)({expr}))");
         }
         return format!("({cty})({expr})");
     }
@@ -2532,7 +2538,7 @@ fn lower_yield_stmts(
 
 #[cfg(test)]
 fn emit_state_dispatch(blocks: &[String], out: &mut String) {
-    let mut trap_fn = || "sn_trap();".to_owned();
+    let mut trap_fn = || "srx_sn_trap();".to_owned();
     emit_state_dispatch_with_trap(blocks, out, &mut trap_fn);
 }
 
@@ -2855,7 +2861,10 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
         let value = if is_signed_int_ty(&w) {
             self.used_helpers.wrap_s = true;
             self.used_helpers.u64_to_i64 = true;
-            format!("sn_wrap_s((uint64_t)({bits64}), {}u)", shift_bit_width(&w))
+            format!(
+                "srx_sn_wrap_s((uint64_t)({bits64}), {}u)",
+                shift_bit_width(&w)
+            )
         } else {
             // Conversion to an unsigned type is modular in ISO C11.
             bits64.to_owned()
@@ -2891,7 +2900,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 self.writeln(
                     indent,
                     &format!(
-                        "{out_cty} {tmp} = ({out_cty})sn_wrap_s((uint64_t)((uint64_t)(int64_t)({lhs}) {sym} (uint64_t)(int64_t)({rhs})), {bits}u);"
+                        "{out_cty} {tmp} = ({out_cty})srx_sn_wrap_s((uint64_t)((uint64_t)(int64_t)({lhs}) {sym} (uint64_t)(int64_t)({rhs})), {bits}u);"
                     ),
                 );
             } else {
@@ -2936,7 +2945,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
             self.writeln(
                 indent,
                 &format!(
-                    "{out_cty} {tmp} = ({out_cty})sn_t{name}_s((int64_t)({lhs}), (int64_t)({rhs}), {lo_c}, {hi_c}{site});"
+                    "{out_cty} {tmp} = ({out_cty})srx_sn_t{name}_s((int64_t)({lhs}), (int64_t)({rhs}), {lo_c}, {hi_c}{site});"
                 ),
             );
         } else {
@@ -2944,7 +2953,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
             self.writeln(
                 indent,
                 &format!(
-                    "{out_cty} {tmp} = ({out_cty})sn_t{name}_u((uint64_t)({lhs}), (uint64_t)({rhs}), {hi}ull{site});"
+                    "{out_cty} {tmp} = ({out_cty})srx_sn_t{name}_u((uint64_t)({lhs}), (uint64_t)({rhs}), {hi}ull{site});"
                 ),
             );
         }
@@ -2978,10 +2987,10 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
         }
         let helper = if op == BinOp::Div {
             self.used_helpers.div_i64 = true;
-            "sn_div_i64"
+            "srx_sn_div_i64"
         } else {
             self.used_helpers.rem_i64 = true;
-            "sn_rem_i64"
+            "srx_sn_rem_i64"
         };
         let (mw, sid) = self.alloc_trap_site(0, span);
         let call = match self.trap_sink {
@@ -3009,10 +3018,10 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 TrapSink::Platform => format!(", 0x{fw:08X}u, 0x{sid:08X}u"),
             };
             self.used_helpers.trange_s = true;
-            // `sn_trange_s` traps when the condition is 1.
+            // `srx_sn_trange_s` traps when the condition is 1.
             self.writeln(
                 indent,
-                &format!("(void)sn_trange_s((int64_t)({cond}), 0LL{site});"),
+                &format!("(void)srx_sn_trange_s((int64_t)({cond}), 0LL{site});"),
             );
         }
         q
@@ -3050,10 +3059,10 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
         }
         let helper = if is_div {
             self.used_helpers.div_u64 = true;
-            "sn_div_u64"
+            "srx_sn_div_u64"
         } else {
             self.used_helpers.rem_u64 = true;
-            "sn_rem_u64"
+            "srx_sn_rem_u64"
         };
         let (fw, sid) = self.alloc_trap_site(SnFaultKind::DivByZero.as_u8(), span);
         let call = match self.trap_sink {
@@ -3102,7 +3111,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     self.used_helpers.u64_to_i64 = true;
                     self.writeln(
                         indent,
-                        &format!("{out_cty} {tmp} = ({out_cty})sn_wrap_s({src}, {bits}u);"),
+                        &format!("{out_cty} {tmp} = ({out_cty})srx_sn_wrap_s({src}, {bits}u);"),
                     );
                 } else {
                     let mask = crate::backend_common::int_ty_bounds(t).map_or(0, |(_, h)| h);
@@ -3168,7 +3177,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
     fn trap_stmt(&mut self, fault: SnFaultKind, span: Span) -> String {
         let (fw, sid) = self.alloc_trap_site(fault.as_u8(), span);
         match self.trap_sink {
-            TrapSink::Inline => "sn_trap();".to_owned(),
+            TrapSink::Inline => "srx_sn_trap();".to_owned(),
             TrapSink::Platform => format!("sn_platform_trap(0x{fw:08X}u, 0x{sid:08X}u);"),
         }
     }
@@ -3576,7 +3585,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                         self.writeln(
                             indent + 1,
                             &format!(
-                                "for (int64_t {idx_var} = {start_c}; {idx_var} < {end_tmp}; {idx_var} = sn_u64_to_i64(srx_sn_wrap_add_u64((uint64_t){idx_var}, 1ull))) {{"
+                                "for (int64_t {idx_var} = {start_c}; {idx_var} < {end_tmp}; {idx_var} = srx_sn_u64_to_i64(srx_sn_wrap_add_u64((uint64_t){idx_var}, 1ull))) {{"
                             ),
                         );
                     } else {
@@ -3754,7 +3763,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                                     }
                                 };
                                 format!(
-                                    "sn_u64_to_i64({helper}((uint64_t)(int64_t)({lhs_expr}), (uint64_t)(int64_t)({val_expr})))"
+                                    "srx_sn_u64_to_i64({helper}((uint64_t)(int64_t)({lhs_expr}), (uint64_t)(int64_t)({val_expr})))"
                                 )
                             };
                             self.writeln(indent, &format!("int64_t {tmp} = {expr_c};"));
@@ -3765,10 +3774,10 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                                 BinOp::Div | BinOp::Rem => {
                                     let helper = if bin_op == BinOp::Div {
                                         self.used_helpers.div_u64 = true;
-                                        "sn_div_u64"
+                                        "srx_sn_div_u64"
                                     } else {
                                         self.used_helpers.rem_u64 = true;
-                                        "sn_rem_u64"
+                                        "srx_sn_rem_u64"
                                     };
                                     let (fw, sid) =
                                         self.alloc_trap_site(SnFaultKind::DivByZero.as_u8(), span);
@@ -3845,10 +3854,10 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     BinOp::Shl | BinOp::Shr => {
                         let helper = if matches!(bin_op, BinOp::Shl) {
                             self.used_helpers.shl_u64 = true;
-                            "sn_shl_u64"
+                            "srx_sn_shl_u64"
                         } else {
                             self.used_helpers.shr_u64 = true;
-                            "sn_shr_u64"
+                            "srx_sn_shr_u64"
                         };
                         let width = u64::from(shift_bit_width(target_ty));
                         let (fw, sid) = self.alloc_trap_site(SnFaultKind::ShiftRange.as_u8(), span);
@@ -4043,12 +4052,14 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                                 match self.trap_sink {
                                     TrapSink::Inline => {
                                         let _ = self.alloc_trap_site(0, *span);
-                                        format!("sn_div_i64((int64_t)({lval}), (int64_t)({rval}))")
+                                        format!(
+                                            "srx_sn_div_i64((int64_t)({lval}), (int64_t)({rval}))"
+                                        )
                                     }
                                     TrapSink::Platform => {
                                         let (mw, sid) = self.alloc_trap_site(0, *span);
                                         format!(
-                                            "sn_div_i64((int64_t)({lval}), (int64_t)({rval}), 0x{mw:08X}u, 0x{sid:08X}u)"
+                                            "srx_sn_div_i64((int64_t)({lval}), (int64_t)({rval}), 0x{mw:08X}u, 0x{sid:08X}u)"
                                         )
                                     }
                                 }
@@ -4058,12 +4069,14 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                                 match self.trap_sink {
                                     TrapSink::Inline => {
                                         let _ = self.alloc_trap_site(0, *span);
-                                        format!("sn_rem_i64((int64_t)({lval}), (int64_t)({rval}))")
+                                        format!(
+                                            "srx_sn_rem_i64((int64_t)({lval}), (int64_t)({rval}))"
+                                        )
                                     }
                                     TrapSink::Platform => {
                                         let (mw, sid) = self.alloc_trap_site(0, *span);
                                         format!(
-                                            "sn_rem_i64((int64_t)({lval}), (int64_t)({rval}), 0x{mw:08X}u, 0x{sid:08X}u)"
+                                            "srx_sn_rem_i64((int64_t)({lval}), (int64_t)({rval}), 0x{mw:08X}u, 0x{sid:08X}u)"
                                         )
                                     }
                                 }
@@ -4089,7 +4102,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                                     }
                                 };
                                 format!(
-                                    "sn_u64_to_i64({helper}((uint64_t)(int64_t)({lval}), (uint64_t)(int64_t)({rval})))"
+                                    "srx_sn_u64_to_i64({helper}((uint64_t)(int64_t)({lval}), (uint64_t)(int64_t)({rval})))"
                                 )
                             }
                         };
@@ -4125,10 +4138,10 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                             BinOp::Div | BinOp::Rem => {
                                 let helper = if matches!(op, BinOp::Div) {
                                     self.used_helpers.div_u64 = true;
-                                    "sn_div_u64"
+                                    "srx_sn_div_u64"
                                 } else {
                                     self.used_helpers.rem_u64 = true;
-                                    "sn_rem_u64"
+                                    "srx_sn_rem_u64"
                                 };
                                 let (fw, sid) =
                                     self.alloc_trap_site(SnFaultKind::DivByZero.as_u8(), *span);
@@ -4198,10 +4211,10 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     } else {
                         let helper = if matches!(op, BinOp::Shl) {
                             self.used_helpers.shl_u64 = true;
-                            "sn_shl_u64"
+                            "srx_sn_shl_u64"
                         } else {
                             self.used_helpers.shr_u64 = true;
-                            "sn_shr_u64"
+                            "srx_sn_shr_u64"
                         };
                         let (fw, sid) =
                             self.alloc_trap_site(SnFaultKind::ShiftRange.as_u8(), *span);
@@ -4904,7 +4917,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                             self.writeln(
                                 indent,
                                 &format!(
-                                    "{out_cty} {tmp} = ({out_cty})sn_tneg_s((int64_t)({val}), {lo_c}{site});"
+                                    "{out_cty} {tmp} = ({out_cty})srx_sn_tneg_s((int64_t)({val}), {lo_c}{site});"
                                 ),
                             );
                             (tmp, ty)
@@ -4920,7 +4933,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                             self.writeln(
                                 indent,
                                 &format!(
-                                    "int64_t {tmp} = sn_u64_to_i64(srx_sn_wrap_sub_u64(0u, {uval}));"
+                                    "int64_t {tmp} = srx_sn_u64_to_i64(srx_sn_wrap_sub_u64(0u, {uval}));"
                                 ),
                             );
                             (tmp, IrTy::I64)

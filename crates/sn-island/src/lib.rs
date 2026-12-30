@@ -499,7 +499,7 @@ mod studio {
             assert_eq!(rc0, 1);
             assert!(c11.contains("sn_safe_div"), "missing sn_safe_div: {c11}");
             let guard_pos = c11.find("return (uint64_t)0ull;").unwrap_or(usize::MAX);
-            let div_pos = c11.find("sn_div_u64((uint64_t)(sn_v_n)").unwrap_or(0);
+            let div_pos = c11.find("srx_sn_div_u64((uint64_t)(sn_v_n)").unwrap_or(0);
             assert!(
                 guard_pos < div_pos,
                 "requires-else guard must precede division: {c11}"

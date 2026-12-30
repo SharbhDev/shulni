@@ -3558,7 +3558,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     self.emit_widen_to_i64(rhs_ty);
                     let r64 = self.alloc_temp(ValType::I64);
                     self.emit_local_tee(r64);
-                    // Trap on shift count >= lhs bit width matching C11 sn_shl_u64/sn_shr_u64.
+                    // Trap on shift count >= lhs bit width matching C11 srx_sn_shl_u64/srx_sn_shr_u64.
                     self.emit_i64_const(i64::from(shift_bit_width(lhs_ty)));
                     self.code.push(0x5A); // i64.ge_u
                     self.code.push(0x04); // if void
@@ -3684,7 +3684,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 self.emit_local_get(rhs_l);
                 self.emit_widen_to_i64(rhs_ty);
                 self.emit_local_tee(r64);
-                // Trap on shift count >= lhs bit width matching C11 sn_shl_u64/sn_shr_u64.
+                // Trap on shift count >= lhs bit width matching C11 srx_sn_shl_u64/srx_sn_shr_u64.
                 self.emit_i64_const(i64::from(shift_bit_width(lhs_ty)));
                 self.code.push(0x5A); // i64.ge_u
                 self.code.push(0x04); // if void
@@ -4038,7 +4038,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     } else if is_signed_int_ty(&ty)
                         && !crate::backend_common::is_int_literal_expr(expr)
                     {
-                        // Trap on `-MIN` at the declared width (SubUnderflow, as C11 sn_tneg_s).
+                        // Trap on `-MIN` at the declared width (SubUnderflow, as C11 srx_sn_tneg_s).
                         let lo = crate::backend_common::int_ty_bounds(&ty).map_or(0, |b| b.0);
                         let tmp = self.alloc_temp(ValType::I64);
                         self.emit_widen_to_i64(&ty);
