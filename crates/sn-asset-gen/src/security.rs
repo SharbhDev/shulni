@@ -247,6 +247,71 @@ pub fn strip_terminal_escapes(raw: &str) -> String {
     out
 }
 
+/// Strips CSI/ESC-nF sequences, `\r`, non-whitespace controls, and BiDi/invisible chars without
+/// swallowing bodies of string-control sequences (`OSC`/`DCS`/`APC`/`PM`/`SOS`).
+fn strip_escapes_preserve_body(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    skip_csi_sequence(&mut chars);
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    let _ = chars.next();
+                }
+                Some(' '..='/') => {
+                    let _ = chars.next();
+                    while let Some(&c) = chars.peek() {
+                        if (' '..='/').contains(&c) {
+                            let _ = chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    if chars.peek().is_some_and(|c| ('0'..='~').contains(c)) {
+                        let _ = chars.next();
+                    }
+                }
+                Some('0'..='~') => {
+                    let _ = chars.next();
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if ch == '\u{009B}' {
+            skip_csi_sequence(&mut chars);
+            continue;
+        }
+        if matches!(
+            ch,
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}'
+        ) {
+            continue;
+        }
+        if ch == '\r' || is_bidi_or_invisible(ch) {
+            continue;
+        }
+        if ch.is_control() && ch != '\n' && ch != '\t' {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Strips non-whitespace controls and BiDi/invisible characters without consuming adjacent ASCII.
+fn strip_controls_and_invisibles(raw: &str) -> String {
+    raw.chars()
+        .filter(|&c| {
+            c != '\r' && !is_bidi_or_invisible(c) && (!c.is_control() || c == '\n' || c == '\t')
+        })
+        .collect()
+}
+
 fn is_windows_reserved_device_name(seg: &str) -> bool {
     let stem = seg.split('.').next().unwrap_or(seg).trim_end_matches(' ');
     let upper = stem.to_ascii_uppercase();
@@ -496,14 +561,11 @@ fn contains_secret_prefix(text: &str) -> Option<&'static str> {
 /// Scans raw ASCII bytes and escape/bidi-stripped text against `K-INV-12` secret prefixes.
 pub fn scan_k_inv_12(bytes: &[u8], path_label: &str) -> Result<(), Diagnostic> {
     let lossy = String::from_utf8_lossy(bytes);
-    if contains_secret_prefix(&lossy).is_some() {
-        return Err(Diagnostic::secret_leak(
-            path_label,
-            "Forbidden K-INV-12 secret prefix detected ([REDACTED:K-INV-12]).",
-        ));
-    }
-    let cleaned = strip_terminal_escapes(&lossy);
-    if contains_secret_prefix(&cleaned).is_some() {
+    if contains_secret_prefix(&lossy).is_some()
+        || contains_secret_prefix(&strip_terminal_escapes(&lossy)).is_some()
+        || contains_secret_prefix(&strip_escapes_preserve_body(&lossy)).is_some()
+        || contains_secret_prefix(&strip_controls_and_invisibles(&lossy)).is_some()
+    {
         return Err(Diagnostic::secret_leak(
             path_label,
             "Forbidden K-INV-12 secret prefix detected ([REDACTED:K-INV-12]).",
@@ -514,8 +576,14 @@ pub fn scan_k_inv_12(bytes: &[u8], path_label: &str) -> Result<(), Diagnostic> {
 
 /// Defense-in-depth scan rejecting `@crypto_leaf` after stripping bidi/invisible chars and casing.
 pub fn scan_no_crypto_leaf(text: &str, path_label: &str) -> Result<(), Diagnostic> {
-    let cleaned = strip_terminal_escapes(text).to_ascii_lowercase();
-    if cleaned.contains("@crypto_leaf") {
+    let has_token = [
+        strip_terminal_escapes(text),
+        strip_escapes_preserve_body(text),
+        strip_controls_and_invisibles(text),
+    ]
+    .iter()
+    .any(|s| s.to_ascii_lowercase().contains("@crypto_leaf"));
+    if has_token {
         return Err(Diagnostic::secret_leak(
             path_label,
             "Forbidden @crypto_leaf token rejected in generated output (SN-INV-01).",
@@ -535,8 +603,15 @@ pub fn sanitize_stderr_text(raw: &str) -> String {
     while scan_end > 0 && !raw.is_char_boundary(scan_end) {
         scan_end -= 1;
     }
+    let slice = &raw[..scan_end];
+    if contains_secret_prefix(&strip_escapes_preserve_body(slice).replace('\n', " ")).is_some()
+        || contains_secret_prefix(&strip_controls_and_invisibles(slice).replace('\n', " "))
+            .is_some()
+    {
+        return "[REDACTED:K-INV-12]".to_owned();
+    }
     let mut truncated = raw.len() > scan_end;
-    let cleaned = strip_terminal_escapes(&raw[..scan_end]);
+    let cleaned = strip_terminal_escapes(slice);
     let mut out = String::with_capacity(cleaned.len().min(MAX_STDERR_SANITIZE_BYTES));
     for ch in cleaned.chars() {
         if ch == '\n' {
@@ -1040,5 +1115,43 @@ mod tests {
         );
         let huge_secret = format!("{} SRX-SECRET:tail", "b".repeat(MAX_STDERR_SCAN_BYTES + 32));
         assert_eq!(sanitize_stderr_text(&huge_secret), "[REDACTED:K-INV-12]");
+    }
+
+    #[test]
+    fn string_control_sequences_cannot_blind_k_inv_12_or_crypto_leaf_scans() {
+        for payload in [
+            "\x1b]0;benign\nSRX-PQC-\u{200B}SK1:osc_bidi_secret",
+            "\x1b]0;gh\x00p_osc_nul_secret\x07",
+            "\x1bP0;title\nSRX-PQC-\x1b[31mSK1:dcs_csi_secret",
+            "\u{009D}0;hi\n\x1bSRX-PQC-\u{200B}SK1:c1_osc_bare_esc",
+            "\x1b]0;Bearer\nsecret_tok",
+        ] {
+            if !payload.contains("Bearer\n") {
+                assert_eq!(
+                    scan_k_inv_12(payload.as_bytes(), "blob.bin")
+                        .err()
+                        .map(|d| d.code),
+                    Some(DiagCode::AssetSecretLeak),
+                    "scan_k_inv_12 missed {payload:?}"
+                );
+            }
+            assert_eq!(
+                sanitize_stderr_text(payload),
+                "[REDACTED:K-INV-12]",
+                "sanitize_stderr_text missed {payload:?}"
+            );
+        }
+
+        for leaf in [
+            "\x1b]0;title\n@crypto_leaf",
+            "\x1bP0;\n@CrYp\x1b[31mTo_LeAf",
+            "\u{009D}0;\n\x1b@CrYp\u{200B}To_LeAf",
+        ] {
+            assert_eq!(
+                scan_no_crypto_leaf(leaf, "out.sn").err().map(|d| d.code),
+                Some(DiagCode::AssetSecretLeak),
+                "scan_no_crypto_leaf missed {leaf:?}"
+            );
+        }
     }
 }
