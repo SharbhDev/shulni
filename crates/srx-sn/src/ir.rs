@@ -3797,11 +3797,9 @@ fn infer_ir_expr_ty(
             }
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
                 let lt = infer_ir_expr_ty(lhs, locals_scope, ty_ctx);
-                if matches!(lt, IrTy::Unit) {
-                    infer_ir_expr_ty(rhs, locals_scope, ty_ctx)
-                } else {
-                    lt
-                }
+                let rt = infer_ir_expr_ty(rhs, locals_scope, ty_ctx);
+                crate::backend_common::bit_op_ty(*op, &lt, lhs, &rt, rhs)
+                    .unwrap_or(if matches!(lt, IrTy::Unit) { rt } else { lt })
             }
         },
         Expr::Unary { op, expr, .. } => match op {
@@ -8180,6 +8178,13 @@ impl<'a> NoTrapCtx<'a> {
         }
         if let Expr::Ident(name, _) = e {
             return self.ident_range_d(name, depth);
+        }
+        // A literal expression such as `~3` or `0 - 4` is negative in a signed
+        // type and large in an unsigned type, so its range is unknown here.
+        if crate::backend_common::is_int_literal_expr(e)
+            && crate::backend_common::literal_value(e).is_none_or(|v| v < 0)
+        {
+            return None;
         }
         let ty = infer_ir_expr_ty(e, &self.ty_scopes, self.ty_ctx);
         let by_ty = Self::ty_range(&ty);

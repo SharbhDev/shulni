@@ -793,6 +793,90 @@ pub(crate) fn arith_int_ty(lhs: &IrTy, lhs_lit: bool, rhs: &IrTy, rhs_lit: bool)
     }
 }
 
+/// The type of `lhs op rhs` for `&`, `|`, or `^` on two typed integer operands.
+/// An unsigned `&` only clears bits, so the left type holds its result.
+pub(crate) fn bit_join_ty(op: crate::frontend::BinOp, lhs: &IrTy, rhs: &IrTy) -> IrTy {
+    if op == crate::frontend::BinOp::BitAnd && !is_signed_int_ty(lhs) && !is_signed_int_ty(rhs) {
+        lhs.clone()
+    } else {
+        int_join_ty(lhs, rhs)
+    }
+}
+
+/// The integer type in which `&`, `|`, `^`, `<<`, or `>>` computes. `check` and
+/// both backends use it, so the result has the same width everywhere.
+/// Returns `None` for other operators, for non-integer operands, and for a signed
+/// `&` with a mask that the signed type cannot hold (`specs/sn.md` gives that mask
+/// a non-negative range, so the result does not fit the operand type).
+pub(crate) fn bit_op_ty(
+    op: crate::frontend::BinOp,
+    lhs_ty: &IrTy,
+    lhs: &Expr,
+    rhs_ty: &IrTy,
+    rhs: &Expr,
+) -> Option<IrTy> {
+    use crate::frontend::BinOp;
+    match op {
+        BinOp::Shl | BinOp::Shr => return is_int_ty(lhs_ty).then(|| lhs_ty.clone()),
+        BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {}
+        _ => return None,
+    }
+    if !is_int_ty(lhs_ty) || !is_int_ty(rhs_ty) {
+        return None;
+    }
+    let (lit_l, lit_r) = (is_int_literal_expr(lhs), is_int_literal_expr(rhs));
+    if !lit_l && !lit_r {
+        return Some(bit_join_ty(op, lhs_ty, rhs_ty));
+    }
+    let w = arith_int_ty(lhs_ty, lit_l, rhs_ty, lit_r);
+    let mask = if lit_l { lhs } else { rhs };
+    if op == BinOp::BitAnd && lit_l != lit_r && is_signed_int_ty(&w) && !literal_fits(mask, &w) {
+        return None;
+    }
+    Some(w)
+}
+
+/// True when the literal expression `e` has a value that `ty` holds.
+fn literal_fits(e: &Expr, ty: &IrTy) -> bool {
+    literal_value(e)
+        .zip(int_ty_bounds(ty))
+        .is_some_and(|(v, (lo, hi))| (lo..=hi).contains(&i128::from(v)))
+}
+
+/// The signed value of a literal-only integer expression, or `None` when a
+/// step does not fit `i64`.
+pub(crate) fn literal_value(e: &Expr) -> Option<i64> {
+    use crate::frontend::{BinOp, UnOp};
+    match e {
+        Expr::Int(n, _) => i64::try_from(*n).ok(),
+        Expr::Unary { op, expr, .. } => {
+            let v = literal_value(expr)?;
+            match op {
+                UnOp::Neg => v.checked_neg(),
+                UnOp::BitNot => Some(!v),
+                UnOp::Not => None,
+            }
+        }
+        Expr::Bin { op, lhs, rhs, .. } => {
+            let (a, b) = (literal_value(lhs)?, literal_value(rhs)?);
+            match op {
+                BinOp::Add => a.checked_add(b),
+                BinOp::Sub => a.checked_sub(b),
+                BinOp::Mul => a.checked_mul(b),
+                BinOp::Div => a.checked_div(b),
+                BinOp::Rem => a.checked_rem(b),
+                BinOp::BitAnd => Some(a & b),
+                BinOp::BitOr => Some(a | b),
+                BinOp::BitXor => Some(a ^ b),
+                BinOp::Shl => a.checked_shl(u32::try_from(b).ok()?),
+                BinOp::Shr => a.checked_shr(u32::try_from(b).ok()?),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Integer builtins for explicit modular arithmetic and explicit conversion.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum IntBuiltin {

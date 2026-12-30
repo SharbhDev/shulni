@@ -73,7 +73,12 @@ fn reduced(op: BinOp, l: &IntVal, r: &IntVal) -> Option<IntVal> {
         }
         _ => return None,
     };
-    let ty = l.ty.clone().or_else(|| r.ty.clone());
+    let ty = match (&l.ty, &r.ty) {
+        (Some(a), Some(b)) if op == BinOp::BitAnd => {
+            Some(crate::backend_common::bit_join_ty(op, a, b))
+        }
+        (a, b) => a.clone().or_else(|| b.clone()),
+    };
     Some(IntVal { lo, hi, ty })
 }
 

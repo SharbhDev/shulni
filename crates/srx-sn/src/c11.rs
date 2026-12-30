@@ -2735,11 +2735,9 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 }
                 BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
                     let lt = self.infer_expr_ty(lhs);
-                    if matches!(lt, IrTy::Unit) {
-                        self.infer_expr_ty(rhs)
-                    } else {
-                        lt
-                    }
+                    let rt = self.infer_expr_ty(rhs);
+                    crate::backend_common::bit_op_ty(*op, &lt, lhs, &rt, rhs)
+                        .unwrap_or(if matches!(lt, IrTy::Unit) { rt } else { lt })
                 }
             },
             Expr::Unary { op, expr, .. } => match op {
@@ -2846,6 +2844,24 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
             body_hash: self.fn_body_hash.to_owned(),
         });
         (fault_kind_word, site_id)
+    }
+
+    /// Declares a temporary of type `w` that keeps the low bits of the 64-bit
+    /// pattern `bits64`. Without a type, the temporary is `uint64_t`.
+    fn emit_int_bits(&mut self, bits64: &str, w: Option<IrTy>, indent: usize) -> (String, IrTy) {
+        let tmp = self.fresh_tmp();
+        let w = w.unwrap_or(IrTy::U64);
+        let cty = w.c_name();
+        let value = if is_signed_int_ty(&w) {
+            self.used_helpers.wrap_s = true;
+            self.used_helpers.u64_to_i64 = true;
+            format!("sn_wrap_s((uint64_t)({bits64}), {}u)", shift_bit_width(&w))
+        } else {
+            // Conversion to an unsigned type is modular in ISO C11.
+            bits64.to_owned()
+        };
+        self.writeln(indent, &format!("{cty} {tmp} = ({cty})({value});"));
+        (tmp, w)
     }
 
     /// Lowers integer `+`, `-`, or `*` at the width of `w` (`BinOpTrap` or `BinOpWrap`).
@@ -4144,14 +4160,9 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     let (rval, rty) = self.lower_expr(rhs, indent);
                     self.refuse_float_operand(op.as_str(), [&lty, &rty]);
                     let sym = op.as_str();
-                    let tmp = self.fresh_tmp();
-                    self.writeln(
-                        indent,
-                        &format!(
-                            "uint64_t {tmp} = (uint64_t)((uint64_t)({lval}) {sym} (uint64_t)({rval}));"
-                        ),
-                    );
-                    (tmp, IrTy::U64)
+                    let w = crate::backend_common::bit_op_ty(*op, &lty, lhs, &rty, rhs);
+                    let bits = format!("(uint64_t)({lval}) {sym} (uint64_t)({rval})");
+                    self.emit_int_bits(&bits, w, indent)
                 }
                 BinOp::Shl | BinOp::Shr => {
                     let (lval, lty) = self.lower_expr(lhs, indent);
@@ -4187,7 +4198,10 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                         };
                         self.writeln(indent, &format!("uint64_t {tmp} = {call};"));
                     }
-                    (tmp, IrTy::U64)
+                    match crate::backend_common::bit_op_ty(*op, &lty, lhs, &rty, rhs) {
+                        Some(w) if w != IrTy::U64 => self.emit_int_bits(&tmp, Some(w), indent),
+                        _ => (tmp, IrTy::U64),
+                    }
                 }
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                     let lhint = self.enum_ty_hint(self.infer_expr_ty(rhs));
@@ -4896,12 +4910,8 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                         }
                     }
                     UnOp::BitNot => {
-                        let tmp = self.fresh_tmp();
-                        self.writeln(
-                            indent,
-                            &format!("uint64_t {tmp} = (uint64_t)(~((uint64_t)({val})));"),
-                        );
-                        (tmp, IrTy::U64)
+                        let w = is_int_ty(&ty).then(|| ty.clone());
+                        self.emit_int_bits(&format!("~((uint64_t)({val}))"), w, indent)
                     }
                 }
             }

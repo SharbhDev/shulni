@@ -600,6 +600,221 @@ fn arm_cases() -> Vec<(String, usize, Vec<i128>, Option<i128>)> {
     cases
 }
 
+/// `&`, `|`, `^`, `<<`, `>>`, and `~` results have the checked width.
+const BIT_MODULE: &str = "\
+pub fn and_inc(x: U8) -> U8 ! {} {
+    let y = x & 255
+    y += 1
+    y
+}
+pub fn literal_and_inc(x: U8) -> U8 ! {} {
+    let y = 255 & x
+    y += 1
+    y
+}
+pub fn and_add(x: U8) -> U8 ! {} {
+    (x & 255) + 1
+}
+pub fn or_inc(x: U8) -> U8 ! {} {
+    let y = x | 0
+    y += 1
+    y
+}
+pub fn shr_inc(x: U8) -> U8 ! {} {
+    let y = x >> 0
+    y += 1
+    y
+}
+pub fn xor_mul(x: U8) -> U8 ! {} {
+    (x ^ 0) * 2
+}
+pub fn not_val(x: U8) -> U8 ! {} {
+    ~x
+}
+pub fn not_cmp(x: U8) -> U8 ! {} {
+    let y = ~x
+    if y == 250 { 1 } else { 0 }
+}
+pub fn not_inc(x: U8) -> U8 ! {} {
+    let y = ~x
+    y += 1
+    y
+}
+pub fn shl_cmp(x: U8) -> U8 ! {} {
+    if (x << 4) == 0 { 1 } else { 0 }
+}
+pub fn shl_inc(x: U8) -> U8 ! {} {
+    let y = x << 1
+    y += 1
+    y
+}
+pub fn shl_shr(x: U8) -> U8 ! {} {
+    ((x & 255) << 4) >> 4
+}
+pub fn widen_u64(v: U64) -> U64 ! {} {
+    v
+}
+pub fn shl_arg(x: U8) -> U8 ! {} {
+    if widen_u64(x << 4) == 0 { 1 } else { 0 }
+}
+pub fn shl_count(x: U8) -> U8 ! {} {
+    let y = x & 255
+    y << 8
+}
+pub fn not_u16(x: U16) -> U16 ! {} {
+    ~x
+}
+pub fn or_inc_u32(x: U32) -> U32 ! {} {
+    let y = x | 0
+    y += 1
+    y
+}
+pub fn shl_u32(x: U32) -> U32 ! {} {
+    let y = x << 31
+    y += 1
+    y
+}
+pub fn not_u64(x: U64) -> U64 ! {} {
+    ~x
+}
+pub fn top_bit(x: U64) -> U64 ! {} {
+    x << 63
+}
+pub fn not_i8(x: I8) -> I8 ! {} {
+    let y = ~x
+    y += 1
+    y
+}
+pub fn not_i8_cmp(x: I8) -> I8 ! {} {
+    if ~x < 0 { 1 } else { 0 }
+}
+pub fn and_i8(x: I8) -> I8 ! {} {
+    let y = x & -1
+    y += 1
+    y
+}
+pub fn shl_i8(x: I8) -> I8 ! {} {
+    let y = x << 1
+    y -= 1
+    y
+}
+pub fn xor_i32(x: I32) -> I32 ! {} {
+    let y = x ^ 0
+    y += 1
+    y
+}
+pub fn mixed_width(x: U8) -> U16 ! {} {
+    let w: U16 = 511
+    let y = x | w
+    y += 1
+    y
+}
+pub fn or_const(x: U8) -> U8 ! {} {
+    if (x | 256) == x { 1 } else { 0 }
+}
+pub fn typed_xor(x: U8) -> U8 ! {} {
+    let z: U8 = 3
+    let y = x ^ z
+    y += 1
+    y
+}
+pub fn not_mask(x: U8) -> U8 ! {} {
+    let y = ~x & x
+    y += 255
+    y += 1
+    y
+}
+pub fn shl_assign(x: U8) -> U8 ! {} {
+    let y = x
+    y <<= 4
+    y += 16
+    y
+}
+pub fn shl_assign_i8(x: I8) -> I8 ! {} {
+    let y = x
+    y <<= 1
+    y -= 1
+    y
+}
+pub fn align_i8(x: I8) -> I8 ! {} {
+    let y = x & ~3
+    y -= 4
+    y
+}
+pub fn mask_expr_i8(x: I8) -> I8 ! {} {
+    let y = x & ((1 << 3) - 1)
+    y += 121
+    y
+}
+pub fn literal_bits(x: U8) -> U64 ! {} {
+    let y = 1 << 40
+    y
+}
+";
+
+fn bit_cases() -> Vec<(String, usize, Vec<i128>, Option<i128>)> {
+    let ty = |name: &str| INT_TYS.iter().position(|t| t.0 == name).unwrap_or(0);
+    let (u8t, u16t, u32t, u64t) = (ty("u8"), ty("u16"), ty("u32"), ty("u64"));
+    let (i8t, i32t) = (ty("i8"), ty("i32"));
+    let mut cases = Vec::new();
+    let mut c = |f: &str, t: usize, arg: i128, want: Option<i128>| {
+        cases.push((f.to_owned(), t, vec![arg], want));
+    };
+    for f in ["and_inc", "literal_and_inc", "and_add", "or_inc", "shr_inc"] {
+        c(f, u8t, 255, None);
+        c(f, u8t, 40, Some(41));
+    }
+    c("xor_mul", u8t, 200, None);
+    c("xor_mul", u8t, 100, Some(200));
+    c("not_val", u8t, 5, Some(250));
+    c("not_cmp", u8t, 5, Some(1));
+    c("not_inc", u8t, 0, None);
+    c("not_inc", u8t, 5, Some(251));
+    c("shl_cmp", u8t, 16, Some(1));
+    c("shl_cmp", u8t, 1, Some(0));
+    c("shl_inc", u8t, 200, Some(145));
+    c("shl_shr", u8t, 255, Some(15));
+    c("shl_arg", u8t, 16, Some(1));
+    c("shl_count", u8t, 1, None);
+    c("not_u16", u16t, 0, Some(65535));
+    c("or_inc_u32", u32t, u32::MAX.into(), None);
+    c("or_inc_u32", u32t, 7, Some(8));
+    c("shl_u32", u32t, 3, Some(0x8000_0001));
+    c("not_u64", u64t, 0, Some(u64::MAX.into()));
+    c("top_bit", u64t, 3, Some(1 << 63));
+    c("not_i8", i8t, -128, None);
+    c("not_i8", i8t, 127, Some(-127));
+    c("not_i8_cmp", i8t, 5, Some(1));
+    c("and_i8", i8t, 127, None);
+    c("and_i8", i8t, -5, Some(-4));
+    c("shl_i8", i8t, -64, None);
+    c("shl_i8", i8t, 1, Some(1));
+    c("shl_i8", i8t, 65, Some(-127));
+    c("xor_i32", i32t, i32::MAX.into(), None);
+    c("xor_i32", i32t, -2, Some(-1));
+    c("or_const", u8t, 7, Some(1));
+    c("typed_xor", u8t, 252, None);
+    c("typed_xor", u8t, 1, Some(3));
+    c("not_mask", u8t, 9, None);
+    c("shl_assign", u8t, 15, None);
+    c("shl_assign", u8t, 16, Some(16));
+    c("shl_assign_i8", i8t, -64, None);
+    c("shl_assign_i8", i8t, 65, Some(-127));
+    c("align_i8", i8t, -128, None);
+    c("align_i8", i8t, 7, Some(0));
+    c("mask_expr_i8", i8t, -1, None);
+    c("mask_expr_i8", i8t, 8, Some(121));
+    // Two typed operands compute in the wider type, so no bit is lost.
+    c("mixed_width", u8t, 0, Some(512));
+    c("literal_bits", u8t, 0, Some(1 << 40));
+    cases
+}
+
+#[test]
+fn bitwise_and_shift_results_keep_their_width_on_c11_and_wasm() -> Result<(), String> {
+    assert_backends("bit", BIT_MODULE, &bit_cases())
+}
+
 #[test]
 fn if_and_match_arm_tails_keep_their_width_on_c11_and_wasm() -> Result<(), String> {
     assert_backends("arm", ARM_MODULE, &arm_cases())

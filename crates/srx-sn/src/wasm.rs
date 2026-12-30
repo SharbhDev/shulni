@@ -2509,7 +2509,9 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                         IrTy::U64
                     }
                 }
-                BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => IrTy::U64,
+                BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
+                    self.bit_ty(*op, lhs, rhs).unwrap_or(IrTy::U64)
+                }
             },
             Expr::Unary { op, expr, .. } => match op {
                 UnOp::Not => IrTy::Bool,
@@ -2524,7 +2526,10 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                         IrTy::I64
                     }
                 }
-                UnOp::BitNot => IrTy::U64,
+                UnOp::BitNot => {
+                    let inner = self.infer_expr_ty(expr);
+                    if is_int_ty(&inner) { inner } else { IrTy::U64 }
+                }
             },
             Expr::Borrow { is_mut, target, .. } => IrTy::Ref {
                 is_mut: *is_mut,
@@ -3297,6 +3302,97 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         w
     }
 
+    /// The integer type of a bit operation (`bit_op_ty`), or `None`.
+    fn bit_ty(&self, op: BinOp, lhs: &Expr, rhs: &Expr) -> Option<IrTy> {
+        let lt = self.infer_expr_ty(lhs);
+        let rt = self.infer_expr_ty(rhs);
+        crate::backend_common::bit_op_ty(op, &lt, lhs, &rt, rhs)
+    }
+
+    /// Lowers a binary operator other than the checked arithmetic, logic, and
+    /// equality forms. Bit operations leave a 32-bit or 64-bit result.
+    fn lower_plain_bin(
+        &mut self,
+        op: BinOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        expected_ty: Option<&IrTy>,
+    ) -> IrTy {
+        if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
+            && expected_ty.is_some_and(Self::is_narrow_unsigned_ty)
+        {
+            let l_inf = self.infer_expr_ty(lhs);
+            let r_inf = self.infer_expr_ty(rhs);
+            if !is_signed_int_ty(&l_inf)
+                && !is_float_ty(&l_inf)
+                && !is_signed_int_ty(&r_inf)
+                && !is_float_ty(&r_inf)
+            {
+                let lty = self.lower_expr_expected(lhs, Some(&IrTy::U32));
+                if Self::is_unsigned_i32_ty(&lty) {
+                    let opc = match op {
+                        BinOp::Add => 0x6A,
+                        BinOp::Sub => 0x6B,
+                        _ => 0x6C,
+                    };
+                    if let Some(n32) = self.try_unsigned_i32_const(rhs) {
+                        self.emit_i32_const(n32 as i32);
+                        self.code.push(opc);
+                        return IrTy::U32;
+                    }
+                    let rty = self.lower_expr_expected(rhs, Some(&IrTy::U32));
+                    if Self::is_unsigned_i32_ty(&rty) {
+                        self.code.push(opc);
+                        return IrTy::U32;
+                    }
+                    return self.emit_binop_values(op, &lty, &rty);
+                }
+                let rty = self.lower_expr(rhs);
+                return self.emit_binop_values(op, &lty, &rty);
+            }
+        }
+        let mut lty = self.lower_expr(lhs);
+        let i32_eligible = matches!(
+            op,
+            BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge
+                | BinOp::BitAnd
+                | BinOp::BitOr
+                | BinOp::BitXor
+                | BinOp::Div
+                | BinOp::Rem
+        );
+        if i32_eligible && Self::is_unsigned_i32_ty(&lty) {
+            if let Some(n32) = self.try_unsigned_i32_const(rhs) {
+                self.emit_i32_const(n32 as i32);
+                return self.emit_unsigned_i32_binop(op);
+            }
+            if Self::is_unsigned_i32_ty(&self.infer_expr_ty(rhs)) {
+                let rty = self.lower_expr(rhs);
+                if Self::is_unsigned_i32_ty(&rty) {
+                    return self.emit_unsigned_i32_binop(op);
+                }
+                return self.emit_binop_values(op, &lty, &rty);
+            }
+        }
+        if !matches!(op, BinOp::Shl | BinOp::Shr)
+            && !is_float_ty(&lty)
+            && !is_float_ty(&self.infer_expr_ty(rhs))
+            && self.mod_ctx.val_type(&lty) == Some(ValType::I32)
+        {
+            self.emit_widen_to_i64(&lty);
+            lty = if is_signed_int_ty(&lty) {
+                IrTy::I64
+            } else {
+                IrTy::U64
+            };
+        }
+        let rty = self.lower_expr(rhs);
+        self.emit_binop_values(op, &lty, &rty)
+    }
+
     fn is_int_arith(&self, lhs: &Expr, rhs: &Expr) -> bool {
         is_int_ty(&self.infer_expr_ty(lhs)) && is_int_ty(&self.infer_expr_ty(rhs))
     }
@@ -3803,79 +3899,20 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     self.emit_binop_values(*op, &lty, &rty)
                 }
                 _ => {
-                    if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
-                        && expected_ty.is_some_and(Self::is_narrow_unsigned_ty)
-                    {
-                        let l_inf = self.infer_expr_ty(lhs);
-                        let r_inf = self.infer_expr_ty(rhs);
-                        if !is_signed_int_ty(&l_inf)
-                            && !is_float_ty(&l_inf)
-                            && !is_signed_int_ty(&r_inf)
-                            && !is_float_ty(&r_inf)
-                        {
-                            let lty = self.lower_expr_expected(lhs, Some(&IrTy::U32));
-                            if Self::is_unsigned_i32_ty(&lty) {
-                                let opc = match op {
-                                    BinOp::Add => 0x6A,
-                                    BinOp::Sub => 0x6B,
-                                    _ => 0x6C,
-                                };
-                                if let Some(n32) = self.try_unsigned_i32_const(rhs) {
-                                    self.emit_i32_const(n32 as i32);
-                                    self.code.push(opc);
-                                    return IrTy::U32;
-                                }
-                                let rty = self.lower_expr_expected(rhs, Some(&IrTy::U32));
-                                if Self::is_unsigned_i32_ty(&rty) {
-                                    self.code.push(opc);
-                                    return IrTy::U32;
-                                }
-                                return self.emit_binop_values(*op, &lty, &rty);
-                            }
-                            let rty = self.lower_expr(rhs);
-                            return self.emit_binop_values(*op, &lty, &rty);
+                    let w = match op {
+                        BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
+                            self.bit_ty(*op, lhs, rhs)
                         }
-                    }
-                    let mut lty = self.lower_expr(lhs);
-                    let i32_eligible = matches!(
-                        op,
-                        BinOp::Lt
-                            | BinOp::Le
-                            | BinOp::Gt
-                            | BinOp::Ge
-                            | BinOp::BitAnd
-                            | BinOp::BitOr
-                            | BinOp::BitXor
-                            | BinOp::Div
-                            | BinOp::Rem
-                    );
-                    if i32_eligible && Self::is_unsigned_i32_ty(&lty) {
-                        if let Some(n32) = self.try_unsigned_i32_const(rhs) {
-                            self.emit_i32_const(n32 as i32);
-                            return self.emit_unsigned_i32_binop(*op);
+                        _ => None,
+                    };
+                    let out = self.lower_plain_bin(*op, lhs, rhs, expected_ty);
+                    match w {
+                        Some(w) => {
+                            self.emit_coerce(&out, &w);
+                            w
                         }
-                        if Self::is_unsigned_i32_ty(&self.infer_expr_ty(rhs)) {
-                            let rty = self.lower_expr(rhs);
-                            if Self::is_unsigned_i32_ty(&rty) {
-                                return self.emit_unsigned_i32_binop(*op);
-                            }
-                            return self.emit_binop_values(*op, &lty, &rty);
-                        }
+                        None => out,
                     }
-                    if !matches!(op, BinOp::Shl | BinOp::Shr)
-                        && !is_float_ty(&lty)
-                        && !is_float_ty(&self.infer_expr_ty(rhs))
-                        && self.mod_ctx.val_type(&lty) == Some(ValType::I32)
-                    {
-                        self.emit_widen_to_i64(&lty);
-                        lty = if is_signed_int_ty(&lty) {
-                            IrTy::I64
-                        } else {
-                            IrTy::U64
-                        };
-                    }
-                    let rty = self.lower_expr(rhs);
-                    self.emit_binop_values(*op, &lty, &rty)
                 }
             },
             Expr::Unary { op, expr, .. } => match op {
@@ -3901,7 +3938,16 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     self.emit_widen_to_i64(&ty);
                     self.emit_i64_const(-1);
                     self.code.push(0x85); // i64.xor
-                    IrTy::U64
+                    if !is_int_ty(&ty) {
+                        return IrTy::U64;
+                    }
+                    let wide = if is_signed_int_ty(&ty) {
+                        IrTy::I64
+                    } else {
+                        IrTy::U64
+                    };
+                    self.emit_coerce(&wide, &ty);
+                    ty
                 }
                 UnOp::Neg => {
                     let ty = self.lower_expr(expr);

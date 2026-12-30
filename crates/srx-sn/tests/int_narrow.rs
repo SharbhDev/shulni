@@ -250,3 +250,30 @@ pub fn f(c: Bool, t: U8, w: U64) -> U64 ! {} {
 ";
     assert_eq!(codes("no_trap_shadow", src), ["SN_NO_TRAP_VIOLATION"]);
 }
+
+#[test]
+fn a_bit_operation_has_the_type_that_holds_both_typed_operands() {
+    // `|` of `U8` and `U16` is a `U16`, also through an untyped `let`.
+    let or = "pub fn f(x: U8, w: U16) -> U8 ! {} {
+    let y = x | w
+    y
+}
+";
+    assert_eq!(codes("bit_or_join", or), ["IR_INT_NARROW"]);
+    // An unsigned `&` clears bits only, so the left type holds the result.
+    let and = "pub fn f(x: U8, w: U16) -> U8 ! {} {
+    let y = x & w
+    y
+}
+";
+    assert_eq!(codes("bit_and_left", and), Vec::<String>::new());
+    let literal_left = "pub fn f(x: U8) -> U8 ! {} {
+    let y = 15 & x
+    y
+}
+";
+    assert_eq!(
+        codes("bit_literal_left", literal_left),
+        Vec::<String>::new()
+    );
+}
