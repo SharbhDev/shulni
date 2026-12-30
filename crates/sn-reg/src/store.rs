@@ -168,6 +168,12 @@ impl RegistryStore {
             ));
         }
 
+        if entries.len() >= MAX_INDEX_ENTRIES {
+            return Err(format!(
+                "index.yaml exceeds maximum entry count ({MAX_INDEX_ENTRIES})."
+            ));
+        }
+
         ensure_safe_dir_under(&self.root, Path::new("blobs/sha256"))?;
         let blob_path = self.blob_path(&packed.bundle_sha256)?;
         match fs::symlink_metadata(&blob_path) {
@@ -227,6 +233,13 @@ impl RegistryStore {
         verify_existing_dir_chain(&self.root, Path::new("blobs/sha256"))?;
         let blob_path = self.blob_path(&entry.sha256)?;
         let bytes = read_regular_file_capped(&blob_path, MAX_BUNDLE_BLOB_BYTES)?;
+        let actual = sha256_hex(&bytes);
+        if actual != entry.sha256 {
+            return Err(format!(
+                "Blob SHA-256 mismatch for {name}@{version}: expected {}, got {actual}.",
+                entry.sha256
+            ));
+        }
         Ok((entry, bytes))
     }
 
@@ -916,5 +929,51 @@ entries:
             "schema_version: 1\nentries:\n  - name: \"foo\"\n    version: \"1.0\\0\"\n    sha256: \"{digest}\"\n    manifest_sha256: \"0\"\n    lock_sha256: \"0\"\n    module_count: 1\n    mcu_ready: true\n    yanked: false\n"
         );
         assert!(parse_index_yaml(&bad_ver).is_err());
+    }
+
+    #[test]
+    fn read_bundle_bytes_verifies_blob_sha256_integrity() -> Result<(), String> {
+        let root = unique_temp_dir("read-bundle-verify");
+        let blobs_dir = root.join("blobs").join("sha256");
+        fs::create_dir_all(&blobs_dir).map_err(|e| e.to_string())?;
+        let payload = b"pub fn ok() -> U32 ! {} { 1 }\n".to_vec();
+        let (bytes, sha) = bundle::encode_bundle(
+            "verified",
+            "1.0.0",
+            "mhash",
+            "lhash",
+            true,
+            1,
+            vec![bundle::BundleFile {
+                rel_path: "src/lib.sn".to_owned(),
+                sha256: sha256_hex(&payload),
+                bytes: payload,
+            }],
+        )?;
+        let blob_path = blobs_dir.join(format!("{sha}.bundle"));
+        fs::write(&blob_path, &bytes).map_err(|e| e.to_string())?;
+        let idx = format!(
+            "schema_version: 1\nentries:\n  - name: \"verified\"\n    version: \"1.0.0\"\n    sha256: \"{sha}\"\n    manifest_sha256: \"mhash\"\n    lock_sha256: \"lhash\"\n    module_count: 1\n    mcu_ready: true\n    yanked: false\n"
+        );
+        fs::write(root.join("index.yaml"), idx).map_err(|e| e.to_string())?;
+
+        let store = RegistryStore::open(root.clone());
+        let (entry, read_bytes) = store.read_bundle_bytes("verified", "1.0.0", false)?;
+        assert_eq!(entry.sha256, sha);
+        assert_eq!(read_bytes, bytes);
+
+        let mut tampered = bytes;
+        if let Some(last) = tampered.last_mut() {
+            *last ^= 0xFF;
+        }
+        fs::write(&blob_path, &tampered).map_err(|e| e.to_string())?;
+        let err = store
+            .read_bundle_bytes("verified", "1.0.0", false)
+            .err()
+            .ok_or_else(|| "expected SHA-256 mismatch error".to_owned())?;
+        assert!(err.contains("SHA-256 mismatch"), "unexpected error: {err}");
+
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
     }
 }

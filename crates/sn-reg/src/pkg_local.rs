@@ -110,11 +110,9 @@ fn unquote_toml_str(raw: &str) -> Result<String, String> {
             '\\' => match chars.next() {
                 Some('\\') => out.push('\\'),
                 Some('"') => out.push('"'),
-                Some('n') => out.push('\n'),
-                Some('r') => out.push('\r'),
-                Some('t') => out.push('\t'),
-                Some('b') => out.push('\u{0008}'),
-                Some('f') => out.push('\u{000C}'),
+                Some('n' | 'r' | 't' | 'b' | 'f') => {
+                    return Err("Disallowed control escape in TOML string.".to_owned());
+                }
                 Some('u') => {
                     let ch = parse_toml_unicode4(&mut chars)?;
                     if ch.is_control() || crate::is_disallowed_invisible(ch) {
@@ -169,7 +167,7 @@ fn is_valid_version(v: &str) -> bool {
 }
 
 fn is_safe_dep_path(raw: &str) -> bool {
-    !(raw.trim().is_empty()
+    if raw.trim().is_empty()
         || raw.trim() != raw
         || raw.len() > 1_024
         || raw.starts_with('/')
@@ -177,7 +175,34 @@ fn is_safe_dep_path(raw: &str) -> bool {
         || raw.contains(':')
         || raw.contains('"')
         || raw.contains("//")
-        || crate::has_control_or_invisible(raw))
+        || raw
+            .bytes()
+            .any(|b| matches!(b, b'<' | b'>' | b'|' | b'?' | b'*'))
+        || crate::has_control_or_invisible(raw)
+    {
+        return false;
+    }
+    let trimmed = raw.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut depth = 0usize;
+    for seg in trimmed.split('/') {
+        depth += 1;
+        if depth > 64 || seg.is_empty() {
+            return false;
+        }
+        if seg == "." || seg == ".." {
+            continue;
+        }
+        if seg.ends_with('.')
+            || seg.ends_with(' ')
+            || crate::bundle::is_windows_reserved_device_name(seg)
+        {
+            return false;
+        }
+    }
+    true
 }
 
 fn parse_toml_bool(key: &str, val: &str, line_no: usize) -> Result<bool, String> {
@@ -244,7 +269,12 @@ fn split_top_level_commas(input: &str) -> Result<Vec<&str>, String> {
     Ok(parts)
 }
 
-fn parse_str_array(key: &str, val: &str, line_no: usize) -> Result<Vec<String>, String> {
+fn parse_str_array(
+    key: &str,
+    val: &str,
+    line_no: usize,
+    max_items: usize,
+) -> Result<Vec<String>, String> {
     let trimmed = val.trim();
     let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
         return Err(format!(
@@ -256,7 +286,12 @@ fn parse_str_array(key: &str, val: &str, line_no: usize) -> Result<Vec<String>, 
         return Ok(Vec::new());
     }
     let parts = split_top_level_commas(inner)?;
-    let mut out = Vec::with_capacity(parts.len());
+    if parts.len() > max_items.saturating_add(1) {
+        return Err(format!(
+            "Array '{key}' at line {line_no} exceeds maximum item count ({max_items})."
+        ));
+    }
+    let mut out = Vec::with_capacity(parts.len().min(max_items));
     for (idx, raw_item) in parts.iter().enumerate() {
         let item = raw_item.trim();
         if item.is_empty() {
@@ -265,13 +300,18 @@ fn parse_str_array(key: &str, val: &str, line_no: usize) -> Result<Vec<String>, 
             }
             return Err(format!("Empty element in '{key}' array at line {line_no}."));
         }
+        if out.len() >= max_items {
+            return Err(format!(
+                "Array '{key}' at line {line_no} exceeds maximum item count ({max_items})."
+            ));
+        }
         out.push(unquote_toml_str(item)?);
     }
     Ok(out)
 }
 
 fn parse_allowed_effects(val: &str, line_no: usize) -> Result<Vec<String>, String> {
-    let items = parse_str_array("allowed_effects", val, line_no)?;
+    let items = parse_str_array("allowed_effects", val, line_no, KNOWN_EFFECTS.len())?;
     let mut seen = BTreeSet::new();
     for name in &items {
         if !KNOWN_EFFECTS.contains(&name.as_str()) {
@@ -590,7 +630,14 @@ pub fn parse_lockfile(src: &str) -> Result<PackageLock, String> {
                 "name" => entry.name = Some(unquote_toml_str(val)?),
                 "path" => entry.path = Some(unquote_toml_str(val)?),
                 "sha256" => entry.sha256 = Some(unquote_toml_str(val)?),
-                "imports" => entry.imports = Some(parse_str_array("imports", val, line_no)?),
+                "imports" => {
+                    entry.imports = Some(parse_str_array(
+                        "imports",
+                        val,
+                        line_no,
+                        MAX_LOCK_MODULE_IMPORTS,
+                    )?);
+                }
                 other => {
                     return Err(format!(
                         "Unknown key '{other}' in sn.lock [[module]] at line {line_no}."
@@ -838,5 +885,54 @@ mod tests {
             assert!(!err.contains(forbidden));
         }
         Ok(())
+    }
+
+    #[test]
+    fn rejects_control_escapes_unsafe_windows_dep_paths_and_oversized_arrays() {
+        for bad in [
+            "\"a\\nb\"",
+            "\"a\\rb\"",
+            "\"a\\tb\"",
+            "\"a\\bb\"",
+            "\"a\\fb\"",
+        ] {
+            assert!(
+                unquote_toml_str(bad).is_err(),
+                "expected control escape rejection for {bad}"
+            );
+        }
+        for bad_dep in [
+            "../CON",
+            "../nul.pkg",
+            "../COM1",
+            "../a<b",
+            "../a|b",
+            "../a*b",
+            "../dir.",
+            "../dir /sub",
+        ] {
+            let m = format!(
+                "[package]\nname = \"a\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n[dependencies]\nd = \"{bad_dep}\"\n"
+            );
+            assert!(
+                parse_manifest(&m).is_err(),
+                "expected dep path rejection for {bad_dep:?}"
+            );
+        }
+        assert!(is_safe_dep_path("../dep_a"));
+        assert!(is_safe_dep_path("./sub/dep_b"));
+
+        let many_effects = vec!["\"Io\""; KNOWN_EFFECTS.len() + 1].join(", ");
+        let m_over = format!(
+            "[package]\nname = \"a\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\nallowed_effects = [{many_effects}]\n"
+        );
+        assert!(parse_manifest(&m_over).is_err());
+
+        let h = zero_hash();
+        let many_imports = vec!["\"m::f\""; MAX_LOCK_MODULE_IMPORTS + 1].join(", ");
+        let l_over = format!(
+            "schema_version = 1\npackage_name = \"a\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{h}\"\n[[module]]\nname = \"m1\"\npath = \"src/lib.sn\"\nsha256 = \"{h}\"\nimports = [{many_imports}]\n"
+        );
+        assert!(parse_lockfile(&l_over).is_err());
     }
 }
