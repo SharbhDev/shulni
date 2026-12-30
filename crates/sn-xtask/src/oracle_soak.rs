@@ -94,7 +94,16 @@ fn line_sets_legacy_rust_backend(code: &str) -> Option<&'static str> {
     None
 }
 
+fn is_forbidden_soak_char(ch: char) -> bool {
+    (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')) || crate::is_invisible_or_bidi(ch)
+}
+
 pub fn scan_workflow_text(rel_path: &str, content: &str, errors: &mut Vec<String>) {
+    if content.chars().any(is_forbidden_soak_char) {
+        errors.push(format!(
+            "{rel_path}: contains forbidden control or invisible/BiDi character."
+        ));
+    }
     for (idx, line) in content.lines().enumerate() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -312,6 +321,11 @@ pub fn check_cargo_srx_sn_dep(
     allow_optional: bool,
     errors: &mut Vec<String>,
 ) {
+    if manifest_text.chars().any(is_forbidden_soak_char) {
+        errors.push(format!(
+            "{rel_path}: contains forbidden control or invisible/BiDi character."
+        ));
+    }
     let mut in_dep_section = false;
     let mut active_dep_table: Option<(usize, bool, bool)> = None;
     let mut dotted_deps: BTreeMap<String, (usize, bool, bool)> = BTreeMap::new();
@@ -434,6 +448,14 @@ pub fn check_oracle_soak(repo_root: &Path) -> Result<String, String> {
             scan_workflow_text(&rel, &content, &mut errors);
             workflow_count += 1;
         }
+    }
+
+    let crates_root = repo_root.join("crates");
+    if let Ok(meta) = fs::symlink_metadata(&crates_root) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return Err("crates must be a regular non-symlink directory.".to_owned());
+        }
+        crate::reject_symlink_ancestors(&crates_root)?;
     }
 
     let mut checked_crates = 0usize;
@@ -634,5 +656,59 @@ steps:
                 "optional-only must accept:\n{manifest}\ngot: {errs_opt:?}"
             );
         }
+    }
+
+    #[test]
+    fn rejects_invisible_control_chars_and_symlinked_crates_root() -> Result<(), String> {
+        let mut wf_errs = Vec::new();
+        scan_workflow_text(
+            ".github/workflows/ci.yml",
+            "env:\n  SRX_SN_\u{200B}BACKEND: rust\n",
+            &mut wf_errs,
+        );
+        assert!(!wf_errs.is_empty());
+
+        let mut wf_bidi = Vec::new();
+        scan_workflow_text(".github/workflows/ci.yml", "# ok\u{202E}\n", &mut wf_bidi);
+        assert!(!wf_bidi.is_empty());
+
+        let mut dep_errs = Vec::new();
+        check_cargo_srx_sn_dep(
+            "[dependencies]\nsrx-\u{200B}sn = { path = \"../srx-sn\" }\n",
+            "d/Cargo.toml",
+            false,
+            &mut dep_errs,
+        );
+        assert!(!dep_errs.is_empty());
+
+        let mut dep_nul = Vec::new();
+        check_cargo_srx_sn_dep(
+            "[dependencies]\n# x\0y\n",
+            "d/Cargo.toml",
+            false,
+            &mut dep_nul,
+        );
+        assert!(!dep_nul.is_empty());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let dir = std::env::temp_dir().join(format!(
+                "sn-xtask-soak-crates-sym-{}-{nanos}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            let real_crates = dir.join("real_crates");
+            fs::create_dir_all(&real_crates).map_err(|e| e.to_string())?;
+            symlink(&real_crates, dir.join("crates")).map_err(|e| e.to_string())?;
+            assert!(check_oracle_soak(&dir).is_err());
+            let _ = fs::remove_dir_all(&dir);
+        }
+
+        Ok(())
     }
 }

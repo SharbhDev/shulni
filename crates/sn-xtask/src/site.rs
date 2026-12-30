@@ -65,7 +65,12 @@ pub fn parse_sync_args(args: &[String]) -> Result<SyncMode, String> {
                 check = true;
             }
             "-h" | "--help" | "help" => return Ok(SyncMode::Help),
-            other => return Err(format!("Unknown site sync argument: '{other}'.")),
+            other => {
+                return Err(format!(
+                    "Unknown site sync argument: '{}'.",
+                    crate::scrub_terminal_text(other, 128, false)
+                ));
+            }
         }
     }
     if check {
@@ -157,5 +162,12 @@ mod tests {
         assert_eq!(parse_sync_args(&["--help".to_owned()]), Ok(SyncMode::Help));
         assert!(parse_sync_args(&["--check".to_owned(), "--check".to_owned()]).is_err());
         assert!(parse_sync_args(&["--bogus".to_owned()]).is_err());
+        let bad = parse_sync_args(&["\x1b[31m\u{202E}SRX-PQC-SK1:canary".to_owned()])
+            .err()
+            .unwrap_or_default();
+        assert!(bad.contains("[REDACTED:K-INV-12]"), "{bad}");
+        assert!(!bad.contains('\x1b'), "{bad}");
+        assert!(!bad.contains('\u{202E}'), "{bad}");
+        assert!(!bad.contains("canary"), "{bad}");
     }
 }

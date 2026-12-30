@@ -1,6 +1,9 @@
 //! Git-native backlog parser, Tarjan/DFS cycle checker, and `plan/README.md` generator.
 
-use crate::{collect_files_with_ext, read_regular_utf8_capped, write_atomic_nofollow};
+use crate::{
+    collect_files_with_ext, read_regular_utf8_capped, reject_symlink_ancestors,
+    write_atomic_nofollow,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -8,10 +11,6 @@ use std::path::Path;
 const META_MARKER: &str = "<!-- srx:plan:meta -->";
 const MAX_PLAN_ITEM_BYTES: u64 = 512 * 1024;
 const MAX_PLAN_README_BYTES: u64 = 4 * 1024 * 1024;
-
-fn is_real_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
-}
 
 #[derive(Debug, Clone)]
 pub struct PlanItem {
@@ -234,6 +233,7 @@ pub fn render_readme(template: &str, model: &PlanModel) -> Result<String, String
 }
 
 pub fn sync(repo_root: &Path) -> Result<(), String> {
+    reject_symlink_ancestors(&repo_root.join("plan"))?;
     let model = load_plan(repo_root)?;
     let readme_path = repo_root.join("plan/README.md");
     let current = read_regular_utf8_capped(&readme_path, MAX_PLAN_README_BYTES)
@@ -251,9 +251,17 @@ pub fn sync(repo_root: &Path) -> Result<(), String> {
 
 pub fn check(repo_root: &Path) -> Result<(), String> {
     let plan_dir = repo_root.join("plan");
-    if !is_real_dir(&plan_dir) {
-        println!("SKIP: plan/ directory not present yet.");
-        return Ok(());
+    reject_symlink_ancestors(&plan_dir)?;
+    match fs::symlink_metadata(&plan_dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            println!("SKIP: plan/ directory not present yet.");
+            return Ok(());
+        }
+        Err(e) => return Err(format!("Failed inspecting plan/: {e}")),
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_dir() => {
+            return Err("plan/ must be a regular non-symlink directory.".to_owned());
+        }
+        Ok(_) => {}
     }
     let model = load_plan(repo_root)?;
     let readme_path = plan_dir.join("README.md");
@@ -792,5 +800,26 @@ priority = \"P0\"
         cyc.insert("B", vec!["A"]);
         let err = detect_cycles(&cyc).err().unwrap_or_default();
         assert!(err.contains("A -> B -> A"), "unexpected: {err}");
+    }
+
+    #[test]
+    fn check_fails_closed_on_symlinked_plan_and_skips_missing() {
+        let clean = sanitize_mermaid_label("Fix \u{202E}tag");
+        assert_eq!(clean, "Fix tag");
+
+        let dir = temp_dir("symplan");
+        let _ = fs::remove_dir_all(dir.join("plan"));
+        assert!(check(&dir).is_ok());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let real_plan = dir.join("real_plan");
+            assert!(fs::create_dir_all(&real_plan).is_ok());
+            assert!(symlink(&real_plan, dir.join("plan")).is_ok());
+            assert!(check(&dir).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
