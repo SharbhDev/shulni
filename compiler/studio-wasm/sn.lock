@@ -12,19 +12,19 @@ imports = ["stage2_core"]
 [[module]]
 name = "stage2_core"
 path = "stage2_core/src/lib.sn"
-sha256 = "ed4b62eea3c8d9ee8221ccf266336585bfa17798f0bac94cd1dc01cc68ee4dab"
+sha256 = "e754991ff0d23c30a2d13aff9d92dfdfb60c4ede1be99b193358bf26db7134b3"
 imports = ["stage2_core::check", "stage2_core::emit", "stage2_core::lex", "stage2_core::parse"]
 
 [[module]]
 name = "stage2_core::check"
 path = "stage2_core/src/check.sn"
-sha256 = "693103f0654597ea911c6392ba0d1735e8841a9c0900e9c6e3863ae1fb23a707"
+sha256 = "607dc415f6c5afddaa68a980bfbcb19a04e6e1d4bc1c7ee3f8c919098eee6376"
 imports = ["stage2_core::lex", "stage2_core::parse"]
 
 [[module]]
 name = "stage2_core::emit"
 path = "stage2_core/src/emit.sn"
-sha256 = "fdf42da7e4181e0c00d8b58fd78e2ffa083a82e5531697aac5490604252f8cae"
+sha256 = "f7f6ab500c9304a14aa3504257e6f26d8aea5caa0c2f47676d2e73e16056be12"
 imports = ["stage2_core::lex", "stage2_core::parse"]
 
 [[module]]
