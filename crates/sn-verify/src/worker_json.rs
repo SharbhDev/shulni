@@ -174,7 +174,12 @@ impl<'a> Parser<'a> {
                         };
                         Self::push_str_char(&mut out, ch)?;
                     }
-                    _ => return Err(format!("invalid escape '\\{}' in JSON string", esc as char)),
+                    _ if (0x20..=0x7E).contains(&esc) => {
+                        return Err(format!("invalid escape '\\{}' in JSON string", esc as char));
+                    }
+                    _ => {
+                        return Err(format!("invalid escape byte 0x{esc:02x} in JSON string"));
+                    }
                 }
                 continue;
             }
@@ -284,7 +289,8 @@ impl<'a> Parser<'a> {
                     self.consume(b':')?;
                     let val = self.parse_value(depth + 1)?;
                     if map.insert(key.clone(), val).is_some() {
-                        return Err(format!("duplicate JSON object key '{key}'"));
+                        let safe_key = crate::scrub::scrub_and_strip_terminal_escapes(&key);
+                        return Err(format!("duplicate JSON object key '{safe_key}'"));
                     }
                     self.skip_ws();
                     match self.peek() {
@@ -426,5 +432,17 @@ mod tests {
             "]".repeat(MAX_JSON_DEPTH + 1)
         );
         assert!(parse_json(&deep).is_err());
+
+        let dup_secret = parse_json(
+            "{\"\\u001b[31mSRX-PQC-SK1:dup_canary\":1,\"\\u001b[31mSRX-PQC-SK1:dup_canary\":2}",
+        );
+        let err = dup_secret.err().unwrap_or_default();
+        assert!(err.contains("[REDACTED:K-INV-12]"), "err={err}");
+        assert!(!err.contains("dup_canary"), "err={err}");
+        assert!(!err.contains('\x1b'), "err={err}");
+
+        let esc_ctrl = parse_json("\"\\\x1b\"").err().unwrap_or_default();
+        assert!(esc_ctrl.contains("0x1b"), "err={esc_ctrl}");
+        assert!(!esc_ctrl.contains('\x1b'), "err={esc_ctrl}");
     }
 }
