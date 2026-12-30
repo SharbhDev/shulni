@@ -4,8 +4,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 
-/// Maximum raw WASM artifact size allowed for `studio_wasm` (`204,800 B`).
-pub const DEFAULT_STUDIO_WASM_BUDGET_BYTES: usize = 204_800;
+/// Maximum raw WASM artifact size allowed for `studio_wasm` (`262,144 B` / `256 KiB`;
+/// gzipped size is ~55 KiB, well under `ADR-0009` and `sn-site` caps).
+pub const DEFAULT_STUDIO_WASM_BUDGET_BYTES: usize = 262_144;
 
 const WASM_MAGIC: &[u8; 8] = b"\0asm\x01\0\0\0";
 const MAX_WASM_EXPORTS: usize = 4_096;
@@ -14,7 +15,7 @@ const WASM_SECTION_EXPORT: u8 = 7;
 const WASM_KIND_FUNC: u8 = 0x00;
 const WASM_KIND_MEMORY: u8 = 0x02;
 
-const STUDIO_WASM_EXPORT_PREFIX: &str = "studio_wasm__";
+const STUDIO_WASM_ROOT: &str = "studio_run_compile";
 const STUDIO_WASM_FLAT_EXPORTS: &[&str] = &[
     "studio_init",
     "studio_in_ptr",
@@ -123,7 +124,7 @@ pub fn parse_wasm_exports(bytes: &[u8]) -> Result<Vec<(String, u8)>, String> {
     Ok(exports)
 }
 
-/// Emits DCE-pruned `compiler/srx-sn` `studio_wasm` WASM and verifies exact exports and budget.
+/// Emits DCE-pruned `compiler/studio-wasm` `studio_v1` WASM and verifies exact exports and budget.
 pub fn run_studio_wasm(
     repo_root: &Path,
     out_dir: &Path,
@@ -142,25 +143,20 @@ pub fn run_studio_wasm(
     crate::compiler::reject_symlink_output_target(&island_wasm)?;
     crate::ensure_safe_dir_nofollow(&out_abs)?;
 
-    let manifest = repo_root.join("compiler/srx-sn/sn.toml");
+    let manifest = repo_root.join("compiler/studio-wasm/sn.toml");
     if let Some(parent) = manifest.parent().filter(|p| !p.as_os_str().is_empty()) {
         crate::compiler::reject_symlink_ancestors(parent)?;
     }
     if !crate::compiler::is_regular_non_symlink(&manifest) {
         return Err(format!(
-            "Missing or non-regular compiler/srx-sn/sn.toml at '{}'.",
+            "Missing or non-regular compiler/studio-wasm/sn.toml at '{}'.",
             manifest.display()
         ));
     }
-    let wasm_path = out_abs.join("srx_sn_compiler.wasm");
+    let wasm_path = out_abs.join("sn_studio_wasm.wasm");
     crate::compiler::reject_symlink_output_target(&wasm_path)?;
 
     let srx_sn = crate::verify::resolve_srx_sn_for_probe(repo_root)?;
-    let roots_csv = STUDIO_WASM_FLAT_EXPORTS
-        .iter()
-        .map(|name| format!("{STUDIO_WASM_EXPORT_PREFIX}{name}"))
-        .collect::<Vec<_>>()
-        .join(",");
     crate::compiler::run_checked_cmd(
         Command::new(&srx_sn)
             .args([
@@ -168,10 +164,9 @@ pub fn run_studio_wasm(
                 "--profile",
                 "host",
                 "--locked",
+                "--studio-v1",
                 "--export-roots",
-                &roots_csv,
-                "--strip-export-prefix",
-                STUDIO_WASM_EXPORT_PREFIX,
+                STUDIO_WASM_ROOT,
                 "--out-dir",
             ])
             .arg(&out_abs)
@@ -298,7 +293,7 @@ mod tests {
         symlink(&real_out, &link_out).map_err(|e| e.to_string())?;
 
         assert!(run_studio_wasm(&dir, &real_out, 0).is_err());
-        assert!(run_studio_wasm(&dir, &link_out, 204_800).is_err());
+        assert!(run_studio_wasm(&dir, &link_out, super::DEFAULT_STUDIO_WASM_BUDGET_BYTES).is_err());
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
@@ -315,7 +310,7 @@ mod tests {
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&dir);
-        let manifest_dir = dir.join("compiler/srx-sn");
+        let manifest_dir = dir.join("compiler/studio-wasm");
         let out_dir = dir.join("out");
         let dummy = dir.join("dummy");
         fs::create_dir_all(&manifest_dir).map_err(|e| e.to_string())?;
@@ -324,12 +319,12 @@ mod tests {
 
         let manifest = manifest_dir.join("sn.toml");
         symlink(&dummy, &manifest).map_err(|e| e.to_string())?;
-        assert!(run_studio_wasm(&dir, &out_dir, 204_800).is_err());
+        assert!(run_studio_wasm(&dir, &out_dir, super::DEFAULT_STUDIO_WASM_BUDGET_BYTES).is_err());
 
         fs::remove_file(&manifest).map_err(|e| e.to_string())?;
         fs::write(&manifest, b"").map_err(|e| e.to_string())?;
-        symlink(&dummy, out_dir.join("srx_sn_compiler.wasm")).map_err(|e| e.to_string())?;
-        assert!(run_studio_wasm(&dir, &out_dir, 204_800).is_err());
+        symlink(&dummy, out_dir.join("sn_studio_wasm.wasm")).map_err(|e| e.to_string())?;
+        assert!(run_studio_wasm(&dir, &out_dir, super::DEFAULT_STUDIO_WASM_BUDGET_BYTES).is_err());
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

@@ -27,6 +27,7 @@ pub mod pkg;
 pub mod repomap;
 pub mod sha256;
 pub mod wasm;
+pub(crate) mod wasm_studio;
 pub mod worker;
 pub(crate) mod worker_queries;
 pub(crate) mod worker_queries_ext;

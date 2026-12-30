@@ -1,0 +1,40 @@
+schema_version = 1
+package_name = "sn_studio_wasm"
+package_version = "0.4.0"
+manifest_sha256 = "fa185237af401fcfd644f1d3d3e2782acf4ccfb1bb14403958fc426791a19019"
+
+[[module]]
+name = "sn_studio_wasm"
+path = "src/main.sn"
+sha256 = "25a0e57f6c1433436aef2fcbb1119f97bb941000724205213effcd2da542af10"
+imports = ["stage2_core"]
+
+[[module]]
+name = "stage2_core"
+path = "stage2_core/src/lib.sn"
+sha256 = "ed4b62eea3c8d9ee8221ccf266336585bfa17798f0bac94cd1dc01cc68ee4dab"
+imports = ["stage2_core::check", "stage2_core::emit", "stage2_core::lex", "stage2_core::parse"]
+
+[[module]]
+name = "stage2_core::check"
+path = "stage2_core/src/check.sn"
+sha256 = "693103f0654597ea911c6392ba0d1735e8841a9c0900e9c6e3863ae1fb23a707"
+imports = ["stage2_core::lex", "stage2_core::parse"]
+
+[[module]]
+name = "stage2_core::emit"
+path = "stage2_core/src/emit.sn"
+sha256 = "fdf42da7e4181e0c00d8b58fd78e2ffa083a82e5531697aac5490604252f8cae"
+imports = ["stage2_core::lex", "stage2_core::parse"]
+
+[[module]]
+name = "stage2_core::lex"
+path = "stage2_core/src/lex.sn"
+sha256 = "7136e82d7526493f48591495b23257ada9d9904936f31a1f5dd0406e8cb58b03"
+imports = []
+
+[[module]]
+name = "stage2_core::parse"
+path = "stage2_core/src/parse.sn"
+sha256 = "f8036fde3721f08d8ee57b29e10c679ba601acca6ead931599110ea1c5af3242"
+imports = ["stage2_core::lex"]

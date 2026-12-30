@@ -1,0 +1,779 @@
+use stage2_core::AstBuf
+use stage2_core::ERR_CRYPTO_LEAF_C11
+use stage2_core::ERR_EFFECT_LEAK
+use stage2_core::ERR_EFFECT_RECURSION
+use stage2_core::ERR_FORBIDDEN_KW
+use stage2_core::ERR_LEX_CHAR
+use stage2_core::ERR_LEX_OVERFLOW
+use stage2_core::ERR_LOCK_ACROSS_YIELD
+use stage2_core::ERR_NO_TRAP_OP
+use stage2_core::ERR_NO_TRAP_REQUIRES_ELSE
+use stage2_core::ERR_PARSE_CAP
+use stage2_core::ERR_PARSE_SYNTAX
+use stage2_core::ERR_SECRET_CONTAINER
+use stage2_core::ERR_SECRET_LEAK
+use stage2_core::ERR_UNKNOWN_ATTR
+use stage2_core::ERR_UNKNOWN_EFFECT
+use stage2_core::ERR_YIELD_BORROW
+use stage2_core::OUT_CAP
+use stage2_core::OutBuf
+use stage2_core::SRC_CAP
+use stage2_core::SrcBuf
+use stage2_core::TokBuf
+use stage2_core::check_module
+use stage2_core::emit_c11_buf
+use stage2_core::lex_all
+use stage2_core::out_digest_m61
+use stage2_core::parse_module
+
+pub struct StudioStatusBuf {
+    bytes: [U8; 1024],
+    len: U32,
+}
+
+const STUDIO_FN_CAP: U32 = 32
+
+const STUDIO_PARAM_CAP: U32 = 64
+
+pub const STUDIO_STATUS_CAP: U32 = 1024
+
+pub const STUDIO_MODE_C11: U32 = 0
+
+pub const STUDIO_MODE_ABI_H: U32 = 1
+
+pub const STUDIO_MODE_CAS_YAML: U32 = 2
+
+pub const STUDIO_MODE_SUMMARY_JSONL: U32 = 3
+
+pub const STUDIO_MODE_FIX_PLAN_JSON: U32 = 4
+
+pub const STUDIO_MODE_APPLY_FIXES: U32 = 5
+
+pub const STUDIO_RC_BAD_INPUT: U32 = 0
+
+pub const STUDIO_RC_OK: U32 = 1
+
+pub const STUDIO_RC_DIAGNOSTIC: U32 = 2
+
+fn out_put(o: &mut OutBuf, b: U8) -> Unit {
+    if o.len < OUT_CAP {
+        let i: U32 = o.len
+        o.bytes[i] = b
+        o.len = wrap_add(i, 1)
+    } else {
+        o.overflow = true
+    }
+}
+
+fn st_put(st: &mut StudioStatusBuf, b: U8) -> Unit {
+    if st.len < STUDIO_STATUS_CAP {
+        let i: U32 = st.len
+        st.bytes[i] = b
+        st.len = wrap_add(i, 1)
+    }
+}
+
+fn out_u64_le(o: &mut OutBuf, v: U64, n: U32) -> Unit {
+    let i: U32 = 0
+    while i < n && i < 8 {
+        let sh: U64 = wrap_mul(i, 8)
+        let b: U8 = as_u8_wrap(v >> sh)
+        out_put(o, b)
+        i = wrap_add(i, 1)
+    }
+}
+
+fn st_u64_le(st: &mut StudioStatusBuf, v: U64, n: U32) -> Unit {
+    let i: U32 = 0
+    while i < n && i < 8 {
+        let sh: U64 = wrap_mul(i, 8)
+        let b: U8 = as_u8_wrap(v >> sh)
+        st_put(st, b)
+        i = wrap_add(i, 1)
+    }
+}
+
+fn out_src_slice(o: &mut OutBuf, s: &SrcBuf, start: U32, len: U32) -> Unit {
+    let i: U32 = 0
+    while i < len {
+        let pos: U32 = wrap_add(start, i)
+        if pos >= SRC_CAP {
+            return
+        }
+        out_put(o, s.bytes[pos])
+        i = wrap_add(i, 1)
+    }
+}
+
+fn out_dec_u64(o: &mut OutBuf, val: U64) -> Unit {
+    let digits: [U8; 24] = [0; 24]
+    let n: U32 = 0
+    let v: U64 = val
+    if v == 0 {
+        out_put(o, 48)
+        return
+    }
+    while v > 0 && n < 24 {
+        let d: U64 = v % 10
+        digits[n] = wrap_add(as_u8_wrap(d), 48)
+        n = wrap_add(n, 1)
+        v = v / 10
+    }
+    while n > 0 {
+        n = wrap_sub(n, 1)
+        out_put(o, digits[n])
+    }
+}
+
+fn st_dec_u32(st: &mut StudioStatusBuf, val: U32) -> Unit {
+    let digits: [U8; 16] = [0; 16]
+    let n: U32 = 0
+    let v: U32 = val
+    if v == 0 {
+        st_put(st, 48)
+        return
+    }
+    while v > 0 && n < 16 {
+        let d: U32 = v % 10
+        digits[n] = wrap_add(as_u8_wrap(d), 48)
+        n = wrap_add(n, 1)
+        v = v / 10
+    }
+    while n > 0 {
+        n = wrap_sub(n, 1)
+        st_put(st, digits[n])
+    }
+}
+
+fn out_dec_u32(o: &mut OutBuf, val: U32) -> Unit {
+    let v64: U64 = val
+    out_dec_u64(o, v64)
+}
+
+fn is_disallowed_scalar(cp: U32) -> Bool ! {} {
+    if cp <= 31 && cp != 9 && cp != 10 && cp != 13 {
+        return true
+    }
+    if cp >= 127 && cp <= 159 {
+        return true
+    }
+    if cp == 173 || cp == 847 {
+        return true
+    }
+    if cp >= 1536 && cp <= 1541 || cp == 1564 || cp == 1757 || cp == 1807 {
+        return true
+    }
+    if cp >= 2192 && cp <= 2193 || cp == 2274 {
+        return true
+    }
+    if cp >= 4447 && cp <= 4448 || cp >= 6068 && cp <= 6069 || cp >= 6155 && cp <= 6158 {
+        return true
+    }
+    if cp >= 8203 && cp <= 8207 || cp >= 8232 && cp <= 8238 || cp >= 8288 && cp <= 8303 {
+        return true
+    }
+    if cp == 12644 || cp >= 65024 && cp <= 65039 || cp == 65279 || cp == 65440 || cp >= 65529 && cp <= 65531 {
+        return true
+    }
+    if cp >= 113824 && cp <= 113827 || cp >= 119155 && cp <= 119162 || cp >= 917504 && cp <= 917631 || cp >= 917760 && cp <= 917999 {
+        return true
+    }
+    false
+}
+
+fn validate_utf8_and_scalars(s: &SrcBuf, in_len: U32) -> U32 ! {} {
+    let i: U32 = 0
+    while i < in_len {
+        let b0: U32 = s.bytes[i]
+        if b0 < 128 {
+            if is_disallowed_scalar(b0) {
+                return 2
+            }
+            i = wrap_add(i, 1)
+            continue
+        }
+        if b0 >= 194 && b0 <= 223 {
+            if wrap_add(i, 1) >= in_len {
+                return 1
+            }
+            let b1: U32 = s.bytes[wrap_add(i, 1)]
+            if b1 & 192 != 128 {
+                return 1
+            }
+            let cp: U32 = (b0 & 31) << 6 | b1 & 63
+            if is_disallowed_scalar(cp) {
+                return 2
+            }
+            i = wrap_add(i, 2)
+            continue
+        }
+        if b0 >= 224 && b0 <= 239 {
+            if wrap_add(i, 2) >= in_len {
+                return 1
+            }
+            let b1: U32 = s.bytes[wrap_add(i, 1)]
+            let b2: U32 = s.bytes[wrap_add(i, 2)]
+            if b1 & 192 != 128 || b2 & 192 != 128 {
+                return 1
+            }
+            let cp: U32 = (b0 & 15) << 12 | (b1 & 63) << 6 | b2 & 63
+            if cp < 2048 || cp >= 55296 && cp <= 57343 {
+                return 1
+            }
+            if is_disallowed_scalar(cp) {
+                return 2
+            }
+            i = wrap_add(i, 3)
+            continue
+        }
+        if b0 >= 240 && b0 <= 244 {
+            if wrap_add(i, 3) >= in_len {
+                return 1
+            }
+            let b1: U32 = s.bytes[wrap_add(i, 1)]
+            let b2: U32 = s.bytes[wrap_add(i, 2)]
+            let b3: U32 = s.bytes[wrap_add(i, 3)]
+            if b1 & 192 != 128 || b2 & 192 != 128 || b3 & 192 != 128 {
+                return 1
+            }
+            let cp: U32 = (b0 & 7) << 18 | (b1 & 63) << 12 | (b2 & 63) << 6 | b3 & 63
+            if cp < 65536 || cp > 1114111 {
+                return 1
+            }
+            if is_disallowed_scalar(cp) {
+                return 2
+            }
+            i = wrap_add(i, 4)
+            continue
+        }
+        return 1
+    }
+    0
+}
+
+fn is_ident_char(b: U8) -> Bool ! {} {
+    b >= 97 && b <= 122 || b >= 65 && b <= 90 || b >= 48 && b <= 57 || b == 95
+}
+
+fn is_ws(b: U8) -> Bool ! {} {
+    b == 32 || b == 9
+}
+
+fn match_let_mut(s: &SrcBuf, in_len: U32, pos: U32) -> U32 ! {} {
+    if pos > 0 && is_ident_char(s.bytes[wrap_sub(pos, 1)]) {
+        return 0
+    }
+    if wrap_add(pos, 8) > in_len {
+        return 0
+    }
+    if s.bytes[pos] != 108 || s.bytes[wrap_add(pos, 1)] != 101 || s.bytes[wrap_add(pos, 2)] != 116 {
+        return 0
+    }
+    let j: U32 = wrap_add(pos, 3)
+    if j >= in_len || !is_ws(s.bytes[j]) {
+        return 0
+    }
+    while j < in_len && is_ws(s.bytes[j]) {
+        j = wrap_add(j, 1)
+    }
+    if wrap_add(j, 4) > in_len {
+        return 0
+    }
+    if s.bytes[j] != 109 || s.bytes[wrap_add(j, 1)] != 117 || s.bytes[wrap_add(j, 2)] != 116 {
+        return 0
+    }
+    let k: U32 = wrap_add(j, 3)
+    if k >= in_len || !is_ws(s.bytes[k]) {
+        return 0
+    }
+    while k < in_len && is_ws(s.bytes[k]) {
+        k = wrap_add(k, 1)
+    }
+    k
+}
+
+fn match_unit_arrow(s: &SrcBuf, in_len: U32, pos: U32) -> U32 ! {} {
+    if wrap_add(pos, 4) > in_len {
+        return 0
+    }
+    if s.bytes[pos] != 45 || s.bytes[wrap_add(pos, 1)] != 62 {
+        return 0
+    }
+    let j: U32 = wrap_add(pos, 2)
+    while j < in_len && is_ws(s.bytes[j]) {
+        j = wrap_add(j, 1)
+    }
+    if wrap_add(j, 2) > in_len {
+        return 0
+    }
+    if s.bytes[j] != 40 || s.bytes[wrap_add(j, 1)] != 41 {
+        return 0
+    }
+    wrap_add(j, 2)
+}
+
+fn out_diag_code(o: &mut OutBuf, rc: U32) -> Unit {
+    if rc == ERR_EFFECT_LEAK {
+        out_u64_le(o, 5422691620649059909, 8)
+        return
+    }
+    if rc == ERR_CRYPTO_LEAF_C11 {
+        out_u64_le(o, 4854686121351786819, 8)
+        out_u64_le(o, 340716968274, 5)
+        return
+    }
+    if rc == ERR_NO_TRAP_OP || rc == ERR_NO_TRAP_REQUIRES_ELSE {
+        out_u64_le(o, 5932471403375709779, 8)
+        out_u64_le(o, 4705222887095619649, 8)
+        out_u64_le(o, 1313818964, 4)
+        return
+    }
+    if rc == ERR_EFFECT_RECURSION {
+        out_u64_le(o, 3616495307801448019, 8)
+        return
+    }
+    if rc == ERR_LOCK_ACROSS_YIELD || rc == ERR_YIELD_BORROW {
+        out_u64_le(o, 3688552901839375955, 8)
+        return
+    }
+    if rc == ERR_SECRET_LEAK || rc == ERR_SECRET_CONTAINER {
+        out_u64_le(o, 3485599530846473811, 8)
+        out_u64_le(o, 49, 1)
+        return
+    }
+    if rc == ERR_FORBIDDEN_KW {
+        out_u64_le(o, 5278872213668187731, 8)
+        out_u64_le(o, 24571195680965700, 7)
+        return
+    }
+    if rc == ERR_LEX_CHAR || rc == ERR_LEX_OVERFLOW || rc == ERR_PARSE_SYNTAX || rc == ERR_PARSE_CAP || rc == ERR_UNKNOWN_ATTR || rc == ERR_UNKNOWN_EFFECT {
+        out_u64_le(o, 4995426852158787155, 8)
+        out_u64_le(o, 90500637017439, 6)
+        return
+    }
+    out_u64_le(o, 3544437713763520083, 8)
+}
+
+fn st_diag_code(st: &mut StudioStatusBuf, rc: U32) -> Unit {
+    if rc == ERR_EFFECT_LEAK {
+        st_u64_le(st, 5422691620649059909, 8)
+        return
+    }
+    if rc == ERR_CRYPTO_LEAF_C11 {
+        st_u64_le(st, 4854686121351786819, 8)
+        st_u64_le(st, 340716968274, 5)
+        return
+    }
+    if rc == ERR_NO_TRAP_OP || rc == ERR_NO_TRAP_REQUIRES_ELSE {
+        st_u64_le(st, 5932471403375709779, 8)
+        st_u64_le(st, 4705222887095619649, 8)
+        st_u64_le(st, 1313818964, 4)
+        return
+    }
+    if rc == ERR_EFFECT_RECURSION {
+        st_u64_le(st, 3616495307801448019, 8)
+        return
+    }
+    if rc == ERR_LOCK_ACROSS_YIELD || rc == ERR_YIELD_BORROW {
+        st_u64_le(st, 3688552901839375955, 8)
+        return
+    }
+    if rc == ERR_SECRET_LEAK || rc == ERR_SECRET_CONTAINER {
+        st_u64_le(st, 3485599530846473811, 8)
+        st_u64_le(st, 49, 1)
+        return
+    }
+    if rc == ERR_FORBIDDEN_KW {
+        st_u64_le(st, 5278872213668187731, 8)
+        st_u64_le(st, 24571195680965700, 7)
+        return
+    }
+    if rc == ERR_LEX_CHAR || rc == ERR_LEX_OVERFLOW || rc == ERR_PARSE_SYNTAX || rc == ERR_PARSE_CAP || rc == ERR_UNKNOWN_ATTR || rc == ERR_UNKNOWN_EFFECT {
+        st_u64_le(st, 4995426852158787155, 8)
+        st_u64_le(st, 90500637017439, 6)
+        return
+    }
+    st_u64_le(st, 3544437713763520083, 8)
+}
+
+fn write_error_output(o: &mut OutBuf, st: &mut StudioStatusBuf, rc: U32) -> U32 {
+    o.len = 0
+    o.overflow = false
+    st.len = 0
+    out_u64_le(o, 25649760770871877, 7)
+    out_diag_code(o, rc)
+    out_u64_le(o, 67497326288989, 6)
+    out_dec_u32(o, rc)
+    out_u64_le(o, 2601, 2)
+    st_u64_le(st, 4919430815874172242, 8)
+    st_u64_le(st, 23328, 2)
+    st_diag_code(st, rc)
+    st_u64_le(st, 67497326288989, 6)
+    st_dec_u32(st, rc)
+    st_u64_le(st, 8811328062020722729, 8)
+    st_u64_le(st, 435610216736, 5)
+    STUDIO_RC_DIAGNOSTIC
+}
+
+fn write_bad_input(o: &mut OutBuf, st: &mut StudioStatusBuf, kind: U32) -> U32 {
+    o.len = 0
+    o.overflow = false
+    st.len = 0
+    if kind == 1 {
+        out_u64_le(o, 8103230749691633986, 8)
+        out_u64_le(o, 2334382411596461173, 8)
+        out_u64_le(o, 7310577382458942760, 8)
+        out_u64_le(o, 2969346797873406052, 8)
+        out_u64_le(o, 2606, 2)
+    } else {
+        if kind == 2 {
+            out_u64_le(o, 8675375941757726281, 8)
+            out_u64_le(o, 3473436892587189603, 8)
+            out_u64_le(o, 8097862595188373049, 8)
+            out_u64_le(o, 2606, 2)
+        } else {
+            if kind == 3 {
+                out_u64_le(o, 8316213871474929225, 8)
+                out_u64_le(o, 7809653110601641504, 8)
+                out_u64_le(o, 4047968968095327337, 8)
+                out_u64_le(o, 2606, 2)
+            } else {
+                out_u64_le(o, 8026294645462953545, 8)
+                out_u64_le(o, 7214893521099125870, 8)
+                out_u64_le(o, 7311435031524766569, 8)
+                out_u64_le(o, 8245844954959454308, 8)
+                out_u64_le(o, 8026294597395759648, 8)
+                out_u64_le(o, 7521891452737188974, 8)
+                out_u64_le(o, 8318823012264669793, 8)
+                out_u64_le(o, 2606, 2)
+            }
+        }
+    }
+    st_u64_le(st, 7072938752675566149, 8)
+    st_u64_le(st, 8391737100187231329, 8)
+    st_u64_le(st, 8811328062020722729, 8)
+    st_u64_le(st, 435610216736, 5)
+    STUDIO_RC_BAD_INPUT
+}
+
+fn write_ok_status(st: &mut StudioStatusBuf, fn_count: U32, mode: U32, out_len: U32) -> Unit {
+    st.len = 0
+    st_u64_le(st, 8317697850181962575, 8)
+    st_u64_le(st, 58, 1)
+    st_dec_u32(st, fn_count)
+    st_u64_le(st, 2108704, 3)
+    if mode == STUDIO_MODE_C11 {
+        st_u64_le(st, 172338786627, 5)
+        st_dec_u32(st, out_len)
+        st_u64_le(st, 2703904, 3)
+    } else {
+        if mode == STUDIO_MODE_ABI_H {
+            st_u64_le(st, 7233173836987449921, 8)
+            st_u64_le(st, 11655021496136293, 7)
+        } else {
+            if mode == STUDIO_MODE_CAS_YAML {
+                st_u64_le(st, 5999150041139864677, 8)
+                st_u64_le(st, 327713642784, 5)
+            } else {
+                st_u64_le(st, 2340027244168967507, 8)
+                st_u64_le(st, 327731336010, 5)
+            }
+        }
+    }
+    st_u64_le(st, 2334397830042496288, 8)
+    st_u64_le(st, 6278133803541424211, 8)
+    st_u64_le(st, 2319389186283361089, 8)
+    st_u64_le(st, 28548151164041800, 7)
+}
+
+fn out_fix_item_tail(o: &mut OutBuf, line: U32, col: U32) -> Unit {
+    out_dec_u32(o, line)
+    out_u64_le(o, 16363397769798188, 7)
+    out_dec_u32(o, col)
+    out_u64_le(o, 7596270167259488812, 8)
+    out_u64_le(o, 7162215591802201198, 8)
+    out_u64_le(o, 2480464574372798824, 8)
+    out_u64_le(o, 7957695015191388716, 8)
+    out_u64_le(o, 8749491804042312226, 8)
+    out_u64_le(o, 7597116722392690015, 8)
+    out_u64_le(o, 2483851082903347555, 8)
+    out_u64_le(o, 125, 1)
+}
+
+fn emit_fix_plan_json(s: &SrcBuf, in_len: U32, o: &mut OutBuf, st: &mut StudioStatusBuf) -> U32 {
+    o.len = 0
+    o.overflow = false
+    st.len = 0
+    out_put(o, 91)
+    let count: U32 = 0
+    let line: U32 = 1
+    let col: U32 = 1
+    let i: U32 = 0
+    while i < in_len {
+        let lm: U32 = match_let_mut(s, in_len, i)
+        if lm > 0 {
+            if count > 0 {
+                out_put(o, 44)
+            }
+            out_u64_le(o, 4189022085447885435, 8)
+            out_u64_le(o, 5207081792784192290, 8)
+            out_u64_le(o, 6076848344037411935, 8)
+            out_u64_le(o, 2478508569002126370, 8)
+            out_u64_le(o, 58, 1)
+            out_fix_item_tail(o, line, col)
+            count = wrap_add(count, 1)
+            let adv: U32 = wrap_sub(lm, i)
+            col = wrap_add(col, adv)
+            i = lm
+            continue
+        }
+        let ua: U32 = match_unit_arrow(s, in_len, i)
+        if ua > 0 {
+            if count > 0 {
+                out_put(o, 44)
+            }
+            out_u64_le(o, 4189022085447885435, 8)
+            out_u64_le(o, 5207081792784192290, 8)
+            out_u64_le(o, 5927123400208045407, 8)
+            out_u64_le(o, 7596484244417236818, 8)
+            out_u64_le(o, 975332718, 4)
+            out_fix_item_tail(o, line, col)
+            count = wrap_add(count, 1)
+            let adv2: U32 = wrap_sub(ua, i)
+            col = wrap_add(col, adv2)
+            i = ua
+            continue
+        }
+        if s.bytes[i] == 10 {
+            line = wrap_add(line, 1)
+            col = 1
+        } else {
+            col = wrap_add(col, 1)
+        }
+        i = wrap_add(i, 1)
+    }
+    out_put(o, 93)
+    out_put(o, 10)
+    st_u64_le(st, 5638872115468323142, 8)
+    st_u64_le(st, 8317415637477502240, 8)
+    st_u64_le(st, 58, 1)
+    st_dec_u32(st, count)
+    st_u64_le(st, 4210712224104197408, 8)
+    st_dec_u32(st, count)
+    st_u64_le(st, 7022640558675864864, 8)
+    st_u64_le(st, 7585786000537827948, 8)
+    st_u64_le(st, 2891432325479932024, 8)
+    st_u64_le(st, 2318544744945242954, 8)
+    st_u64_le(st, 7810483241978699824, 8)
+    st_u64_le(st, 101, 1)
+    STUDIO_RC_OK
+}
+
+fn emit_apply_fixes(s: &SrcBuf, in_len: U32, o: &mut OutBuf, st: &mut StudioStatusBuf) -> U32 {
+    o.len = 0
+    o.overflow = false
+    st.len = 0
+    let applied: U32 = 0
+    let i: U32 = 0
+    while i < in_len {
+        let lm: U32 = match_let_mut(s, in_len, i)
+        if lm > 0 {
+            out_u64_le(o, 544499052, 4)
+            applied = wrap_add(applied, 1)
+            i = lm
+            continue
+        }
+        let ua: U32 = match_unit_arrow(s, in_len, i)
+        if ua > 0 {
+            out_u64_le(o, 32767019893931565, 7)
+            applied = wrap_add(applied, 1)
+            i = ua
+            continue
+        }
+        out_put(o, s.bytes[i])
+        i = wrap_add(i, 1)
+    }
+    st_u64_le(st, 2318544860758952262, 8)
+    st_u64_le(st, 4207599455336165473, 8)
+    st_dec_u32(st, applied)
+    st_u64_le(st, 8102091639853428000, 8)
+    st_u64_le(st, 5557491556446528613, 8)
+    st_u64_le(st, 7017568567174914917, 8)
+    st_u64_le(st, 2340020711571136620, 8)
+    st_u64_le(st, 7575189023433433133, 8)
+    st_u64_le(st, 6646884, 3)
+    STUDIO_RC_OK
+}
+
+fn emit_abi_header(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> Unit {
+    o.len = 0
+    o.overflow = false
+    out_u64_le(o, 2334664938861521187, 8)
+    out_u64_le(o, 4923934484658147923, 8)
+    out_u64_le(o, 5214967442431758153, 8)
+    out_u64_le(o, 7308895133777535754, 8)
+    out_u64_le(o, 6148631060236358432, 8)
+    out_u64_le(o, 6866091955442370884, 8)
+    out_u64_le(o, 8461247125783775816, 8)
+    out_u64_le(o, 7594322909932316004, 8)
+    out_u64_le(o, 7575910261319431278, 8)
+    out_u64_le(o, 4332574323671589742, 8)
+    out_u64_le(o, 3345171147412239475, 8)
+    out_u64_le(o, 671336, 3)
+    let lim: U32 = a.fn_count
+    if lim > STUDIO_FN_CAP {
+        lim = STUDIO_FN_CAP
+    }
+    let fi: U32 = 0
+    while fi < lim {
+        if a.fn_is_pub[fi] && !a.fn_is_extern[fi] {
+            out_u64_le(o, 7358990047655242287, 8)
+            out_u64_le(o, 138230243438, 5)
+            if a.fn_ret_is_unit[fi] || !a.fn_has_ret[fi] {
+                out_u64_le(o, 139123584886, 5)
+            } else {
+                out_u64_le(o, 8385478439673424245, 8)
+                out_put(o, 32)
+            }
+            out_u64_le(o, 6254195, 3)
+            out_src_slice(o, s, a.fn_name_st[fi], a.fn_name_ln[fi])
+            out_put(o, 40)
+            let pcnt: U32 = a.fn_p_cnt[fi]
+            if pcnt == 0 {
+                out_u64_le(o, 1684631414, 4)
+            } else {
+                let pst: U32 = a.fn_p_st[fi]
+                let pi: U32 = 0
+                while pi < pcnt {
+                    if pi > 0 {
+                        out_put(o, 44)
+                        out_put(o, 32)
+                    }
+                    let pidx: U32 = wrap_add(pst, pi) % STUDIO_PARAM_CAP
+                    out_u64_le(o, 8385478439673424245, 8)
+                    out_put(o, 32)
+                    out_src_slice(o, s, a.p_name_st[pidx], a.p_name_ln[pidx])
+                    pi = wrap_add(pi, 1)
+                }
+            }
+            out_u64_le(o, 670505, 3)
+        }
+        fi = wrap_add(fi, 1)
+    }
+    out_u64_le(o, 2927352609662243, 7)
+}
+
+fn emit_cas_yaml(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf, digest: U64) -> Unit {
+    o.len = 0
+    o.overflow = false
+    out_u64_le(o, 8529643341743678323, 8)
+    out_u64_le(o, 2322289982652510821, 8)
+    out_u64_le(o, 7598807797348043315, 8)
+    out_u64_le(o, 43930316399, 5)
+    let lim: U32 = a.fn_count
+    if lim > STUDIO_FN_CAP {
+        lim = STUDIO_FN_CAP
+    }
+    let fi: U32 = 0
+    while fi < lim {
+        out_u64_le(o, 7236828751075287072, 8)
+        out_u64_le(o, 7955116307110323564, 8)
+        out_u64_le(o, 58, 1)
+        out_dec_u32(o, fi)
+        out_u64_le(o, 7020584191467194914, 8)
+        out_u64_le(o, 146569586029, 5)
+        out_src_slice(o, s, a.fn_name_st[fi], a.fn_name_ln[fi])
+        out_u64_le(o, 2594, 2)
+        fi = wrap_add(fi, 1)
+    }
+    out_u64_le(o, 7306924800246624611, 8)
+    out_u64_le(o, 2322222667695879283, 8)
+    out_dec_u64(o, digest)
+    out_put(o, 10)
+}
+
+fn emit_summary_jsonl(a: &AstBuf, o: &mut OutBuf, c_len: U32, digest: U64) -> Unit {
+    o.len = 0
+    o.overflow = false
+    out_u64_le(o, 7020378893159965307, 8)
+    out_u64_le(o, 7594324014661777954, 8)
+    out_u64_le(o, 8296241988940226415, 8)
+    out_u64_le(o, 2466321625225912692, 8)
+    out_u64_le(o, 8317697858755259247, 8)
+    out_u64_le(o, 14882, 2)
+    out_dec_u32(o, a.fn_count)
+    out_u64_le(o, 8386676065534419500, 8)
+    out_u64_le(o, 3809907, 3)
+    out_dec_u32(o, a.sd_count)
+    out_u64_le(o, 2482448170741998124, 8)
+    out_u64_le(o, 58, 1)
+    out_dec_u32(o, a.en_count)
+    out_u64_le(o, 8746658091193541164, 8)
+    out_u64_le(o, 249686091124, 5)
+    out_dec_u32(o, c_len)
+    out_u64_le(o, 8391162025545572908, 8)
+    out_u64_le(o, 63918528949599, 6)
+    out_dec_u64(o, digest)
+    out_put(o, 125)
+    out_put(o, 10)
+}
+
+pub fn studio_run_compile(src: &SrcBuf, in_len: U32, out_mode: U32, toks: &mut TokBuf, ast: &mut AstBuf, out: &mut OutBuf, status: &mut StudioStatusBuf) -> U32 ! {} {
+    if out_mode > STUDIO_MODE_APPLY_FIXES {
+        return write_bad_input(out, status, 1)
+    }
+    if in_len > SRC_CAP {
+        return write_bad_input(out, status, 2)
+    }
+    let uv: U32 = validate_utf8_and_scalars(src, in_len)
+    if uv == 1 {
+        return write_bad_input(out, status, 3)
+    }
+    if uv == 2 {
+        return write_bad_input(out, status, 4)
+    }
+    if out_mode == STUDIO_MODE_FIX_PLAN_JSON {
+        return emit_fix_plan_json(src, in_len, out, status)
+    }
+    if out_mode == STUDIO_MODE_APPLY_FIXES {
+        return emit_apply_fixes(src, in_len, out, status)
+    }
+    out.len = 0
+    out.overflow = false
+    status.len = 0
+    let le: U32 = lex_all(src, toks)
+    if le != 0 {
+        return write_error_output(out, status, le)
+    }
+    let pe: U32 = parse_module(toks, ast)
+    if pe != 0 {
+        return write_error_output(out, status, pe)
+    }
+    let ce: U32 = check_module(ast)
+    if ce != 0 {
+        return write_error_output(out, status, ce)
+    }
+    if out_mode == STUDIO_MODE_ABI_H {
+        emit_abi_header(src, ast, out)
+        write_ok_status(status, ast.fn_count, out_mode, out.len)
+        return STUDIO_RC_OK
+    }
+    let ee: U32 = emit_c11_buf(src, ast, out)
+    if ee != 0 {
+        return write_error_output(out, status, ee)
+    }
+    if out_mode == STUDIO_MODE_C11 {
+        write_ok_status(status, ast.fn_count, out_mode, out.len)
+        return STUDIO_RC_OK
+    }
+    let c_len: U32 = out.len
+    let digest: U64 = out_digest_m61(out)
+    if out_mode == STUDIO_MODE_CAS_YAML {
+        emit_cas_yaml(src, ast, out, digest)
+        write_ok_status(status, ast.fn_count, out_mode, out.len)
+        return STUDIO_RC_OK
+    }
+    emit_summary_jsonl(ast, out, c_len, digest)
+    write_ok_status(status, ast.fn_count, out_mode, out.len)
+    STUDIO_RC_OK
+}

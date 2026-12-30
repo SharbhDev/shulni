@@ -1863,6 +1863,7 @@ fn cmd_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
     let mut export_roots: Vec<String> = Vec::new();
     let mut strip_export_prefix: Option<String> = None;
     let mut eval_v1 = false;
+    let mut studio_v1 = false;
     let mut paths = Vec::new();
     let mut i = 0usize;
     while i < args.len() {
@@ -1955,6 +1956,9 @@ fn cmd_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
                 }
                 eval_v1 = true;
             }
+            "--studio-v1" => {
+                studio_v1 = true;
+            }
             "--export-roots" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
@@ -2041,6 +2045,7 @@ fn cmd_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
         host_preset,
         emit_debug: debug_info,
         emit_eval_v1: eval_v1,
+        emit_studio_v1: studio_v1,
     };
     for path in paths {
         let src = read_regular_utf8_capped(&path, MAX_SN_FILE_BYTES)
@@ -2099,6 +2104,7 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
     let mut host_preset = wasm::HostPreset::default();
     let mut debug_info = false;
     let mut eval_v1 = false;
+    let mut studio_v1 = false;
     let mut export_roots: Vec<String> = Vec::new();
     let mut strip_export_prefix: Option<String> = None;
     let mut manifest: Option<PathBuf> = None;
@@ -2198,6 +2204,12 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
                     return Err((3, "Duplicate pkg-emit-wasm --eval-v1 flag.".to_owned()));
                 }
                 eval_v1 = true;
+            }
+            "--studio-v1" => {
+                if studio_v1 {
+                    return Err((3, "Duplicate pkg-emit-wasm --studio-v1 flag.".to_owned()));
+                }
+                studio_v1 = true;
             }
             "--export-roots" => {
                 i += 1;
@@ -2341,6 +2353,7 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
         host_preset,
         emit_debug: debug_info,
         emit_eval_v1: eval_v1,
+        emit_studio_v1: studio_v1,
     };
     let ir = if export_roots.is_empty() {
         ir

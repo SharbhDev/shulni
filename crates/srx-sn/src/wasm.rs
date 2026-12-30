@@ -90,6 +90,7 @@ pub struct WasmOptions {
     pub host_preset: HostPreset,
     pub emit_debug: bool,
     pub emit_eval_v1: bool,
+    pub emit_studio_v1: bool,
 }
 
 /// Initial downward shadow stack pointer (`512 KiB` within `1 MiB` min linear memory).
@@ -530,16 +531,32 @@ pub fn emit_wasm_with_export_prefix(
         }
     }
 
-    // Checked-arithmetic helpers follow every defined function in the index space.
+    let studio_kernel_pos = if options.emit_studio_v1 {
+        Some(crate::wasm_studio::validate_studio_v1_header(
+            &module.module_path,
+            &module.functions,
+            imports.is_empty(),
+            options.emit_eval_v1,
+            strip_export_prefix,
+        )?)
+    } else {
+        None
+    };
+
+    // Checked-arithmetic helpers follow every defined function and synthesized shim in the index space.
+    let extra_synth = usize::from(options.emit_eval_v1)
+        + if options.emit_studio_v1 {
+            crate::wasm_studio::STUDIO_SHIM_FN_COUNT
+        } else {
+            0
+        };
     ctx.int_arith_base =
-        u32::try_from(imports.len() + module.functions.len() + usize::from(options.emit_eval_v1))
-            .unwrap_or(0);
+        u32::try_from(imports.len() + module.functions.len() + extra_synth).unwrap_or(0);
 
     // Lower every defined function body.
-    let mut code_bodies: Vec<Vec<u8>> =
-        Vec::with_capacity(module.functions.len() + usize::from(options.emit_eval_v1));
+    let mut code_bodies: Vec<Vec<u8>> = Vec::with_capacity(module.functions.len() + extra_synth);
     let mut map_entries: Vec<(String, u32, usize, usize, String)> =
-        Vec::with_capacity(module.functions.len() + usize::from(options.emit_eval_v1));
+        Vec::with_capacity(module.functions.len() + extra_synth);
     for (idx, f) in module.functions.iter().enumerate() {
         let fn_idx = imports.len() + idx;
         let body_bytes = lower_function(f, &mut ctx, &module.module_path, &mut errs);
@@ -575,6 +592,51 @@ pub fn emit_wasm_with_export_prefix(
         Some(idx)
     } else {
         None
+    };
+
+    let studio_layout = if let Some(kpos) = studio_kernel_pos {
+        let kfn = &module.functions[kpos];
+        let kidx = u32::try_from(imports.len() + kpos).unwrap_or(0);
+        Some(crate::wasm_studio::plan_studio_v1_layout(
+            &module.module_path,
+            kfn,
+            kidx,
+            &ctx.structs,
+            DATA_SEGMENT_BASE,
+            ctx.data_bytes.len(),
+            max_mem_pages_for_eval,
+        )?)
+    } else {
+        None
+    };
+
+    let studio_exports: Vec<(&'static str, u32)> = if let Some(ref layout) = studio_layout {
+        let sig0 = FuncSig {
+            params: Vec::new(),
+            results: vec![ValType::I32],
+        };
+        let sig2 = FuncSig {
+            params: vec![ValType::I32, ValType::I32],
+            results: vec![ValType::I32],
+        };
+        let t0 = intern_sig(&sig0);
+        let t2 = intern_sig(&sig2);
+        let base_idx = u32::try_from(imports.len() + module.functions.len()).unwrap_or(0);
+        let mut out_ex = Vec::with_capacity(crate::wasm_studio::STUDIO_SHIM_FN_COUNT);
+        for (offset, (name, takes_two, body)) in
+            crate::wasm_studio::synthesize_studio_v1_bodies(layout)
+                .into_iter()
+                .enumerate()
+        {
+            let idx = base_idx.saturating_add(u32::try_from(offset).unwrap_or(0));
+            def_type_indices.push(if takes_two { t2 } else { t0 });
+            code_bodies.push(body);
+            map_entries.push((name.to_owned(), idx, 1, 1, format!("studio_v1_{name}")));
+            out_ex.push((name, idx));
+        }
+        out_ex
+    } else {
+        Vec::new()
     };
 
     // Append the checked-arithmetic helpers that the lowered bodies call.
@@ -641,9 +703,14 @@ pub fn emit_wasm_with_export_prefix(
 
     // Section 5: Memory (1 linear memory, min >= 16 pages = 1 MiB, max per host preset)
     {
-        let needed_bytes = usize::try_from(DATA_SEGMENT_BASE)
-            .unwrap_or(0)
-            .saturating_add(ctx.data_bytes.len());
+        let needed_bytes = studio_layout.map_or_else(
+            || {
+                usize::try_from(DATA_SEGMENT_BASE)
+                    .unwrap_or(0)
+                    .saturating_add(ctx.data_bytes.len())
+            },
+            |l| l.end_bytes,
+        );
         let needed_pages = u32::try_from(needed_bytes.div_ceil(65_536)).unwrap_or(u32::MAX);
         let max_pages = options.host_preset.max_mem_pages();
         if needed_pages > max_pages {
@@ -700,6 +767,15 @@ pub fn emit_wasm_with_export_prefix(
                 write_sleb128_i32(&mut sec, init);
                 sec.push(0x0B); // end
             }
+        } else if options.emit_studio_v1 {
+            write_uleb128(&mut sec, 3);
+            for init in [INITIAL_STACK_POINTER, 0i32, 0i32] {
+                sec.push(ValType::I32.byte());
+                sec.push(0x01); // mutable
+                sec.push(0x41); // i32.const
+                write_sleb128_i32(&mut sec, init);
+                sec.push(0x0B); // end
+            }
         } else {
             write_uleb128(&mut sec, 1);
             sec.push(ValType::I32.byte());
@@ -711,9 +787,24 @@ pub fn emit_wasm_with_export_prefix(
         write_section(&mut wasm, 6, &sec);
     }
 
-    // Section 7: Export ("memory" + pub functions + optional "cabi_realloc")
+    // Section 7: Export ("memory" + pub functions + optional "cabi_realloc", or exact 9 for studio_v1)
     let mut export_name_map: BTreeMap<&str, &str> = BTreeMap::new();
-    {
+    if options.emit_studio_v1 {
+        let mut sec = Vec::new();
+        write_uleb128(
+            &mut sec,
+            u64::try_from(1 + studio_exports.len()).unwrap_or(0),
+        );
+        write_str(&mut sec, "memory");
+        sec.push(0x02); // memory export
+        write_uleb128(&mut sec, 0);
+        for (export_name, fn_idx) in studio_exports {
+            write_str(&mut sec, export_name);
+            sec.push(0x00); // func export
+            write_uleb128(&mut sec, u64::from(fn_idx));
+        }
+        write_section(&mut wasm, 7, &sec);
+    } else {
         let pub_fns: Vec<(&FnIr, u32)> = module
             .functions
             .iter()

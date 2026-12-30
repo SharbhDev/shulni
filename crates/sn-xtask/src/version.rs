@@ -9,6 +9,7 @@ use std::process::Command;
 const MAX_TEXT_BYTES: u64 = 4 * 1024 * 1024;
 const INDEPENDENT_SN: &[&str] = &[
     "compiler/srx-sn/sn.toml",
+    "compiler/studio-wasm/sn.toml",
     "stdlib/prangri-core/sn.toml",
     "stdlib/sharbh-core/sn.toml",
     "stdlib/sn-base/sn.toml",
