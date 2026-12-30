@@ -688,3 +688,24 @@ Run 28 measured commit `4ee11278` on `llama-server` with `--grammar-sn` and `max
 * Close `3` 2-argument `slab_acquire` calls, `2` `SliceError::InvalidData` uses, and `2` `Handle::invalid` paths on `14B` `default`.
 * Prevent `sn_sys::reactor::yield_io` import and EOF truncation on `14B` `edit-xyz` `E-08` (`1/3`).
 * Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.
+
+## 35. Frozen Harness: Measurement Pending
+
+Record the first digest after #340 and #341 land. Do not record a digest from an earlier compiler.
+Use the default suite, five arms, seeds 42–44, `llama-server`, Shulni GBNF, and zero repair turns.
+
+```sh
+cargo build -p srx-sn
+cargo xtask g2 --backend llama-server --grammar-sn --max-repair-turns 0 \
+  --srx-sn target/debug/srx-sn --digest-only
+```
+
+The digest covers the three task manifests, `eval.yaml`, the runner, prompt templates, both GBNF inputs, index, guide cards, and run settings.
+The default suite adds [ten held-out tasks](../llm/heldout_tasks.yaml) across six categories.
+It keeps the 30 tuning tasks unchanged. Do not use held-out outcomes to tune the harness.
+
+Run 26a (`6dc3aaf5`) includes a `7B` measurement. Run 26b leaves `7B` unmeasured.
+Neither run used this frozen suite or fresh matched data for all five arms.
+Both model sizes are present. The new cohort did not start.
+Do not combine the old and new cohorts.
+The gate outcome and the stop-loss decision remain **unmeasured**.

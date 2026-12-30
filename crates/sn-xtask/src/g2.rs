@@ -20,6 +20,8 @@ const MAX_G2_SEEDS: usize = 64;
 const MAX_G2_DIAG_BYTES: usize = 2_048;
 const MAX_HTTP_HEADERS: usize = 128;
 const MAX_HTTP_CHUNKS: usize = 4_096;
+const HELDOUT_TASKS: &str = "bench/llm/heldout_tasks.yaml";
+const EVAL_MANIFEST: &str = "bench/blood/eval.yaml";
 
 fn sanitize_g2_diag(raw: &str) -> String {
     crate::scrub_terminal_text(raw.trim(), MAX_G2_DIAG_BYTES, true)
@@ -65,11 +67,27 @@ const FORBIDDEN_KEYWORDS: [&str; 8] = [
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TaskSpec {
     id: String,
+    split: Split,
     category: String,
     title: String,
     target_loc: u32,
     prompt_budget_tokens: u32,
     verifier: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Split {
+    Tuning,
+    Heldout,
+}
+
+impl Split {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Tuning => "tuning",
+            Self::Heldout => "heldout",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -120,6 +138,7 @@ impl Arm {
 struct TrialRecord {
     arm: Arm,
     task_id: String,
+    split: Split,
     category: String,
     seed: u64,
     verifier_pass_1: bool,
@@ -130,6 +149,7 @@ struct TrialRecord {
     pass_repair: bool,
     prompt_tokens_turn1: u64,
     prompt_tokens_max: u64,
+    prompt_tokens_total: u64,
     eval_tokens_total: u64,
     elapsed_ms: u64,
     verifier_detail: String,
@@ -157,6 +177,8 @@ struct ArmSummary {
     pqc_trials: usize,
     max_prompt_tokens: u64,
     avg_prompt_tokens_turn1: f64,
+    total_tokens: u64,
+    total_tokens_ci: (f64, f64),
     over_budget_turns: usize,
     total_elapsed_ms: u64,
 }
@@ -241,11 +263,16 @@ struct Config {
     self_test: bool,
     count_bpe_only: bool,
     with_bpe: bool,
+    digest_only: bool,
+    compare: Option<PathBuf>,
+    candidate: Option<PathBuf>,
+    allow_drift: bool,
 }
 
 fn default_arms() -> Vec<Arm> {
     vec![
         Arm::ConstrainedRust,
+        Arm::RawRust,
         Arm::ShulniMinimal,
         Arm::ShulniWithGuidePull,
         Arm::BloodWithGuide,
@@ -288,12 +315,41 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
         self_test: false,
         count_bpe_only: false,
         with_bpe: false,
+        digest_only: false,
+        compare: None,
+        candidate: None,
+        allow_drift: false,
     };
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut i = 0usize;
     while i < args.len() {
         let flag = args[i].as_str();
         match flag {
+            "--digest-only" | "--allow-drift" => {
+                if !seen.insert(flag) {
+                    return Err(format!("Duplicate g2 flag '{flag}'."));
+                }
+                if flag == "--digest-only" {
+                    cfg.digest_only = true;
+                } else {
+                    cfg.allow_drift = true;
+                }
+            }
+            "--compare" | "--candidate" => {
+                if !seen.insert(flag) {
+                    return Err(format!("Duplicate g2 flag '{flag}'."));
+                }
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| format!("g2 {flag} requires a receipt path."))?;
+                validate_arg_value(raw, flag)?;
+                if flag == "--compare" {
+                    cfg.compare = Some(PathBuf::from(raw));
+                } else {
+                    cfg.candidate = Some(PathBuf::from(raw));
+                }
+            }
             "--self-test" => {
                 if !seen.insert(flag) {
                     return Err("Duplicate g2 flag '--self-test'.".to_owned());
@@ -473,24 +529,228 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
         }
         i += 1;
     }
+    if cfg.compare.is_none() && (cfg.candidate.is_some() || cfg.allow_drift) {
+        return Err("--candidate and --allow-drift require --compare.".to_owned());
+    }
+    if cfg.compare.is_some() && (cfg.self_test || cfg.count_bpe_only) {
+        return Err("--compare requires a run receipt, not a self-test or BPE check.".to_owned());
+    }
     Ok(cfg)
+}
+
+fn validate_splits(tuned: &[TaskSpec], heldout: &[TaskSpec]) -> Result<(), String> {
+    if tuned.len() != Suite::Default.expected_count()
+        || !(10..=20).contains(&heldout.len())
+        || tuned.iter().any(|task| task.split != Split::Tuning)
+        || heldout.iter().any(|task| task.split != Split::Heldout)
+    {
+        return Err("G2 needs 30 tuning tasks and 10–20 explicit held-out tasks.".to_owned());
+    }
+    validate_ids(tuned.iter().chain(heldout))
+}
+
+fn validate_ids<'a>(tasks: impl Iterator<Item = &'a TaskSpec>) -> Result<(), String> {
+    let mut ids = BTreeSet::new();
+    for task in tasks {
+        if task.id.is_empty()
+            || !task
+                .id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            || !ids.insert(&task.id)
+        {
+            return Err("G2 task IDs must be safe and unique.".to_owned());
+        }
+    }
+    Ok(())
+}
+
+fn digest_fields(fields: &[(&str, &str)]) -> String {
+    let mut bytes = Vec::new();
+    for &(key, value) in fields {
+        for part in [key, value] {
+            bytes.extend_from_slice(&(part.len() as u64).to_be_bytes());
+            bytes.extend_from_slice(part.as_bytes());
+        }
+    }
+    crate::sha256::sha256_hex(&bytes)
+}
+
+fn check_digest(base: Option<&str>, candidate: Option<&str>, allow: bool) -> Result<(), String> {
+    if matches!((base, candidate), (Some(base), Some(candidate)) if base == candidate) {
+        return Ok(());
+    }
+    if allow {
+        eprintln!("G2 warning: harness digests differ or are missing; comparison is exploratory.");
+        return Ok(());
+    }
+    Err("G2 refuses to compare different or missing harness digests. Use --allow-drift for exploratory comparisons.".to_owned())
+}
+
+fn read_receipt_digest(path: &Path) -> Result<Option<String>, String> {
+    let raw = read_regular_utf8_capped(path, MAX_G2_FILE_BYTES)?;
+    if !raw.starts_with("{\"status\":\"ok\",\"suite\":") {
+        return Err("G2 comparison requires measured run receipts from --out-json.".to_owned());
+    }
+    if let Some(digest) = json_extract_string(&raw, "harness_sha256") {
+        if digest.len() != 64
+            || !digest
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err("G2 receipt contains an invalid harness_sha256.".to_owned());
+        }
+        return Ok(Some(digest));
+    }
+    Ok(None)
+}
+
+fn harness_digest(
+    manifests: &[(&str, String)],
+    cfg: &Config,
+    selected: &[TaskSpec],
+    stdlib_index: &str,
+    guide_cards: &BTreeMap<String, String>,
+    generated_grammar: &str,
+    sn_grammar: Option<&str>,
+) -> String {
+    let settings = format!(
+        "{}:{:?}:{}:{}:{}",
+        cfg.suite.as_str(),
+        cfg.backend,
+        cfg.seeds,
+        cfg.max_repair_turns,
+        sn_grammar.is_some()
+    );
+    let mut fields = vec![
+        ("g2-harness-v1", include_str!("g2.rs")),
+        ("settings", &settings),
+        ("generated-gbnf", generated_grammar),
+        ("active-gbnf", sn_grammar.unwrap_or("")),
+        ("stdlib-index", stdlib_index),
+        ("blood-guide", BLOOD_GUIDE_CARD),
+    ];
+    fields.extend(manifests.iter().map(|(path, raw)| (*path, raw.as_str())));
+    fields.extend(guide_cards.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    fields.extend(cfg.arms.iter().map(|arm| ("selected-arm", arm.as_str())));
+    fields.extend(
+        selected
+            .iter()
+            .map(|task| ("selected-task", task.id.as_str())),
+    );
+    digest_fields(&fields)
+}
+
+fn load_harness_manifests(repo_root: &Path) -> Result<[(&'static str, String); 4], String> {
+    let read = |path: &'static str| -> Result<_, String> {
+        Ok((
+            path,
+            read_regular_utf8_capped(&repo_root.join(path), MAX_G2_FILE_BYTES)?,
+        ))
+    };
+    Ok([
+        read(Suite::Default.tasks_rel_path())?,
+        read(Suite::EditXyz.tasks_rel_path())?,
+        read(HELDOUT_TASKS)?,
+        read(EVAL_MANIFEST)?,
+    ])
 }
 
 /// Entry point for `cargo xtask g2`.
 pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
     let cfg = parse_args(args)?;
-    let tasks_path = repo_root.join(cfg.suite.tasks_rel_path());
-    let tasks_raw = read_regular_utf8_capped(&tasks_path, MAX_G2_FILE_BYTES)
-        .map_err(|e| format!("Failed reading '{}': {e}", tasks_path.display()))?;
-    let all_tasks = parse_tasks_yaml(&tasks_raw)?;
+    let base_digest = cfg
+        .compare
+        .as_deref()
+        .map(read_receipt_digest)
+        .transpose()?;
+    if let Some(candidate) = cfg.candidate.as_deref() {
+        let candidate = read_receipt_digest(candidate)?;
+        check_digest(
+            base_digest.as_ref().and_then(Option::as_deref),
+            candidate.as_deref(),
+            cfg.allow_drift,
+        )?;
+        let matched = candidate.is_some() && base_digest == Some(candidate);
+        println!("{{\"status\":\"ok\",\"harness_match\":{matched}}}");
+        return Ok(());
+    }
+    let manifests = load_harness_manifests(repo_root)?;
+    let mut all_tasks = parse_tasks_yaml(match cfg.suite {
+        Suite::Default => &manifests[0].1,
+        Suite::EditXyz => &manifests[1].1,
+    })?;
+    let tuning_count = all_tasks.len();
+    if cfg.suite == Suite::Default {
+        let heldout = parse_tasks_yaml(&manifests[2].1)?;
+        validate_splits(&all_tasks, &heldout)?;
+        all_tasks.extend(heldout);
+    } else {
+        validate_ids(all_tasks.iter())?;
+    }
 
     if cfg.self_test {
-        run_self_test_for_suite(cfg.suite, &all_tasks)?;
+        run_self_test_for_suite(cfg.suite, &all_tasks[..tuning_count])?;
         println!(
-            "{{\"status\":\"ok\",\"suite\":\"{}\",\"self_test\":\"passed\",\"tasks\":{},\"verifiers\":22}}",
+            "{{\"status\":\"ok\",\"suite\":\"{}\",\"self_test\":\"passed\",\"tasks\":{},\"heldout_tasks\":{},\"verifiers\":22}}",
             cfg.suite.as_str(),
-            all_tasks.len()
+            tuning_count,
+            all_tasks.len() - tuning_count
         );
+        return Ok(());
+    }
+
+    let selected: Vec<TaskSpec> = if let Some(ids) = &cfg.task_filter {
+        for id in ids {
+            if !all_tasks.iter().any(|task| &task.id == id) {
+                return Err(format!("Unknown G2 task ID '{id}' in --tasks filter."));
+            }
+        }
+        all_tasks
+            .into_iter()
+            .filter(|task| ids.contains(&task.id))
+            .collect()
+    } else {
+        all_tasks
+    };
+
+    let srx_sn = resolve_srx_sn_bin(repo_root, cfg.srx_sn_bin.as_deref())?;
+    let stdlib_index = run_srx_sn_capture(&srx_sn, &["stdlib-index"])?;
+    let guide_cards = GUIDE_TOPICS
+        .iter()
+        .map(|topic| {
+            Ok((
+                (*topic).to_owned(),
+                run_srx_sn_capture(&srx_sn, &["guide", topic])?,
+            ))
+        })
+        .collect::<Result<BTreeMap<_, _>, String>>()?;
+    let generated_grammar = run_srx_sn_capture(&srx_sn, &["grammar-ebnf", "--gbnf"])?;
+    let override_grammar = cfg
+        .grammar_gbnf
+        .as_deref()
+        .map(|path| read_regular_utf8_capped(path, MAX_G2_FILE_BYTES))
+        .transpose()?;
+    let sn_grammar = override_grammar
+        .as_deref()
+        .or_else(|| cfg.grammar_sn.then_some(generated_grammar.as_str()));
+    if cfg.backend == Backend::Ollama && sn_grammar.is_some() {
+        return Err("G2 grammar constraints require --backend llama-server.".to_owned());
+    }
+    let digest = harness_digest(
+        &manifests,
+        &cfg,
+        &selected,
+        &stdlib_index,
+        &guide_cards,
+        &generated_grammar,
+        sn_grammar,
+    );
+    if let Some(base) = &base_digest {
+        check_digest(base.as_deref(), Some(&digest), cfg.allow_drift)?;
+    }
+    if cfg.digest_only {
+        println!("{{\"harness_sha256\":\"{digest}\"}}");
         return Ok(());
     }
 
@@ -539,24 +799,6 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
         }
     }
 
-    let srx_sn = resolve_srx_sn_bin(repo_root, cfg.srx_sn_bin.as_deref())?;
-    let stdlib_index = run_srx_sn_capture(&srx_sn, &["stdlib-index"])?;
-    let mut guide_cards = BTreeMap::new();
-    for topic in GUIDE_TOPICS {
-        let card = run_srx_sn_capture(&srx_sn, &["guide", topic])?;
-        guide_cards.insert(topic.to_owned(), card);
-    }
-    let sn_grammar: Option<String> = if let Some(ref p) = cfg.grammar_gbnf {
-        Some(
-            read_regular_utf8_capped(p, MAX_G2_FILE_BYTES)
-                .map_err(|e| format!("Failed reading '{}': {e}", p.display()))?,
-        )
-    } else if cfg.grammar_sn {
-        Some(run_srx_sn_capture(&srx_sn, &["grammar-ebnf", "--gbnf"])?)
-    } else {
-        None
-    };
-
     if cfg.count_bpe_only {
         let bpe = measure_bpe_budgets(
             &endpoint,
@@ -589,18 +831,6 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
         Vec::new()
     };
 
-    let selected: Vec<TaskSpec> = match &cfg.task_filter {
-        Some(ids) => all_tasks
-            .iter()
-            .filter(|t| ids.iter().any(|id| id == &t.id))
-            .cloned()
-            .collect(),
-        None => all_tasks.clone(),
-    };
-    if selected.is_empty() {
-        return Err("No tasks matched --tasks filter.".to_owned());
-    }
-
     let rustc_bin = find_in_path("rustc");
     let blood_bin = find_in_path("blood");
     let tmp_dir = make_temp_dir("g2-run")?;
@@ -624,7 +854,7 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
                     &srx_sn,
                     rustc_bin.as_deref(),
                     blood_bin.as_deref(),
-                    sn_grammar.as_deref(),
+                    sn_grammar,
                     &tmp_dir,
                     arm,
                     task,
@@ -647,7 +877,9 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
         summaries.push(summarize_arm(arm, &arm_trials));
     }
     let delta_pp = compute_revision_delta(&summaries);
-    let json = render_receipt_json(&cfg, &bpe_items, &summaries, &trials, delta_pp, wall_ms);
+    let json = render_receipt_json(
+        &cfg, &digest, &bpe_items, &summaries, &trials, delta_pp, wall_ms,
+    );
     if let Some(ref p) = cfg.out_json {
         write_output_file(p, &json)?;
     }
@@ -1211,9 +1443,16 @@ fn parse_llama_chat_response(body: &str) -> Result<(String, u64, u64), String> {
         ));
     }
     let reply = json_extract_string(body, "content").unwrap_or_default();
-    let p_tok = json_extract_u64(body, "prompt_tokens").unwrap_or(0);
-    let e_tok = json_extract_u64(body, "completion_tokens").unwrap_or(0);
+    let (p_tok, e_tok) = reported_tokens(body, "prompt_tokens", "completion_tokens")?;
     Ok((reply, p_tok, e_tok))
+}
+
+fn reported_tokens(body: &str, prompt: &str, completion: &str) -> Result<(u64, u64), String> {
+    let prompt = json_extract_u64(body, prompt).filter(|count| *count > 0);
+    let completion = json_extract_u64(body, completion);
+    prompt
+        .zip(completion)
+        .ok_or_else(|| "G2 inference response lacks prompt or completion token usage.".to_owned())
 }
 
 fn repair_fence_lang(arm: Arm, verifier: &str) -> &'static str {
@@ -1273,6 +1512,7 @@ fn run_single_trial(
     let (sys, mut user) = build_prompts(arm, task, stdlib_index, guide_card);
     let mut prompt_tokens_turn1 = 0u64;
     let mut prompt_tokens_max = 0u64;
+    let mut prompt_tokens_total = 0u64;
     let mut eval_tokens_total = 0u64;
     let t0 = Instant::now();
 
@@ -1304,10 +1544,12 @@ fn run_single_trial(
                 if let Some(err) = json_extract_string(&body, "error") {
                     return Err(format!("Ollama generate error: {err}"));
                 }
+                let (prompt, completion) =
+                    reported_tokens(&body, "prompt_eval_count", "eval_count")?;
                 (
                     json_extract_string(&body, "response").unwrap_or_default(),
-                    json_extract_u64(&body, "prompt_eval_count").unwrap_or(0),
-                    json_extract_u64(&body, "eval_count").unwrap_or(0),
+                    prompt,
+                    completion,
                 )
             }
             Backend::LlamaServer => {
@@ -1330,6 +1572,7 @@ fn run_single_trial(
             prompt_tokens_turn1 = p_tok;
         }
         prompt_tokens_max = prompt_tokens_max.max(p_tok);
+        prompt_tokens_total = prompt_tokens_total.saturating_add(p_tok);
         eval_tokens_total = eval_tokens_total.saturating_add(e_tok);
 
         let code = extract_code_block(&reply);
@@ -1389,6 +1632,7 @@ fn run_single_trial(
     Ok(TrialRecord {
         arm,
         task_id: task.id.clone(),
+        split: task.split,
         category: task.category.clone(),
         seed,
         verifier_pass_1,
@@ -1399,6 +1643,7 @@ fn run_single_trial(
         pass_repair: pass_cur,
         prompt_tokens_turn1,
         prompt_tokens_max,
+        prompt_tokens_total,
         eval_tokens_total,
         elapsed_ms: u64::try_from(t0.elapsed().as_millis()).unwrap_or(0),
         verifier_detail,
@@ -1463,6 +1708,8 @@ fn summarize_arm(arm: Arm, trials: &[&TrialRecord]) -> ArmSummary {
             pqc_trials: 0,
             max_prompt_tokens: 0,
             avg_prompt_tokens_turn1: 0.0,
+            total_tokens: 0,
+            total_tokens_ci: (0.0, 0.0),
             over_budget_turns: 0,
             total_elapsed_ms: 0,
         };
@@ -1470,6 +1717,7 @@ fn summarize_arm(arm: Arm, trials: &[&TrialRecord]) -> ArmSummary {
 
     let mut by_task_1: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
     let mut by_task_r: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    let mut tokens_by_task: BTreeMap<&str, u64> = BTreeMap::new();
     let mut v1_hits = 0usize;
     let mut vr_hits = 0usize;
     let mut c1_hits = 0usize;
@@ -1483,6 +1731,7 @@ fn summarize_arm(arm: Arm, trials: &[&TrialRecord]) -> ArmSummary {
     let mut pqc_total = 0usize;
     let mut max_prompt = 0u64;
     let mut sum_prompt_1 = 0u64;
+    let mut total_tokens = 0u64;
     let mut over_budget = 0usize;
     let mut total_ms = 0u64;
 
@@ -1532,6 +1781,10 @@ fn summarize_arm(arm: Arm, trials: &[&TrialRecord]) -> ArmSummary {
         }
         max_prompt = max_prompt.max(t.prompt_tokens_max);
         sum_prompt_1 = sum_prompt_1.saturating_add(t.prompt_tokens_turn1);
+        let tokens = t.prompt_tokens_total.saturating_add(t.eval_tokens_total);
+        total_tokens = total_tokens.saturating_add(tokens);
+        let task_tokens = tokens_by_task.entry(&t.task_id).or_default();
+        *task_tokens = task_tokens.saturating_add(tokens);
         if t.prompt_tokens_max > TURN_PROMPT_MAX_TOKENS {
             over_budget += 1;
         }
@@ -1548,6 +1801,9 @@ fn summarize_arm(arm: Arm, trials: &[&TrialRecord]) -> ArmSummary {
         .collect();
     let (ci1_lo, ci1_hi) = task_clustered_bootstrap_ci(&means_1);
     let (cir_lo, cir_hi) = task_clustered_bootstrap_ci(&means_r);
+    let token_clusters: Vec<f64> = tokens_by_task.values().map(|&n| n as f64).collect();
+    let (token_low, token_high) = task_clustered_bootstrap_ci(&token_clusters);
+    let task_count = token_clusters.len() as f64;
 
     ArmSummary {
         arm: arm.as_str().to_owned(),
@@ -1585,6 +1841,8 @@ fn summarize_arm(arm: Arm, trials: &[&TrialRecord]) -> ArmSummary {
         pqc_trials: pqc_total,
         max_prompt_tokens: max_prompt,
         avg_prompt_tokens_turn1: sum_prompt_1 as f64 / total as f64,
+        total_tokens,
+        total_tokens_ci: (token_low * task_count, token_high * task_count),
         over_budget_turns: over_budget,
         total_elapsed_ms: total_ms,
     }
@@ -1648,6 +1906,7 @@ fn parse_tasks_yaml(raw: &str) -> Result<Vec<TaskSpec>, String> {
             }
             cur = Some(TaskSpec {
                 id: strip_yaml_scalar(rest),
+                split: Split::Tuning,
                 category: String::new(),
                 title: String::new(),
                 target_loc: 0,
@@ -1659,6 +1918,12 @@ fn parse_tasks_yaml(raw: &str) -> Result<Vec<TaskSpec>, String> {
         if let Some(task) = cur.as_mut() {
             if let Some(v) = trimmed.strip_prefix("category:") {
                 task.category = strip_yaml_scalar(v);
+            } else if let Some(v) = trimmed.strip_prefix("split:") {
+                task.split = match strip_yaml_scalar(v).as_str() {
+                    "tuning" => Split::Tuning,
+                    "heldout" => Split::Heldout,
+                    _ => return Err("G2 task split must be tuning or heldout.".to_owned()),
+                };
             } else if let Some(v) = trimmed.strip_prefix("title:") {
                 task.title = strip_yaml_scalar(v);
             } else if let Some(v) = trimmed.strip_prefix("target_loc:") {
@@ -2298,6 +2563,7 @@ fn render_bpe_json(model: &str, items: &[BpeItem]) -> String {
 
 fn render_receipt_json(
     cfg: &Config,
+    digest: &str,
     bpe: &[BpeItem],
     summaries: &[ArmSummary],
     trials: &[TrialRecord],
@@ -2307,7 +2573,7 @@ fn render_receipt_json(
     let mut out = String::new();
     let _ = write!(
         out,
-        "{{\"status\":\"ok\",\"suite\":\"{}\",\"model\":\"{}\",\"seeds\":{},\"max_repair_turns\":{},\"wall_ms\":{},\"bpe\":[",
+        "{{\"status\":\"ok\",\"suite\":\"{}\",\"harness_sha256\":\"{digest}\",\"model\":\"{}\",\"seeds\":{},\"max_repair_turns\":{},\"wall_ms\":{},\"bpe\":[",
         cfg.suite.as_str(),
         crate::json_escape(&cfg.model),
         cfg.seeds,
@@ -2342,7 +2608,7 @@ fn render_receipt_json(
         };
         let _ = write!(
             out,
-            "{{\"arm\":\"{}\",\"tasks\":{},\"trials\":{},\"compiler_graded\":{},\"verifier_pass_1\":{:.4},\"verifier_pass_repair\":{:.4},\"compiler_pass_1\":{},\"compiler_pass_repair\":{},\"pass_1\":{:.4},\"pass_1_ci\":[{:.4},{:.4}],\"pass_repair\":{:.4},\"pass_repair_ci\":[{:.4},{:.4}],\"pqc_pass_1\":{:.4},\"pqc_pass_repair\":{:.4},\"pqc_trials\":{},\"max_prompt_tokens\":{},\"avg_prompt_tokens_turn1\":{:.1},\"over_budget_turns\":{},\"total_elapsed_ms\":{}}}",
+            "{{\"arm\":\"{}\",\"tasks\":{},\"trials\":{},\"compiler_graded\":{},\"verifier_pass_1\":{:.4},\"verifier_pass_repair\":{:.4},\"compiler_pass_1\":{},\"compiler_pass_repair\":{},\"pass_1\":{:.4},\"pass_1_ci\":[{:.4},{:.4}],\"pass_repair\":{:.4},\"pass_repair_ci\":[{:.4},{:.4}],\"pqc_pass_1\":{:.4},\"pqc_pass_repair\":{:.4},\"pqc_trials\":{},\"max_prompt_tokens\":{},\"avg_prompt_tokens_turn1\":{:.1},\"total_tokens\":{},\"total_tokens_ci\":[{:.0},{:.0}],\"over_budget_turns\":{},\"total_elapsed_ms\":{}}}",
             s.arm,
             s.tasks,
             s.trials,
@@ -2362,10 +2628,17 @@ fn render_receipt_json(
             s.pqc_trials,
             s.max_prompt_tokens,
             s.avg_prompt_tokens_turn1,
+            s.total_tokens,
+            s.total_tokens_ci.0,
+            s.total_tokens_ci.1,
             s.over_budget_turns,
             s.total_elapsed_ms
         );
     }
+    out.push_str("],\"split_summaries\":[");
+    render_split_summaries(&mut out, &cfg.arms, trials);
+    out.push_str("],\"constrained_rust_comparisons\":[");
+    render_constrained_rust_comparisons(&mut out, trials);
     out.push_str("],\"revision_trigger\":");
     if let Some((dpp, symmetric, triggered)) = delta_pp {
         let _ = write!(
@@ -2390,9 +2663,10 @@ fn render_receipt_json(
         };
         let _ = write!(
             out,
-            "{{\"arm\":\"{}\",\"task\":\"{}\",\"category\":\"{}\",\"seed\":{},\"v1\":{},\"c1\":{},\"p1\":{},\"vr\":{},\"cr\":{},\"pr\":{},\"prompt1\":{},\"prompt_max\":{},\"eval_tok\":{},\"ms\":{},\"v_detail\":\"{}\",\"c_detail\":\"{}\"}}",
+            "{{\"arm\":\"{}\",\"task\":\"{}\",\"split\":\"{}\",\"category\":\"{}\",\"seed\":{},\"v1\":{},\"c1\":{},\"p1\":{},\"vr\":{},\"cr\":{},\"pr\":{},\"prompt1\":{},\"prompt_max\":{},\"prompt_total\":{},\"eval_tok\":{},\"ms\":{},\"v_detail\":\"{}\",\"c_detail\":\"{}\"}}",
             t.arm.as_str(),
             t.task_id,
+            t.split.as_str(),
             t.category,
             t.seed,
             t.verifier_pass_1,
@@ -2403,6 +2677,7 @@ fn render_receipt_json(
             t.pass_repair,
             t.prompt_tokens_turn1,
             t.prompt_tokens_max,
+            t.prompt_tokens_total,
             t.eval_tokens_total,
             t.elapsed_ms,
             crate::json_escape(&t.verifier_detail),
@@ -2411,6 +2686,84 @@ fn render_receipt_json(
     }
     out.push_str("]}");
     out
+}
+
+fn render_constrained_rust_comparisons(out: &mut String, trials: &[TrialRecord]) {
+    let base: BTreeMap<_, _> = trials
+        .iter()
+        .filter(|t| t.arm == Arm::ConstrainedRust)
+        .map(|t| ((t.task_id.as_str(), t.seed), t))
+        .collect();
+    let mut first = true;
+    for arm in [Arm::ShulniMinimal, Arm::ShulniWithGuidePull] {
+        let mut paired = BTreeMap::<&str, (f64, f64, usize)>::new();
+        for trial in trials.iter().filter(|t| t.arm == arm) {
+            let Some(baseline) = base.get(&(trial.task_id.as_str(), trial.seed)) else {
+                continue;
+            };
+            let tokens =
+                |t: &TrialRecord| t.prompt_tokens_total as f64 + t.eval_tokens_total as f64;
+            let (passes, total, count) = paired.entry(&trial.task_id).or_default();
+            *passes += f64::from(u8::from(trial.pass_1)) - f64::from(u8::from(baseline.pass_1));
+            *total += tokens(trial) - tokens(baseline);
+            *count += 1;
+        }
+        if paired.is_empty() {
+            continue;
+        }
+        let pass_deltas: Vec<_> = paired.values().map(|&(p, _, n)| p / n as f64).collect();
+        let token_deltas: Vec<_> = paired.values().map(|&(_, t, _)| t).collect();
+        let pass_delta = pass_deltas.iter().sum::<f64>() / paired.len() as f64;
+        let token_delta = token_deltas.iter().sum::<f64>();
+        let (p_lo, p_hi) = task_clustered_bootstrap_ci(&pass_deltas);
+        let (t_lo, t_hi) = task_clustered_bootstrap_ci(&token_deltas);
+        let n = paired.len() as f64;
+        if !first {
+            out.push(',');
+        }
+        first = false;
+        let _ = write!(
+            out,
+            "{{\"arm\":\"{}\",\"tasks\":{},\"pairs\":{},\"pass_1_delta\":{pass_delta:.4},\"pass_1_delta_ci\":[{p_lo:.4},{p_hi:.4}],\"total_tokens_delta\":{token_delta:.0},\"total_tokens_delta_ci\":[{:.0},{:.0}]}}",
+            arm.as_str(),
+            paired.len(),
+            paired.values().map(|&(_, _, count)| count).sum::<usize>(),
+            t_lo * n,
+            t_hi * n,
+        );
+    }
+}
+
+fn render_split_summaries(out: &mut String, arms: &[Arm], trials: &[TrialRecord]) {
+    let mut first = true;
+    for &arm in arms {
+        for split in [Split::Tuning, Split::Heldout] {
+            let group: Vec<_> = trials
+                .iter()
+                .filter(|trial| trial.arm == arm && trial.split == split)
+                .collect();
+            if group.is_empty() {
+                continue;
+            }
+            if !first {
+                out.push(',');
+            }
+            first = false;
+            let summary = summarize_arm(arm, &group);
+            let _ = write!(
+                out,
+                "{{\"arm\":\"{}\",\"split\":\"{}\",\"tasks\":{},\"trials\":{},\"pass_1\":{:.4},\"pass_1_ci\":[{:.4},{:.4}],\"total_tokens\":{}}}",
+                summary.arm,
+                split.as_str(),
+                summary.tasks,
+                summary.trials,
+                summary.pass_1_rate,
+                summary.pass_1_ci_low,
+                summary.pass_1_ci_high,
+                summary.total_tokens,
+            );
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2586,6 +2939,76 @@ mod tests {
     use super::*;
 
     #[test]
+    fn frozen_digest_frames_fields_and_refuses_unapproved_drift() {
+        let original = digest_fields(&[("prompt", "ab"), ("grammar", "c")]);
+        let drifted = digest_fields(&[("prompt", "a"), ("grammar", "bc")]);
+        assert_ne!(original, drifted);
+        assert_eq!(original.len(), 64);
+        assert_eq!(
+            check_digest(Some(&original), Some(&original), false),
+            Ok(())
+        );
+        assert!(check_digest(Some(&original), Some(&drifted), false).is_err());
+        assert!(check_digest(None, Some(&original), false).is_err());
+        assert_eq!(check_digest(Some(&original), Some(&drifted), true), Ok(()));
+    }
+
+    #[test]
+    fn heldout_split_stays_separate_and_covers_pqc_opacity() -> Result<(), String> {
+        let tuned = parse_tasks_yaml(include_str!("../../../bench/llm/tasks.yaml"))?;
+        let heldout = parse_tasks_yaml(include_str!("../../../bench/llm/heldout_tasks.yaml"))?;
+        assert_eq!(tuned.len(), 30);
+        assert!(heldout.len() >= 10);
+        assert!(tuned.iter().all(|t| t.split == Split::Tuning));
+        assert!(heldout.iter().all(|t| t.split == Split::Heldout));
+        assert!(heldout.iter().any(|t| t.category == "pqc_opacity"));
+        validate_splits(&tuned, &heldout)
+    }
+
+    #[test]
+    fn split_metrics_and_paired_delta_use_all_tokens() {
+        let base = TrialRecord {
+            arm: Arm::ConstrainedRust,
+            task_id: "H-01".to_owned(),
+            split: Split::Heldout,
+            category: "data_layout".to_owned(),
+            seed: 42,
+            verifier_pass_1: false,
+            compiler_pass_1: Some(true),
+            pass_1: false,
+            verifier_pass_repair: true,
+            compiler_pass_repair: Some(true),
+            pass_repair: true,
+            prompt_tokens_turn1: 100,
+            prompt_tokens_max: 120,
+            prompt_tokens_total: 220,
+            eval_tokens_total: 30,
+            elapsed_ms: 1,
+            verifier_detail: String::new(),
+            compiler_detail: String::new(),
+        };
+        let sn = TrialRecord {
+            arm: Arm::ShulniMinimal,
+            pass_1: true,
+            prompt_tokens_turn1: 100,
+            prompt_tokens_max: 100,
+            prompt_tokens_total: 100,
+            eval_tokens_total: 10,
+            ..base.clone()
+        };
+        let all = [base, sn];
+        let mut splits = String::new();
+        render_split_summaries(&mut splits, &default_arms(), &all);
+        assert!(!splits.contains("\"tuning\""));
+        assert!(splits.contains("\"total_tokens\":250"));
+        assert!(splits.contains("\"pass_1\":1.0000"));
+        let mut paired = String::new();
+        render_constrained_rust_comparisons(&mut paired, &all);
+        assert!(paired.contains("\"pass_1_delta_ci\":[1.0000,1.0000]"));
+        assert!(paired.contains("\"total_tokens_delta\":-140"));
+    }
+
+    #[test]
     fn g2_offline_self_test_and_helpers() -> Result<(), String> {
         let root = crate::detect_repo_root()?;
         let raw =
@@ -2613,6 +3036,8 @@ mod tests {
 
         // Symmetric vs asymmetric revision trigger gating.
         let base_s = ArmSummary {
+            total_tokens: 30,
+            total_tokens_ci: (28.0, 35.0),
             arm: "shulni_with_guide_pull".to_owned(),
             tasks: 30,
             trials: 90,
@@ -2664,6 +3089,7 @@ mod tests {
             let td = make_temp_dir("g2-rustc-test")?;
             let task = TaskSpec {
                 id: "T-03".to_owned(),
+                split: Split::Tuning,
                 category: "data_layout".to_owned(),
                 title: "unit".to_owned(),
                 target_loc: 5,
@@ -2730,6 +3156,7 @@ mod tests {
         let long_code = "a".repeat(REPAIR_CODE_CHARS + 100);
         let c_task = TaskSpec {
             id: "T-01".to_owned(),
+            split: Split::Tuning,
             category: "data_layout".to_owned(),
             title: "layout".to_owned(),
             target_loc: 10,

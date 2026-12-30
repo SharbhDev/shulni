@@ -46,3 +46,29 @@ cargo xtask bench sram --self-test
 ```
 
 For `G0` ARM64 timing, compile `probes/blood/baseline.c`, lowered `probes/blood/main.sn`, and `probes/blood/bench_driver.c` with `-std=c11 -O2`. Record Blood `-O3` (and `--lto=thin` separately) as reference timing only.
+
+## 5. Frozen G2 Cohort
+
+Use one compiler build and one harness configuration for both local models.
+Put `rustc` and the pinned `blood` compiler on `PATH` before you start.
+Run the commands below once per model against its local `llama-server` instance.
+Use that server's model alias and endpoint. Change only the model, endpoint, and output path.
+
+```sh
+cargo xtask g2 --backend llama-server --grammar-sn --max-repair-turns 0 \
+  --srx-sn "$SRX_SN" --digest-only
+cargo xtask g2 --backend llama-server --grammar-sn --max-repair-turns 0 \
+  --srx-sn "$SRX_SN" --model "$MODEL" --endpoint "$ENDPOINT" --out-json "$RECEIPT"
+cargo xtask g2 --compare "$RECEIPT_7B" --candidate "$RECEIPT_14B"
+```
+
+The default selection includes all five arms, 30 tuning tasks, ten held-out tasks, and three seeds.
+The digest excludes model and endpoint so the 7B and 14B receipts can share a harness.
+Use `--compare "$BASE_RECEIPT"` on a new run to check the digest before inference.
+Use `--allow-drift` only for exploratory comparison. It does not produce gate evidence.
+
+Report `pass_1` first, with its task-clustered 95% interval and the split results.
+`total_tokens` counts the prompt and completion tokens for every turn, including repair if enabled.
+The receipt also gives task-clustered token intervals and paired Shulni-minus-constrained-Rust intervals.
+Check that both Rust arms and Blood report compiler grading before you report a full cohort.
+Verifier labels can test syntax markers rather than behavior. Review language-specific criteria before you interpret the gate.

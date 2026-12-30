@@ -1,0 +1,83 @@
+schema_version: 1
+gate: "G2"
+tasks:
+  - id: "H-01"
+    split: heldout
+    category: "data_layout"
+    title: "Encode and decode a 12-bit tile number and a 4-bit palette number in one 16-bit value"
+    target_loc: 20
+    prompt_budget_tokens: 2200
+    arms: [raw_rust, constrained_rust, shulni_minimal, shulni_with_guide_pull, blood_with_guide]
+    verifier: "unit_roundtrip"
+  - id: "H-02"
+    split: heldout
+    category: "data_layout"
+    title: "Check whether a half-open window at a given offset fits inside a 16-bit register range"
+    target_loc: 18
+    prompt_budget_tokens: 2200
+    arms: [raw_rust, constrained_rust, shulni_minimal, shulni_with_guide_pull, blood_with_guide]
+    verifier: "unit_boundary"
+  - id: "H-03"
+    split: heldout
+    category: "effects_state"
+    title: "Transition a sensor controller from ready to pending on start, then from pending to ready on completion"
+    target_loc: 32
+    prompt_budget_tokens: 2400
+    arms: [raw_rust, constrained_rust, shulni_minimal, shulni_with_guide_pull, blood_with_guide]
+    verifier: "state_transition"
+  - id: "H-04"
+    split: heldout
+    category: "effects_state"
+    title: "Poll up to eight input channels in index order, with no recursion or dynamic function dispatch"
+    target_loc: 24
+    prompt_budget_tokens: 2400
+    arms: [raw_rust, constrained_rust, shulni_minimal, shulni_with_guide_pull, blood_with_guide]
+    verifier: "sn_ir_02_pass"
+  - id: "H-05"
+    split: heldout
+    category: "contracts_errors"
+    title: "Reject a zero channel count or a channel index outside the count before computing a register offset"
+    target_loc: 22
+    prompt_budget_tokens: 2400
+    arms: [raw_rust, constrained_rust, shulni_minimal, shulni_with_guide_pull, blood_with_guide]
+    verifier: "negative_input_check"
+  - id: "H-06"
+    split: heldout
+    category: "contracts_errors"
+    title: "Return a typed failure if a signed sensor offset falls outside the unsigned 8-bit range"
+    target_loc: 24
+    prompt_budget_tokens: 2400
+    arms: [raw_rust, constrained_rust, shulni_minimal, shulni_with_guide_pull, blood_with_guide]
+    verifier: "no_panic_check"
+  - id: "H-07"
+    split: heldout
+    category: "abi_framing"
+    title: "Define a C11 telemetry record with a 32-bit sequence, a 16-bit count and two byte flags; assert size and offsets"
+    target_loc: 20
+    prompt_budget_tokens: 2100
+    arms: [raw_rust, constrained_rust, shulni_minimal, shulni_with_guide_pull, blood_with_guide]
+    verifier: "abi_size_offset"
+  - id: "H-08"
+    split: heldout
+    category: "pqc_opacity"
+    title: "Accept one opaque secret argument and return a fixed public status without inspecting or exposing the argument"
+    target_loc: 16
+    prompt_budget_tokens: 2600
+    arms: [raw_rust, constrained_rust, shulni_minimal, shulni_with_guide_pull, blood_with_guide]
+    verifier: "sn_inv_01_pass"
+  - id: "H-09"
+    split: heldout
+    category: "pqc_opacity"
+    title: "Give a negative test fixture in a telemetry function that tries to duplicate an opaque secret"
+    target_loc: 16
+    prompt_budget_tokens: 2600
+    arms: [raw_rust, constrained_rust, shulni_minimal, shulni_with_guide_pull, blood_with_guide]
+    verifier: "sn_inv_01_reject"
+  - id: "H-10"
+    split: heldout
+    category: "misery_ui_mcu"
+    title: "Compute the bounding dirty rectangle of an old cursor position and a new cursor position"
+    target_loc: 26
+    prompt_budget_tokens: 2400
+    arms: [raw_rust, constrained_rust, shulni_minimal, shulni_with_guide_pull, blood_with_guide]
+    verifier: "dirty_rect_merge"
