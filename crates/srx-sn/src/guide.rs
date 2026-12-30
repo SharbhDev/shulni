@@ -839,10 +839,10 @@ pub fn render_guide_card(topic: &str) -> Result<String, String> {
 schema_version: 1
 topic: base
 crate: sn-base
-summary: \"Zero-Alloc core package (stdlib/sn-base, sn.lock, SRX_ABI_VERSION=1).\"
+summary: \"Core sn-base (SRX_ABI_VERSION=1).\"
 apis: [math, slice, lease, crypto, inline_buf, inline_str]
 types: [InlineBuf<T, N>, InlineStr<N>, CapacityError]
-invariants: \"No heap allocation, no exceptions, no hidden GC; Secret<T> banned inline (SN-MEM-04). Place requires/ensures on the fn header after ! {} before { body }; index [U8; N] directly (never slice_get/arr_get); return Err(LeaseError::StaleGeneration) from pure ! {} helpers. Call arena_read_byte with 3 args.\"
+invariants: \"No heap/GC; Secret<T> banned inline. Put requires/ensures after ! {} before { body }; index [U8; N] directly; arena_read_byte (3 args); slab_acquire(&mut p) (1 arg).\"
 example: |
   use sn_base::math::TrapKind
   use sn_base::math::trap_add_u64
@@ -850,9 +850,13 @@ example: |
   use sn_base::slice::ArenaSlice
   use sn_base::slice::SliceError
   use sn_base::slice::arena_read_byte
+  use sn_base::lease::SlabPool16
+  use sn_base::lease::LeaseError
+  use sn_base::lease::slab_acquire
   pub fn demo() -> Result<U64, TrapKind> ! {} { trap_add_u64(40, 2) }
   pub fn get_byte(buf: [U8; 4], idx: U32) -> U8 ! {} requires idx < 4 else 0 ensures result <= 255 { buf[idx] }
   pub fn read_one(arena: &FrameArena256, s: ArenaSlice, i: U32) -> Result<U8, SliceError> ! {} { arena_read_byte(&arena, s, i) }
+  pub fn acq(p: &mut SlabPool16) -> Result<Handle<U64>, LeaseError> ! {} { slab_acquire(p) }
 "
             .to_owned()
         }
@@ -1294,6 +1298,10 @@ pub fn is_builtin_symbol(name: &str) -> bool {
 /// Returns an actionable hint for an unknown value identifier.
 pub fn suggest_unknown_ident_hint(name: &str) -> Option<String> {
     match name {
+        "_" => Some(
+            "Hint: '_' is a discard/match wildcard, not a value expression; pass a concrete variable, literal, or '0' instead."
+                .to_owned(),
+        ),
         "Unit" => Some(
             "Hint: 'Unit' is a type, not a value; omit the trailing expression for '-> Unit' or return 'Result<U32, E>' with 'Ok(0)'."
                 .to_owned(),
@@ -1397,6 +1405,28 @@ pub fn suggest_unknown_ident_hint(name: &str) -> Option<String> {
                         "Hint: '{enum_head}' (via 'use {path}') has no variant '{member}'. Available variants: {}.{}",
                         variants.join(", "),
                         extra
+                    ));
+                }
+                if matches!(
+                    enum_head,
+                    "U8" | "U16"
+                        | "U32"
+                        | "U64"
+                        | "I8"
+                        | "I16"
+                        | "I32"
+                        | "I64"
+                        | "F32"
+                        | "F64"
+                        | "Bool"
+                ) {
+                    return Some(format!(
+                        "Hint: primitive '{enum_head}' has no associated constants or functions; use literals (e.g. '0'), 'U32_MAX'/'U64_MAX', 'as_<int>_wrap(x)', or 'try_<int>(x)'."
+                    ));
+                }
+                if enum_head.len() == 1 && enum_head.bytes().all(|b| b.is_ascii_uppercase()) {
+                    return Some(format!(
+                        "Hint: '{enum_head}' has no associated items; declare a concrete local enum (e.g. 'enum MyError {{ ... }}') or pass a concrete value."
                     ));
                 }
             }
@@ -1904,6 +1934,10 @@ pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
         return Some(hint.to_owned());
     }
     match callee {
+        "min" | "max" => Some(
+            "Hint: Shulni has no builtin 'min'/'max'; write 'if a < b { a } else { b }' or define a local helper function."
+                .to_owned(),
+        ),
         "Handle::invalid" => Some(
             "Hint: Shulni has no 'Handle::invalid'; pass a Handle<T> parameter or return Option<Handle<T>> / Result<Handle<T>, E>."
                 .to_owned(),
@@ -2106,6 +2140,31 @@ pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
                     "Hint: '{root}' is a Shulni effect declared on fn signatures (! {{{root}}}), not a module; declare a bodyless 'extern fn' with '! {{{root}}}' and call it."
                 ));
             }
+            if callee.contains("::")
+                && matches!(
+                    root,
+                    "U8" | "U16"
+                        | "U32"
+                        | "U64"
+                        | "I8"
+                        | "I16"
+                        | "I32"
+                        | "I64"
+                        | "F32"
+                        | "F64"
+                        | "Bool"
+                )
+            {
+                return Some(format!(
+                    "Hint: primitive '{root}' has no associated functions; use literals (e.g. '0'), 'U32_MAX'/'U64_MAX', 'as_<int>_wrap(x)', or 'try_<int>(x)'."
+                ));
+            }
+            if callee.contains("::") && root.len() == 1 && root.bytes().all(|b| b.is_ascii_uppercase())
+            {
+                return Some(format!(
+                    "Hint: '{root}' has no associated items; declare a concrete local enum (e.g. 'enum MyError {{ ... }}') or pass a concrete value."
+                ));
+            }
             suggest_stdlib_import(root).map(|path| format!("Hint: add 'use {path}'."))
         }
     }
@@ -2250,6 +2309,28 @@ mod tests {
 
         let static_hint = suggest_unknown_ident_hint("staticmut").unwrap_or_default();
         assert!(static_hint.contains("&mut"));
+
+        let wild_hint = suggest_unknown_ident_hint("_").unwrap_or_default();
+        assert!(wild_hint.contains("discard/match wildcard"));
+
+        let prim_ident_hint = suggest_unknown_ident_hint("U32::MAX").unwrap_or_default();
+        assert!(prim_ident_hint.contains("primitive 'U32' has no associated"));
+
+        let tparam_ident_hint =
+            suggest_unknown_ident_hint("E::InvalidOperation").unwrap_or_default();
+        assert!(tparam_ident_hint.contains("concrete local enum"));
+
+        let prim_fn_hint = suggest_unknown_fn_hint("U32::from_zeroed_const").unwrap_or_default();
+        assert!(prim_fn_hint.contains("primitive 'U32' has no associated functions"));
+
+        let tparam_fn_hint = suggest_unknown_fn_hint("E::InvalidOperation").unwrap_or_default();
+        assert!(tparam_fn_hint.contains("concrete local enum"));
+
+        let minmax_hint = suggest_unknown_fn_hint("max").unwrap_or_default();
+        assert!(minmax_hint.contains("no builtin 'min'/'max'"));
+
+        let base_card = render_guide_card("base").unwrap_or_default();
+        assert!(base_card.contains("slab_acquire(&mut p)"));
 
         let rules = validate_gbnf_grammar(render_llama_gbnf()).unwrap_or(0);
         assert!(rules >= 35);
