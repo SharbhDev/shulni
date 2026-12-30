@@ -60,6 +60,19 @@ fn literal_shift(v: &IntVal) -> Option<u32> {
 
 /// Range of `l op r` when the operator reduces the range of a non-negative value.
 fn reduced(op: BinOp, l: &IntVal, r: &IntVal) -> Option<IntVal> {
+    // A mask that the other operand type does not hold is an error
+    // (`IR_INT_RANGE`), so it does not reduce the range.
+    let unfit = |lit: &IntVal, typed: &IntVal| {
+        lit.is_literal()
+            && typed
+                .ty
+                .as_ref()
+                .and_then(int_bounds)
+                .is_some_and(|(_, hi)| lit.hi > hi)
+    };
+    if op == BinOp::BitAnd && (unfit(l, r) || unfit(r, l)) {
+        return None;
+    }
     let (lo, hi) = match op {
         BinOp::BitAnd if l.lo >= 0 || r.lo >= 0 => {
             let hi = [l, r].iter().filter(|v| v.lo >= 0).map(|v| v.hi).min()?;

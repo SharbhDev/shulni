@@ -29,8 +29,8 @@
 
 use super::int_range::{IntVal, bin_val, int_bounds, typed_join};
 use super::{IrTy, IrTypeCtx, SpanKey, infer_ir_expr_ty, is_ir_int, span_key};
-use crate::backend_common::IntBuiltin;
-use crate::frontend::{BinOp, Expr, UnOp};
+use crate::backend_common::{IntBuiltin, is_int_literal_expr};
+use crate::frontend::{BinOp, Expr, Stmt, UnOp};
 use std::collections::BTreeMap;
 
 /// What the pass knows about a local binding beyond its scope type.
@@ -238,6 +238,17 @@ impl Env<'_> {
     /// the integer type `target`.
     pub(super) fn narrowing(&self, e: &Expr, target: &IrTy) -> Option<Narrowing> {
         let (tlo, thi) = int_bounds(target)?;
+        // `~k` takes the width of its sink, so `k` must fit that width.
+        if matches!(
+            e,
+            Expr::Unary {
+                op: UnOp::BitNot,
+                ..
+            }
+        ) && is_int_literal_expr(e)
+        {
+            return literal_operand(e, target);
+        }
         let v = self.int_val(e)?;
         if v.lo >= tlo && v.hi <= thi {
             return None;
@@ -263,6 +274,81 @@ impl Env<'_> {
         };
         let ((flo, fhi), (tlo, thi)) = (int_bounds(&err_ty)?, int_bounds(ret_err)?);
         (flo < tlo || fhi > thi).then(|| Narrowing::Narrow(narrow_message(&err_ty, ret_err)))
+    }
+}
+
+/// The `IR_INT_RANGE` fault when a literal in the literal-only bit operand `e`
+/// does not fit the integer type `ty`.
+pub(super) fn literal_operand(e: &Expr, ty: &IrTy) -> Option<Narrowing> {
+    let (lo, hi) = int_bounds(ty)?;
+    let v = unfit_literal(e, (lo, hi))?;
+    Some(Narrowing::Range(format!(
+        "Integer literal {v} is out of the range of the operand type {ty:?} ({lo}..={hi}). A literal operand of a bit operation takes that type."
+    )))
+}
+
+/// The first literal value in `e` that the bounds `lo..=hi` do not hold. `~`, `&`,
+/// `|`, and `^` work bit by bit, so their result fits when their operands fit.
+fn unfit_literal(e: &Expr, bounds: (i128, i128)) -> Option<i128> {
+    let tail = |b: &[Stmt]| match b.last() {
+        Some(Stmt::Expr(t)) => unfit_literal(t, bounds),
+        _ => None,
+    };
+    match e {
+        Expr::Unary {
+            op: UnOp::BitNot,
+            expr,
+            ..
+        } => unfit_literal(expr, bounds),
+        Expr::Bin {
+            op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor,
+            lhs,
+            rhs,
+            ..
+        } => unfit_literal(lhs, bounds).or_else(|| unfit_literal(rhs, bounds)),
+        Expr::If {
+            then_body,
+            else_body,
+            ..
+        } => tail(then_body).or_else(|| tail(else_body)),
+        Expr::Match { arms, .. } => arms.iter().find_map(|a| unfit_literal(&a.expr, bounds)),
+        _ => literal_exact(e).filter(|v| *v < bounds.0 || *v > bounds.1),
+    }
+}
+
+/// The exact value of a literal-only expression, or `None` when a step
+/// overflows `i128` or divides by zero.
+fn literal_exact(e: &Expr) -> Option<i128> {
+    match e {
+        Expr::Int(n, _) => Some((*n).into()),
+        Expr::Unary { op, expr, .. } => {
+            let v = literal_exact(expr)?;
+            match op {
+                UnOp::Neg => v.checked_neg(),
+                UnOp::BitNot => Some(!v),
+                UnOp::Not => None,
+            }
+        }
+        Expr::Bin { op, lhs, rhs, .. } => {
+            let (a, b) = (literal_exact(lhs)?, literal_exact(rhs)?);
+            match op {
+                BinOp::Add => a.checked_add(b),
+                BinOp::Sub => a.checked_sub(b),
+                BinOp::Mul => a.checked_mul(b),
+                BinOp::Div => a.checked_div(b),
+                BinOp::Rem => a.checked_rem(b),
+                BinOp::BitAnd => Some(a & b),
+                BinOp::BitOr => Some(a | b),
+                BinOp::BitXor => Some(a ^ b),
+                BinOp::Shl => u32::try_from(b)
+                    .ok()
+                    .and_then(|k| 1_i128.checked_shl(k))
+                    .and_then(|f| a.checked_mul(f)),
+                BinOp::Shr => a.checked_shr(u32::try_from(b).ok()?),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 

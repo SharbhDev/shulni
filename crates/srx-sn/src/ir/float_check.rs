@@ -37,7 +37,7 @@
 //! Both backends store a `Bool` as the integer 0 or 1, so the implicit
 //! conversion gave no diagnostic.
 
-use super::int_narrow::{Binding, Env, Narrowing};
+use super::int_narrow::{Binding, Env, Narrowing, literal_operand};
 use super::int_range::{IntVal, arm_val};
 use super::{
     IrTy, IrTypeCtx, SpanKey, arm_binding_ty, infer_ir_expr_ty, is_ir_float, is_ir_int,
@@ -221,6 +221,23 @@ impl<'a> FloatCheck<'a> {
                 if matches!(to, IrTy::F32) { "f32" } else { "f64" }
             ),
         );
+    }
+
+    /// Reports a literal operand of `&`, `|`, or `^` that the type of the other
+    /// operand does not hold.
+    fn bit_operands(&mut self, lhs: &Expr, rhs: &Expr, lt: &IrTy, rt: &IrTy) {
+        use crate::backend_common::is_literal_arm;
+        if !is_ir_int(lt) || !is_ir_int(rt) {
+            return;
+        }
+        let (literal, ty) = match (is_literal_arm(lhs), is_literal_arm(rhs)) {
+            (true, false) => (lhs, rt),
+            (false, true) => (rhs, lt),
+            _ => return,
+        };
+        if let Some(fault) = literal_operand(literal, ty) {
+            self.narrowing(fault, literal.span());
+        }
     }
 
     /// Reports an integer operand of `+`, `-`, `*`, `/`, or `%` that does not fit the
@@ -418,11 +435,21 @@ impl<'a> FloatCheck<'a> {
             let v = self.env().int_val(value);
             self.arith_operand(v, lit, &w, value.span());
         }
+        let bit_literal = matches!(bin_op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor)
+            && is_ir_int(&value_ty)
+            && crate::backend_common::is_literal_arm(value);
         let value_can_widen = matches!(
             bin_op,
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::BitOr | BinOp::BitXor
         );
-        if value_can_widen && let Some(fault) = self.env().narrowing(value, target) {
+        let fault = if bit_literal {
+            literal_operand(value, target)
+        } else if value_can_widen {
+            self.env().narrowing(value, target)
+        } else {
+            None
+        };
+        if let Some(fault) = fault {
             self.narrowing(fault, value.span());
         }
     }
@@ -619,6 +646,9 @@ impl<'a> FloatCheck<'a> {
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
                 ) {
                     self.arith_operands(lhs, rhs, &lhs_ty, &rhs_ty, *span);
+                }
+                if matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor) {
+                    self.bit_operands(lhs, rhs, &lhs_ty, &rhs_ty);
                 }
                 if !rejects_float(*op) {
                     if is_ir_float(&lhs_ty) && is_ir_int(&rhs_ty) {

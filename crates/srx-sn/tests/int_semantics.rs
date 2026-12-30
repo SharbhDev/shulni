@@ -709,8 +709,15 @@ pub fn mixed_width(x: U8) -> U16 ! {} {
     y += 1
     y
 }
-pub fn or_const(x: U8) -> U8 ! {} {
-    if (x | 256) == x { 1 } else { 0 }
+pub fn not_five(x: U8) -> U8 ! {} {
+    let y: U8 = ~5
+    y
+}
+pub fn not_five_tail(x: U8) -> U8 ! {} {
+    ~5
+}
+pub fn and_not_five(x: U8) -> U8 ! {} {
+    x & ~5
 }
 pub fn typed_xor(x: U8) -> U8 ! {} {
     let z: U8 = 3
@@ -792,7 +799,9 @@ fn bit_cases() -> Vec<(String, usize, Vec<i128>, Option<i128>)> {
     c("shl_i8", i8t, 65, Some(-127));
     c("xor_i32", i32t, i32::MAX.into(), None);
     c("xor_i32", i32t, -2, Some(-1));
-    c("or_const", u8t, 7, Some(1));
+    c("not_five", u8t, 0, Some(250));
+    c("not_five_tail", u8t, 0, Some(250));
+    c("and_not_five", u8t, 255, Some(250));
     c("typed_xor", u8t, 252, None);
     c("typed_xor", u8t, 1, Some(3));
     c("not_mask", u8t, 9, None);
@@ -1401,4 +1410,48 @@ fn sar_cases() -> Vec<(String, usize, Vec<i128>, Option<i128>)> {
 #[test]
 fn signed_right_shift_is_arithmetic_on_c11_and_wasm() -> Result<(), String> {
     assert_backends("sar", SAR_MODULE, &sar_cases())
+}
+
+/// A literal operand of `&`, `|`, or `^` takes the type of the other operand,
+/// so it must fit that type, as in arithmetic (`specs/sn.md`).
+#[test]
+fn bit_operation_literals_must_fit_the_operand_type() {
+    for (sig, body) in [
+        ("x: U8) -> U8", "x | 256"),
+        ("x: U8) -> U8", "256 | x"),
+        ("x: U8) -> U8", "x & 256"),
+        ("x: U8) -> U8", "x ^ 256"),
+        ("x: U8) -> U8", "x & -1"),
+        ("x: I8) -> I8", "x & 255"),
+        ("x: I8) -> I8", "x | 200"),
+        ("x: U8) -> U8", "x | (1 << 8)"),
+        ("x: U8) -> U8", "x & ~256"),
+        ("x: U8) -> U8", "(x | 1) | 256"),
+        ("x: U8, c: Bool) -> U8", "x | (if c { 256 } else { 1 })"),
+        ("x: U8) -> U8", "let y = x\n    y |= 256\n    y"),
+        ("x: U8) -> U8", "let y = x\n    y &= 256\n    y"),
+        ("x: U8) -> U8", "let y = x\n    y ^= -1\n    y"),
+        ("x: U8) -> U8", "let y: U8 = ~256\n    y"),
+        ("x: I8) -> I8", "let y: I8 = ~200\n    y"),
+    ] {
+        let src = one_fn(sig, body);
+        assert_eq!(codes(&src), ["IR_INT_RANGE"], "{src}");
+    }
+    // `~` flips the bits of the operand width, so it fits when its operand fits.
+    for (sig, body) in [
+        ("x: U8) -> U8", "x | 255"),
+        ("x: U8) -> U8", "x & (256 - 1)"),
+        ("x: U8) -> U8", "x & ~3"),
+        ("x: U8) -> U8", "x ^ ~0"),
+        ("x: U8) -> U8", "x & ~(1 << 3)"),
+        ("x: U8) -> U8", "let y = x\n    y &= ~5\n    y"),
+        ("x: U8) -> U8", "~5"),
+        ("x: U8) -> U8", "let y: U8 = ~5\n    y"),
+        ("x: I8) -> I8", "x & -1"),
+        ("x: I8) -> I8", "x | -128"),
+        ("x: I8) -> I8", "x & ~127"),
+    ] {
+        let src = one_fn(sig, body);
+        assert!(codes(&src).is_empty(), "{src}: {:?}", codes(&src));
+    }
 }

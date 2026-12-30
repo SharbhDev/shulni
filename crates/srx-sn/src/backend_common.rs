@@ -805,9 +805,8 @@ pub(crate) fn bit_join_ty(op: crate::frontend::BinOp, lhs: &IrTy, rhs: &IrTy) ->
 
 /// The integer type in which `&`, `|`, `^`, `<<`, or `>>` computes. `check` and
 /// both backends use it, so the result has the same width everywhere.
-/// Returns `None` for other operators, for non-integer operands, and for a signed
-/// `&` with a mask that the signed type cannot hold (`specs/sn.md` gives that mask
-/// a non-negative range, so the result does not fit the operand type).
+/// Returns `None` for other operators and for non-integer operands. `check`
+/// rejects a literal operand that this type does not hold.
 pub fn bit_op_ty(
     op: crate::frontend::BinOp,
     lhs_ty: &IrTy,
@@ -828,19 +827,7 @@ pub fn bit_op_ty(
     if !lit_l && !lit_r {
         return Some(bit_join_ty(op, lhs_ty, rhs_ty));
     }
-    let w = arith_int_ty(lhs_ty, lit_l, rhs_ty, lit_r);
-    let mask = if lit_l { lhs } else { rhs };
-    if op == BinOp::BitAnd && lit_l != lit_r && is_signed_int_ty(&w) && !literal_fits(mask, &w) {
-        return None;
-    }
-    Some(w)
-}
-
-/// True when the literal expression `e` has a value that `ty` holds.
-fn literal_fits(e: &Expr, ty: &IrTy) -> bool {
-    literal_value(e)
-        .zip(int_ty_bounds(ty))
-        .is_some_and(|(v, (lo, hi))| (lo..=hi).contains(&i128::from(v)))
+    Some(arith_int_ty(lhs_ty, lit_l, rhs_ty, lit_r))
 }
 
 /// The signed value of a literal-only integer expression, or `None` when a
