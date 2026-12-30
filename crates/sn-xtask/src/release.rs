@@ -1,10 +1,13 @@
 //! Zero-dependency pure-Rust release pipeline for Shulni (`dist`, `smoke`, `assemble`, `verify`).
 
 use crate::sha256::sha256_file;
+use crate::{
+    is_real_dir, read_regular_utf8_capped, reject_symlink_ancestors, reject_symlink_or_nonfile,
+    write_atomic_nofollow,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs::{self, DirEntry, OpenOptions};
-use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -19,64 +22,8 @@ const MAX_COPY_DEPTH: usize = 32;
 const MAX_COPY_ENTRIES: usize = 16_384;
 const MAX_ARCHIVE_ENTRY_BYTES: usize = 1_024;
 
-fn is_real_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
-}
-
 fn is_real_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
-}
-
-fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-                return Err(format!(
-                    "path '{}' must be a regular non-symlink file",
-                    path.display()
-                ));
-            }
-            Ok(())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("failed inspecting '{}': {e}", path.display())),
-    }
-}
-
-fn is_system_root_symlink(path: &Path) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = path;
-        false
-    }
-}
-
-fn reject_symlink_ancestors(dir: &Path) -> Result<(), String> {
-    for ancestor in dir.ancestors() {
-        if ancestor.as_os_str().is_empty()
-            || ancestor.parent().is_none()
-            || is_system_root_symlink(ancestor)
-        {
-            continue;
-        }
-        match fs::symlink_metadata(ancestor) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                    return Err(format!(
-                        "directory ancestor '{}' must be a regular non-symlink directory",
-                        ancestor.display()
-                    ));
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(format!("failed inspecting '{}': {e}", ancestor.display())),
-        }
-    }
-    Ok(())
 }
 
 fn open_regular_nofollow(path: &Path) -> Result<fs::File, String> {
@@ -113,111 +60,6 @@ fn open_regular_nofollow(path: &Path) -> Result<fs::File, String> {
         }
     }
     Ok(file)
-}
-
-fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
-    let file = open_regular_nofollow(path)?;
-    let fmeta = file.metadata().map_err(|e| e.to_string())?;
-    if fmeta.len() > max_bytes {
-        return Err(format!(
-            "file '{}' exceeds {max_bytes} byte limit",
-            path.display()
-        ));
-    }
-    let mut buf = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut buf)
-        .map_err(|e| e.to_string())?;
-    if (buf.len() as u64) > max_bytes {
-        return Err(format!(
-            "file '{}' exceeds {max_bytes} byte limit",
-            path.display()
-        ));
-    }
-    String::from_utf8(buf).map_err(|e| format!("invalid UTF-8 in '{}': {e}", path.display()))
-}
-
-fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-    reject_symlink_or_nonfile(path)?;
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    reject_symlink_ancestors(parent)?;
-    if !is_real_dir(parent) {
-        return Err(format!(
-            "parent directory '{}' must be a regular non-symlink directory",
-            parent.display()
-        ));
-    }
-    let fname = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("release");
-    let pid = std::process::id();
-    let mut opened = None;
-    for _ in 0..64u32 {
-        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = parent.join(format!(".{fname}.tmp.{pid}.{seq}"));
-
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600)
-                .custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
-        }
-        match opts.open(&tmp) {
-            Ok(file) => {
-                opened = Some((tmp, file));
-                break;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                return Err(format!(
-                    "failed creating temp file '{}': {e}",
-                    tmp.display()
-                ));
-            }
-        }
-    }
-    let Some((tmp, mut file)) = opened else {
-        return Err(format!(
-            "failed allocating unique temp file for '{}'",
-            path.display()
-        ));
-    };
-    let write_res = (|| -> Result<(), String> {
-        let fmeta = file
-            .metadata()
-            .map_err(|e| format!("failed stating temp file '{}': {e}", tmp.display()))?;
-        if !fmeta.file_type().is_file() {
-            return Err(format!(
-                "temp file '{}' is not a regular file",
-                tmp.display()
-            ));
-        }
-        file.write_all(bytes)
-            .and_then(|()| file.sync_all())
-            .map_err(|e| format!("failed writing temp file '{}': {e}", tmp.display()))
-    })();
-    drop(file);
-    if let Err(e) = write_res {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
-
-    if let Err(e) = reject_symlink_or_nonfile(path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
-    if let Err(e) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("failed replacing '{}': {e}", path.display()));
-    }
-    Ok(())
 }
 
 fn read_dir_bounded(dir: &Path, max_entries: usize) -> Result<Vec<DirEntry>, String> {
@@ -427,8 +269,7 @@ fn copy_dir_recursive_bounded(
             src.display()
         ));
     }
-    reject_symlink_ancestors(dst)?;
-    fs::create_dir_all(dst).map_err(|e| format!("Cannot create {}: {e}", dst.display()))?;
+    crate::ensure_safe_dir_nofollow(dst)?;
     let entries = read_dir_bounded(src, MAX_DIR_ENTRIES)?;
     for entry in entries {
         if *copied >= MAX_COPY_ENTRIES {
@@ -457,16 +298,17 @@ fn copy_dir_recursive_bounded(
 }
 
 fn copy_exec(src: &Path, dst: &Path, is_win: bool) -> Result<(), String> {
+    if let Some(sp) = src.parent().filter(|p| !p.as_os_str().is_empty()) {
+        reject_symlink_ancestors(sp)?;
+    }
     if !is_real_file(src) {
         return Err(format!(
             "source executable '{}' must be a regular non-symlink file",
             src.display()
         ));
     }
-    if let Some(parent) = dst.parent() {
-        reject_symlink_ancestors(parent)?;
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Cannot create {}: {e}", parent.display()))?;
+    if let Some(parent) = dst.parent().filter(|p| !p.as_os_str().is_empty()) {
+        crate::ensure_safe_dir_nofollow(parent)?;
     }
     reject_symlink_or_nonfile(dst)?;
     fs::copy(src, dst)
@@ -619,8 +461,7 @@ fn cmd_dist(repo_root: &Path, args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    fs::create_dir_all(&out_dir)
-        .map_err(|e| format!("Cannot create {}: {e}", out_dir.display()))?;
+    crate::ensure_safe_dir_nofollow(&out_dir)?;
     let host = host_triple();
     let oracle_present = is_real_file(&repo_root.join("crates/srx-sn/Cargo.toml"));
     let build_pkgs = dist_build_plan(repo_root, srx_sn_bin_opt.is_some());
@@ -662,11 +503,21 @@ fn cmd_dist(repo_root: &Path, args: &[String]) -> Result<(), String> {
 
         let bin_dir = repo_root.join("target").join(triple).join(&profile);
         let stage = out_dir.join(format!("stage-{triple}"));
-        if stage.exists() {
-            let _ = fs::remove_dir_all(&stage);
+        match fs::symlink_metadata(&stage) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    return Err(format!(
+                        "stage path '{}' must be a regular non-symlink directory",
+                        stage.display()
+                    ));
+                }
+                fs::remove_dir_all(&stage)
+                    .map_err(|e| format!("Cannot clean {}: {e}", stage.display()))?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Cannot stat {}: {e}", stage.display())),
         }
-        fs::create_dir_all(&stage)
-            .map_err(|e| format!("Cannot create {}: {e}", stage.display()))?;
+        crate::ensure_safe_dir_nofollow(&stage)?;
 
         for bin in RELEASE_BINS {
             let name = if is_win {
@@ -937,6 +788,7 @@ fn validate_zip_entries(archive: &Path) -> Result<(), String> {
 fn create_private_temp_dir(prefix: &str) -> Result<PathBuf, String> {
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let base = env::temp_dir();
+    reject_symlink_ancestors(&base)?;
     let pid = std::process::id();
     for _ in 0..64u32 {
         let stamp = SystemTime::now()
@@ -1561,6 +1413,9 @@ fn ensure_regular_safe(path: &Path, label: &str) -> Result<(), String> {
     if s.starts_with('-') || s.chars().any(crate::is_control_or_invisible) {
         return Err(format!("Unsafe {label} path."));
     }
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        reject_symlink_ancestors(parent)?;
+    }
     let meta = fs::symlink_metadata(path)
         .map_err(|e| format!("Cannot stat {label} {}: {e}", path.display()))?;
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
@@ -1570,9 +1425,8 @@ fn ensure_regular_safe(path: &Path, label: &str) -> Result<(), String> {
 }
 
 fn write_file_mkp(path: &Path, content: &str) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Cannot create {}: {e}", parent.display()))?;
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        crate::ensure_safe_dir_nofollow(parent)?;
     }
     write_atomic_nofollow(path, content.as_bytes())
         .map_err(|e| format!("Cannot write {}: {e}", path.display()))
@@ -1612,14 +1466,7 @@ pub fn assemble_dir_in_repo(
     out_dir: &Path,
 ) -> Result<(), String> {
     validate_version(version)?;
-    reject_symlink_ancestors(out_dir)?;
-    fs::create_dir_all(out_dir).map_err(|e| format!("Cannot create {}: {e}", out_dir.display()))?;
-    if !is_real_dir(out_dir) {
-        return Err(format!(
-            "output directory '{}' must be a regular non-symlink directory",
-            out_dir.display()
-        ));
-    }
+    crate::ensure_safe_dir_nofollow(out_dir)?;
     let artifacts = scan_archives(version, out_dir)?;
     let channel = channel_for_version(version);
     let published_at = match env::var("SHARBH_PUBLISHED_AT") {
@@ -2379,6 +2226,33 @@ mod tests {
         )
         .map_err(|e| e.to_string())?;
         assert_eq!(verify_dir(&dir, None), Ok(2));
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_file_mkp_and_ensure_regular_safe_reject_symlink_ancestors() -> Result<(), String> {
+        use std::os::unix::fs::symlink;
+
+        let dir = env::temp_dir().join(format!(
+            "sn-xtask-rel-anc-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let real = dir.join("real");
+        let link = dir.join("link");
+        fs::create_dir_all(&real).map_err(|e| e.to_string())?;
+        fs::write(real.join("real.txt"), b"ok").map_err(|e| e.to_string())?;
+        symlink(&real, &link).map_err(|e| e.to_string())?;
+
+        assert!(write_file_mkp(&link.join("sub/file.txt"), "x").is_err());
+        assert!(ensure_regular_safe(&link.join("real.txt"), "sig").is_err());
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

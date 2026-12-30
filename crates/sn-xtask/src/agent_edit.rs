@@ -1,7 +1,6 @@
 //! 60-second `probes/blood/main.sn` repair demo (`cargo xtask demo agent-edit`).
 
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -47,103 +46,15 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
     }
 }
 
-fn is_system_root_symlink(path: &Path) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = path;
-        false
-    }
-}
-
 fn check_safe_ancestors_nofollow(dir: &Path) -> Result<(), String> {
-    for ancestor in dir.ancestors() {
-        if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
-            continue;
-        }
-        match fs::symlink_metadata(ancestor) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                    return Err(format!(
-                        "Refusing to traverse symlink or non-directory ancestor '{}'.",
-                        ancestor.display()
-                    ));
-                }
-            }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-            Err(err) => {
-                return Err(format!(
-                    "Failed inspecting ancestor '{}': {err}",
-                    ancestor.display()
-                ));
-            }
-        }
-    }
-    Ok(())
+    crate::reject_symlink_ancestors(dir)
 }
 
 fn ensure_real_dir_nofollow(dir: &Path) -> Result<(), String> {
     if dir.as_os_str().is_empty() {
         return Err("Directory path must not be empty.".to_owned());
     }
-    check_safe_ancestors_nofollow(dir)?;
-    let mut to_create = Vec::new();
-    let mut cur = dir;
-    loop {
-        if cur.as_os_str().is_empty() {
-            break;
-        }
-        match fs::symlink_metadata(cur) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                    return Err(format!(
-                        "Refusing to use symlink or non-directory '{}'.",
-                        cur.display()
-                    ));
-                }
-                break;
-            }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                to_create.push(cur.to_path_buf());
-                match cur.parent() {
-                    Some(parent) => cur = parent,
-                    None => break,
-                }
-            }
-            Err(err) => {
-                return Err(format!("Failed inspecting '{}': {err}", cur.display()));
-            }
-        }
-    }
-    for segment in to_create.into_iter().rev() {
-        match fs::create_dir(&segment) {
-            Ok(()) => {}
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-                if !crate::is_real_dir(&segment) {
-                    return Err(format!(
-                        "Path '{}' is not a real non-symlink directory.",
-                        segment.display()
-                    ));
-                }
-            }
-            Err(err) => {
-                return Err(format!(
-                    "Failed creating directory '{}': {err}",
-                    segment.display()
-                ));
-            }
-        }
-    }
-    if !crate::is_real_dir(dir) {
-        return Err(format!(
-            "Directory '{}' is not a real non-symlink directory.",
-            dir.display()
-        ));
-    }
-    Ok(())
+    crate::ensure_safe_dir_nofollow(dir)
 }
 
 #[cfg(test)]
@@ -383,7 +294,7 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         check_safe_ancestors_nofollow(parent)?;
     }
-    crate::bench::write_atomic_nofollow(path, bytes)
+    crate::write_atomic_nofollow(path, bytes)
         .map_err(|e| format!("Failed writing '{}': {e}", path.display()))
 }
 

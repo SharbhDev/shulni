@@ -549,42 +549,8 @@ fn invoke_sn_verify_multi(
     }
 }
 
-fn is_system_root_symlink(path: &Path) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = path;
-        false
-    }
-}
-
 fn check_safe_ancestors_nofollow(dir: &Path) -> Result<(), String> {
-    for ancestor in dir.ancestors() {
-        if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
-            continue;
-        }
-        match fs::symlink_metadata(ancestor) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                    return Err(format!(
-                        "Refusing to traverse symlink or non-directory ancestor '{}'.",
-                        ancestor.display()
-                    ));
-                }
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(err) => {
-                return Err(format!(
-                    "Failed inspecting ancestor '{}': {err}",
-                    ancestor.display()
-                ));
-            }
-        }
-    }
-    Ok(())
+    crate::reject_symlink_ancestors(dir)
 }
 
 pub(crate) fn sanitize_stderr_snippet(raw: &[u8]) -> String {
@@ -699,7 +665,7 @@ fn write_regular_bytes_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String>
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         check_safe_ancestors_nofollow(parent)?;
     }
-    crate::bench::write_atomic_nofollow(path, bytes)
+    crate::write_atomic_nofollow(path, bytes)
 }
 
 fn check_regular_candidate_nofollow(path: &Path, label: &str) -> Result<Option<PathBuf>, String> {
