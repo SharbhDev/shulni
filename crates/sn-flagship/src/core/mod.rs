@@ -27,6 +27,7 @@ pub mod missile;
 pub mod pinball;
 pub mod pool;
 pub mod protocol;
+pub mod raid;
 pub mod roll;
 pub mod runner;
 pub mod scene;
