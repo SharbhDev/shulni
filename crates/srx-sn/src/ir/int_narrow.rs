@@ -28,7 +28,7 @@
 //! variant, a method call) is not checked.
 
 use super::int_range::{IntVal, bin_val, int_bounds, typed_join};
-use super::{IrTy, IrTypeCtx, is_ir_int};
+use super::{IrTy, IrTypeCtx, infer_ir_expr_ty, is_ir_int};
 use crate::backend_common::IntBuiltin;
 use crate::frontend::{BinOp, Expr, UnOp};
 use std::collections::BTreeMap;
@@ -147,7 +147,17 @@ impl Env<'_> {
                 | BinOp::BitOr
                 | BinOp::BitXor
                 | BinOp::Shl
-                | BinOp::Shr => bin_val(*op, self.int_val(lhs), self.int_val(rhs)),
+                | BinOp::Shr => {
+                    let (l, r) = (self.int_val(lhs), self.int_val(rhs));
+                    match (&l, &r) {
+                        (Some(known), None) => self.beside_unknown(*op, known, rhs),
+                        // A shift has the type of its left operand.
+                        (None, Some(known)) if !matches!(op, BinOp::Shl | BinOp::Shr) => {
+                            self.beside_unknown(*op, known, lhs)
+                        }
+                        _ => bin_val(*op, l, r),
+                    }
+                }
                 BinOp::Eq
                 | BinOp::Ne
                 | BinOp::Lt
@@ -172,6 +182,24 @@ impl Env<'_> {
             | Expr::ArrayRepeat { .. }
             | Expr::StructLit { .. } => None,
         }
+    }
+
+    /// The value of `op` on `known` and on `other`, an integer operand whose
+    /// range the pass does not know, such as `~3` or an `if`. The result has
+    /// at least the type of `known`.
+    fn beside_unknown(&self, op: BinOp, known: &IntVal, other: &Expr) -> Option<IntVal> {
+        if !is_ir_int(&infer_ir_expr_ty(other, self.scopes, self.ty_ctx)) {
+            return None;
+        }
+        let ty = known.ty.clone()?;
+        if op == BinOp::BitAnd && known.lo >= 0 {
+            return Some(IntVal {
+                lo: 0,
+                hi: known.hi,
+                ty: Some(ty),
+            });
+        }
+        IntVal::of_ty(ty)
     }
 
     /// The fact for an unannotated `let` whose scope type is `scope_ty`.

@@ -1243,3 +1243,36 @@ fn runtime_helper_names_are_free_for_user_functions() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// An operand with no known value, such as `~3` or an `if`, does not hide the
+/// type of the other operand from the narrowing check.
+#[test]
+fn an_operand_of_unknown_value_keeps_the_narrowing_check() {
+    for body in [
+        "w & ~3",
+        "~3 & w",
+        "w | ~3",
+        "w ^ ~3",
+        "w + ~0",
+        "w * (if c { 1 } else { 2 })",
+        "w | (if c { 1 } else { 2 })",
+        "w >> (if c { 1 } else { 2 })",
+        "let y = w & ~3\n    y",
+        "let k = 3\n    w + k",
+    ] {
+        let src = one_fn("w: U16, c: Bool) -> U8", body);
+        assert_eq!(codes(&src), ["IR_INT_NARROW"], "{src}");
+        let wide = one_fn("w: U16, c: Bool) -> U16", body);
+        assert!(codes(&wide).is_empty(), "{wide}: {:?}", codes(&wide));
+    }
+    // A non-negative operand of `&` bounds the result.
+    let src = one_fn("x: U8) -> U8", "x & ~3");
+    assert!(codes(&src).is_empty(), "{src}: {:?}", codes(&src));
+    // A float result gets the float diagnostic only.
+    let src = one_fn(
+        "w: U16, f: F64, c: Bool) -> U8",
+        "w + (if c { f } else { f })",
+    );
+    assert_eq!(codes(&src).len(), 1, "{src}: {:?}", codes(&src));
+    assert_ne!(codes(&src), ["IR_INT_NARROW"], "{src}");
+}
