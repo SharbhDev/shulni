@@ -688,9 +688,10 @@ int main(int argc, char **argv) {
         assert!(
             emitted_s101.contains("#include <stdlib.h>")
                 && emitted_s101.contains("sn_req_trap_add")
+                && emitted_s101.contains("srx_sn_tadd_u64")
                 && emitted_s101.contains("0ULL")
                 && emitted_s101.contains("100ULL")
-                && emitted_s101.matches("abort();").count() == 3,
+                && emitted_s101.matches("abort();").count() == 4,
             "missing expected s101 C11 requires-trap output:\n{emitted_s101}"
         );
         assert!(
@@ -6654,6 +6655,212 @@ int main(int argc, char **argv) {
                 !r.status.success() && stderr.contains("rc=51 ovf=0"),
                 "expected `rc=51 ovf=0` for {lbl}, got status={:?} stderr={stderr}",
                 r.status.code()
+            );
+        }
+    }
+
+    // Verify trapping integer +, -, *, compound +=/-=/*=, non-literal unary -, @no_trap/float elision, and I64_MIN literal
+    {
+        let ta_sn = out_dir.join("trap_arith.sn");
+        let ta_c1 = out_dir.join("trap_arith_1.c");
+        let ta_c2 = out_dir.join("trap_arith_2.c");
+        let ta_harness = out_dir.join("trap_arith_harness.c");
+        let ta_bin = out_dir.join(if cfg!(windows) {
+            "trap_arith_bin.exe"
+        } else {
+            "trap_arith_bin"
+        });
+        fs::write(
+            &ta_sn,
+            r#"
+pub fn uadd(a: U64, b: U64) -> U64 ! {} { a + b }
+pub fn usub(a: U64, b: U64) -> U64 ! {} { a - b }
+pub fn umul(a: U64, b: U64) -> U64 ! {} { a * b }
+pub fn uadd_assign(a: U64, b: U64) -> U64 ! {} {
+    let x: U64 = a
+    x += b
+    x
+}
+pub fn usub_assign(a: U64, b: U64) -> U64 ! {} {
+    let x: U64 = a
+    x -= b
+    x
+}
+pub fn umul_assign(a: U64, b: U64) -> U64 ! {} {
+    let x: U64 = a
+    x *= b
+    x
+}
+pub fn iadd(a: I64, b: I64) -> I64 ! {} { a + b }
+pub fn isub(a: I64, b: I64) -> I64 ! {} { a - b }
+pub fn imul(a: I64, b: I64) -> I64 ! {} { a * b }
+pub fn ineg(a: I64) -> I64 ! {} { -a }
+pub fn imin_lit() -> I64 ! {} { -9223372036854775808 }
+@no_trap
+pub fn nt_u(a: U64, b: U64) -> U64 ! {} { a + b - b * 1 }
+@no_trap
+pub fn nt_neg(a: I64) -> I64 ! {} { -a }
+pub fn flt_ops(a: F64, b: F64) -> F64 ! {} { -a + b * as_f64(2) - as_f64(1) }
+pub fn flt_neg(x: F64) -> F64 ! {} { -x }
+"#,
+        )
+        .map_err(|e| e.to_string())?;
+        for out_c in [&ta_c1, &ta_c2] {
+            let r = Command::new(&host_bin)
+                .arg(&ta_sn)
+                .arg(out_c)
+                .output()
+                .map_err(|e| format!("run host stage2 on trap_arith: {e}"))?;
+            assert!(
+                r.status.success(),
+                "self-compile trap_arith failed ({:?}): {}",
+                r.status.code(),
+                String::from_utf8_lossy(&r.stderr)
+            );
+        }
+        let b1 = fs::read(&ta_c1).map_err(|e| e.to_string())?;
+        let b2 = fs::read(&ta_c2).map_err(|e| e.to_string())?;
+        assert_eq!(
+            srx_sn::sha256::sha256_hex(&b1),
+            srx_sn::sha256::sha256_hex(&b2),
+            "non-deterministic SHA-256 on trap_arith"
+        );
+        let c_text = String::from_utf8_lossy(&b1);
+        assert!(
+            c_text.contains("#include <stdlib.h>"),
+            "missing <stdlib.h> in trap_arith C11:\n{c_text}"
+        );
+        for helper in [
+            "srx_sn_tadd_u64",
+            "srx_sn_tsub_u64",
+            "srx_sn_tmul_u64",
+            "srx_sn_tadd_i64",
+            "srx_sn_tsub_i64",
+            "srx_sn_tmul_i64",
+            "srx_sn_tneg_i64",
+        ] {
+            assert!(
+                c_text.contains(helper),
+                "missing helper {helper} in trap_arith C11:\n{c_text}"
+            );
+        }
+        for (fn_sig, banned) in [
+            ("uint64_t sn_nt_u(", "srx_sn_t"),
+            ("int64_t sn_nt_neg(", "srx_sn_t"),
+            ("int64_t sn_imin_lit(", "srx_sn_tneg_i64"),
+            ("double sn_flt_ops(", "srx_sn_t"),
+            ("double sn_flt_neg(", "srx_sn_t"),
+            ("double sn_flt_neg(", "(int64_t)"),
+        ] {
+            let start = c_text
+                .find(fn_sig)
+                .and_then(|p| c_text[p..].find('{').map(|q| p + q))
+                .ok_or_else(|| format!("missing body for {fn_sig} in trap_arith C11"))?;
+            let end = c_text[start..]
+                .find('}')
+                .map(|q| start + q)
+                .ok_or_else(|| format!("unclosed body for {fn_sig} in trap_arith C11"))?;
+            let body = &c_text[start..=end];
+            assert!(
+                !body.contains(banned),
+                "unexpected `{banned}` in {fn_sig} body: {body}"
+            );
+        }
+        fs::write(
+            &ta_harness,
+            r#"
+#include <stdint.h>
+#include <stdlib.h>
+uint64_t sn_uadd(uint64_t a, uint64_t b);
+uint64_t sn_usub(uint64_t a, uint64_t b);
+uint64_t sn_umul(uint64_t a, uint64_t b);
+uint64_t sn_uadd_assign(uint64_t a, uint64_t b);
+uint64_t sn_usub_assign(uint64_t a, uint64_t b);
+uint64_t sn_umul_assign(uint64_t a, uint64_t b);
+int64_t sn_iadd(int64_t a, int64_t b);
+int64_t sn_isub(int64_t a, int64_t b);
+int64_t sn_imul(int64_t a, int64_t b);
+int64_t sn_ineg(int64_t a);
+int64_t sn_imin_lit(void);
+uint64_t sn_nt_u(uint64_t a, uint64_t b);
+int64_t sn_nt_neg(int64_t a);
+double sn_flt_ops(double a, double b);
+double sn_flt_neg(double x);
+int main(int argc, char **argv) {
+    int mode = (argc > 1) ? atoi(argv[1]) : 0;
+    uint64_t umax = UINT64_MAX;
+    int64_t imin = (-9223372036854775807LL - 1LL);
+    int64_t imax = 9223372036854775807LL;
+    if (mode == 0) {
+        if (sn_uadd(umax - 1ULL, 1ULL) != umax) return 1;
+        if (sn_usub(umax, umax) != 0ULL) return 2;
+        if (sn_umul(0ULL, umax) != 0ULL) return 3;
+        if (sn_uadd_assign(20ULL, 22ULL) != 42ULL) return 4;
+        if (sn_usub_assign(50ULL, 8ULL) != 42ULL) return 5;
+        if (sn_umul_assign(6ULL, 7ULL) != 42ULL) return 6;
+        if (sn_iadd(imin, 1LL) != imin + 1LL) return 7;
+        if (sn_iadd(imin, imax) != -1LL) return 8;
+        if (sn_iadd(imax, imin) != -1LL) return 9;
+        if (sn_isub(imax, imax) != 0LL) return 10;
+        if (sn_imul(imin, 0LL) != 0LL) return 11;
+        if (sn_imul(imin, 1LL) != imin) return 12;
+        if (sn_imul(-3LL, -3074457345618258602LL) != 9223372036854775806LL) return 13;
+        if (sn_ineg(-42LL) != 42LL) return 14;
+        if (sn_ineg(imax) != imin + 1LL) return 15;
+        if (sn_imin_lit() != imin) return 16;
+        if (sn_nt_u(10ULL, 3ULL) != 10ULL) return 17;
+        if (sn_nt_neg(7LL) != -7LL) return 18;
+        if (sn_flt_neg(3.0) != -3.0) return 19;
+        if (sn_flt_ops(3.0, 5.0) != 6.0) return 20;
+        return 0;
+    }
+    if (mode == 1) return (int)sn_uadd(umax, 1ULL);
+    if (mode == 2) return (int)sn_usub(0ULL, 1ULL);
+    if (mode == 3) return (int)sn_umul(umax, 2ULL);
+    if (mode == 4) return (int)sn_iadd(imax, 1LL);
+    if (mode == 5) return (int)sn_iadd(imin, -1LL);
+    if (mode == 6) return (int)sn_isub(imin, 1LL);
+    if (mode == 7) return (int)sn_isub(0LL, imin);
+    if (mode == 8) return (int)sn_imul(imin, -1LL);
+    if (mode == 9) return (int)sn_ineg(imin);
+    if (mode == 10) return (int)sn_uadd_assign(umax, 1ULL);
+    return 99;
+}
+"#,
+        )
+        .map_err(|e| e.to_string())?;
+        compile_c11(
+            &cc,
+            is_msvc,
+            &out_dir,
+            &out_dir,
+            &["trap_arith_1.c", "trap_arith_harness.c"],
+            &ta_bin,
+            true,
+        )?;
+        let ok_run = Command::new(&ta_bin)
+            .arg("0")
+            .output()
+            .map_err(|e| format!("run trap_arith mode 0: {e}"))?;
+        let ok_err = String::from_utf8_lossy(&ok_run.stderr);
+        assert!(
+            ok_run.status.success() && !ok_err.contains("runtime error:"),
+            "trap_arith mode 0 failed ({:?}): {ok_err}",
+            ok_run.status.code()
+        );
+        for mode in 1..=10 {
+            let trap_run = Command::new(&ta_bin)
+                .arg(mode.to_string())
+                .output()
+                .map_err(|e| format!("run trap_arith mode {mode}: {e}"))?;
+            let stderr = String::from_utf8_lossy(&trap_run.stderr);
+            assert!(
+                !trap_run.status.success(),
+                "expected trapping arithmetic abort for mode {mode}, got exit 0"
+            );
+            assert!(
+                !stderr.contains("runtime error:"),
+                "UBSan runtime error on trapping arithmetic mode {mode}: {stderr}"
             );
         }
     }
