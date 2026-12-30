@@ -449,9 +449,14 @@ fn cmd_fmt(args: &[String]) -> Result<(), (u8, String)> {
     let mut paths = Vec::new();
     for a in args {
         if a == "--check" {
+            if check_only {
+                return Err((3, "Duplicate fmt --check flag.".to_owned()));
+            }
             check_only = true;
+        } else if a.starts_with('-') {
+            return Err((3, format!("Unknown fmt argument '{a}'.")));
         } else {
-            paths.push(PathBuf::from(a));
+            paths.push(validate_cli_path_arg("fmt input path", a, false, false)?);
         }
     }
     if paths.is_empty() {
@@ -464,7 +469,11 @@ fn cmd_fmt(args: &[String]) -> Result<(), (u8, String)> {
             for d in &errs {
                 eprintln!(
                     "{}:{}:{}: [{}] {}",
-                    d.file, d.span.line, d.span.col, d.code, d.message
+                    d.file,
+                    d.span.line,
+                    d.span.col,
+                    d.code,
+                    inspect::scrub_secret_text(&d.message)
                 );
             }
             (1, "Parse failed.".to_owned())
@@ -549,12 +558,22 @@ fn cmd_fix(args: &[String]) -> Result<(), (u8, String)> {
     let mut paths = Vec::new();
     for a in args {
         match a.as_str() {
-            "--dry-run" => dry_run = true,
-            "--json" => json = true,
+            "--dry-run" => {
+                if dry_run {
+                    return Err((3, "Duplicate fix --dry-run flag.".to_owned()));
+                }
+                dry_run = true;
+            }
+            "--json" => {
+                if json {
+                    return Err((3, "Duplicate fix --json flag.".to_owned()));
+                }
+                json = true;
+            }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown fix argument '{other}'.")));
             }
-            p => paths.push(PathBuf::from(p)),
+            p => paths.push(validate_cli_path_arg("fix input path", p, false, false)?),
         }
     }
     if paths.is_empty() {
@@ -600,6 +619,7 @@ fn cmd_fix(args: &[String]) -> Result<(), (u8, String)> {
 
 fn cmd_check(args: &[String]) -> Result<(), (u8, String)> {
     let mut json = false;
+    let mut profile_set = false;
     let mut diag_cap = cas::DiagCapConfig::default();
     let mut config = CompileConfig::default();
     let mut paths = Vec::new();
@@ -611,25 +631,42 @@ fn cmd_check(args: &[String]) -> Result<(), (u8, String)> {
             continue;
         }
         match arg {
-            "--json" => json = true,
+            "--json" => {
+                if json {
+                    return Err((3, "Duplicate check --json flag.".to_owned()));
+                }
+                json = true;
+            }
             "--profile" => {
+                if profile_set {
+                    return Err((3, "Duplicate check --profile flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((3, "check --profile requires 'host' or 'rp2350'.".to_owned()));
                 };
                 config.target_profile = parse_profile(val)?;
+                profile_set = true;
             }
             "--cache-dir" => {
+                if config.cache_dir.is_some() {
+                    return Err((3, "Duplicate check --cache-dir flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((3, "Missing value for --cache-dir.".to_owned()));
                 };
-                config.cache_dir = Some(PathBuf::from(val));
+                config.cache_dir = Some(validate_cli_path_arg(
+                    "check --cache-dir",
+                    val,
+                    true,
+                    false,
+                )?);
             }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown check argument '{other}'.")));
             }
-            p => paths.push(PathBuf::from(p)),
+            p => paths.push(validate_cli_path_arg("check input path", p, false, false)?),
         }
         i += 1;
     }
@@ -4276,6 +4313,60 @@ mod io_hardening_tests {
             assert!(check_safe_dir_or_missing_nofollow(&real).is_ok());
             assert!(check_safe_dir_or_missing_nofollow(&link).is_err());
             let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn fmt_fix_check_reject_duplicate_flags_unknown_flags_and_unsafe_paths() {
+        let s = |xs: &[&str]| xs.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
+        let bad_cases = [
+            (
+                "fmt dup --check",
+                cmd_fmt(&s(&["--check", "--check", "a.sn"])),
+            ),
+            ("fmt unknown flag", cmd_fmt(&s(&["--bogus", "a.sn"]))),
+            ("fmt traversal", cmd_fmt(&s(&["../a.sn"]))),
+            ("fmt bidi", cmd_fmt(&s(&["a\u{202E}b.sn"]))),
+            ("fmt ctrl", cmd_fmt(&s(&["a\nb.sn"]))),
+            (
+                "fix dup --dry-run",
+                cmd_fix(&s(&["--dry-run", "--dry-run", "a.sn"])),
+            ),
+            ("fix dup --json", cmd_fix(&s(&["--json", "--json", "a.sn"]))),
+            ("fix unknown flag", cmd_fix(&s(&["--bogus", "a.sn"]))),
+            ("fix traversal", cmd_fix(&s(&["../a.sn"]))),
+            ("fix bidi", cmd_fix(&s(&["a\u{2066}b.sn"]))),
+            ("fix ctrl", cmd_fix(&s(&["a\rb.sn"]))),
+            (
+                "check dup --json",
+                cmd_check(&s(&["--json", "--json", "a.sn"])),
+            ),
+            (
+                "check dup --profile",
+                cmd_check(&s(&["--profile", "host", "--profile", "rp2350", "a.sn"])),
+            ),
+            (
+                "check dup --cache-dir",
+                cmd_check(&s(&["--cache-dir", "c1", "--cache-dir", "c2", "a.sn"])),
+            ),
+            (
+                "check leading-dash --cache-dir",
+                cmd_check(&s(&["--cache-dir", "--json", "a.sn"])),
+            ),
+            (
+                "check cache-dir traversal",
+                cmd_check(&s(&["--cache-dir", "../c", "a.sn"])),
+            ),
+            ("check unknown flag", cmd_check(&s(&["--bogus", "a.sn"]))),
+            ("check traversal", cmd_check(&s(&["../a.sn"]))),
+            ("check bidi", cmd_check(&s(&["a\u{202E}b.sn"]))),
+            ("check ctrl", cmd_check(&s(&["a\x1b[31mb.sn"]))),
+        ];
+        for (name, res) in bad_cases {
+            assert!(
+                matches!(res, Err((3, _))),
+                "expected Err((3, _)) for {name}, got {res:?}"
+            );
         }
     }
 }
