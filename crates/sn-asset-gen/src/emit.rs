@@ -9,9 +9,9 @@ use crate::diagnostics::{DiagCode, Diagnostic};
 use crate::manifest::{AssetKind, MAX_MANIFEST_BYTES, parse_manifest};
 use crate::raw_bytes::lower_raw_bytes;
 use crate::security::{
-    check_safe_ancestors_nofollow, ensure_safe_dir_all, open_regular_confined,
-    sanitize_stderr_text, scan_k_inv_12, scan_no_crypto_leaf, sha256_lower_hex,
-    write_regular_atomic,
+    check_safe_ancestors_nofollow, ensure_safe_dir_all, is_symlink_or_reparse,
+    open_regular_confined, preflight_output_path, sanitize_stderr_text, scan_k_inv_12,
+    scan_no_crypto_leaf, sha256_lower_hex, write_regular_atomic,
 };
 
 const MAX_GEN_WALK_DEPTH: usize = 16;
@@ -57,7 +57,7 @@ fn collect_sn_files_under_gen_bounded(
             ));
         }
     };
-    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+    if is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
         return Err(Diagnostic::path_unsafe(
             rel_dir,
             "src/gen must be a regular non-symlink directory.",
@@ -89,18 +89,18 @@ fn collect_sn_files_under_gen_bounded(
             ));
         };
         let rel_child = format!("{rel_dir}/{name_str}");
-        let ftype = entry.file_type().map_err(|e| {
-            Diagnostic::path_unsafe(&rel_child, format!("Failed reading entry type: {e}"))
+        let cmeta = fs::symlink_metadata(entry.path()).map_err(|e| {
+            Diagnostic::path_unsafe(&rel_child, format!("Failed reading entry metadata: {e}"))
         })?;
-        if ftype.is_symlink() {
+        if is_symlink_or_reparse(&cmeta) {
             return Err(Diagnostic::path_unsafe(
                 &rel_child,
                 "Refusing symlink inside src/gen/.",
             ));
         }
-        if ftype.is_dir() {
+        if cmeta.file_type().is_dir() {
             collect_sn_files_under_gen_bounded(base_dir, &rel_child, depth + 1, seen, out)?;
-        } else if !ftype.is_file() {
+        } else if !cmeta.file_type().is_file() {
             return Err(Diagnostic::path_unsafe(
                 &rel_child,
                 "Refusing non-regular entry inside src/gen/.",
@@ -183,7 +183,7 @@ pub fn run_manifest(manifest_path: &Path, check_only: bool) -> Result<(), Vec<Di
                 continue;
             }
             match fs::symlink_metadata(&out_path) {
-                Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => {
+                Ok(meta) if is_symlink_or_reparse(&meta) || !meta.file_type().is_file() => {
                     errs.push(Diagnostic::path_unsafe(
                         &item.rel_out,
                         "Refusing symlink or non-regular file at generated output path.",
@@ -206,7 +206,7 @@ pub fn run_manifest(manifest_path: &Path, check_only: bool) -> Result<(), Vec<Di
                     continue;
                 }
             }
-            match open_regular_confined(&out_path, item.bytes.len().saturating_add(1_048_576)) {
+            match open_regular_confined(&out_path, item.bytes.len()) {
                 Ok(on_disk) if on_disk == item.bytes => {}
                 Ok(_) => errs.push(Diagnostic::stale_output(
                     &item.rel_out,
@@ -237,6 +237,9 @@ pub fn run_manifest(manifest_path: &Path, check_only: bool) -> Result<(), Vec<Di
         return if errs.is_empty() { Ok(()) } else { Err(errs) };
     }
 
+    for item in &generated {
+        preflight_output_path(base_dir, &item.rel_out).map_err(|d| vec![d])?;
+    }
     for item in &generated {
         if let Some(parent_rel) = item.rel_out.rsplit_once('/').map(|(p, _)| p) {
             ensure_safe_dir_all(base_dir, parent_rel).map_err(|d| vec![d])?;

@@ -409,8 +409,22 @@ fn is_system_root_symlink(path: &Path) -> bool {
     }
 }
 
+pub(crate) fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
 fn is_real_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+    fs::symlink_metadata(path).is_ok_and(|m| !is_symlink_or_reparse(&m) && m.file_type().is_dir())
 }
 
 pub fn check_safe_ancestors_nofollow(path: &Path) -> Result<(), String> {
@@ -424,7 +438,7 @@ pub fn check_safe_ancestors_nofollow(path: &Path) -> Result<(), String> {
             }
             match fs::symlink_metadata(ancestor) {
                 Ok(meta) => {
-                    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    if is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
                         return Err(format!(
                             "Refusing to traverse symlink or non-directory '{}'.",
                             ancestor.display()
@@ -449,7 +463,7 @@ pub fn open_regular_confined(path: &Path, max_bytes: usize) -> Result<Vec<u8>, D
     check_safe_ancestors_nofollow(path).map_err(|e| Diagnostic::path_unsafe(&label, e))?;
     let pre = fs::symlink_metadata(path)
         .map_err(|e| Diagnostic::path_unsafe(&label, format!("Failed inspecting file: {e}")))?;
-    if pre.file_type().is_symlink() || !pre.file_type().is_file() {
+    if is_symlink_or_reparse(&pre) || !pre.file_type().is_file() {
         return Err(Diagnostic::path_unsafe(
             &label,
             "Refusing to read symlink or non-regular file.",
@@ -480,7 +494,7 @@ pub fn open_regular_confined(path: &Path, max_bytes: usize) -> Result<Vec<u8>, D
     let post = file
         .metadata()
         .map_err(|e| Diagnostic::path_unsafe(&label, format!("Failed stating descriptor: {e}")))?;
-    if !post.file_type().is_file() {
+    if is_symlink_or_reparse(&post) || !post.file_type().is_file() {
         return Err(Diagnostic::path_unsafe(
             &label,
             "Opened descriptor is not a regular file.",
@@ -495,6 +509,15 @@ pub fn open_regular_confined(path: &Path, max_bytes: usize) -> Result<Vec<u8>, D
                 "File changed identity while opening.",
             ));
         }
+    }
+    if post.len() > max_bytes as u64 {
+        return Err(Diagnostic::rodata_cap(
+            &label,
+            format!(
+                "File exceeds {max_bytes} byte limit ({} bytes).",
+                post.len()
+            ),
+        ));
     }
     let cap = (max_bytes as u64).saturating_add(1);
     let mut buf = Vec::with_capacity((post.len() as usize).min(max_bytes));
@@ -660,7 +683,7 @@ pub fn ensure_safe_dir_all(root: &Path, rel_dir: &str) -> Result<(), Diagnostic>
         cur.push(seg);
         match fs::symlink_metadata(&cur) {
             Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                if is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
                     return Err(Diagnostic::path_unsafe(
                         cur.display().to_string(),
                         "Output directory must be a regular non-symlink directory.",
@@ -696,6 +719,66 @@ pub fn ensure_safe_dir_all(root: &Path, rel_dir: &str) -> Result<(), Diagnostic>
     Ok(())
 }
 
+/// Pre-validates existing directory ancestors and target path for `rel_out` without mutating disk.
+pub(crate) fn preflight_output_path(root: &Path, rel_out: &str) -> Result<(), Diagnostic> {
+    validate_safe_rel_path(rel_out).map_err(|e| Diagnostic::path_unsafe(rel_out, e))?;
+    let mut cur = root.to_path_buf();
+    check_safe_ancestors_nofollow(&cur)
+        .map_err(|e| Diagnostic::path_unsafe(cur.display().to_string(), e))?;
+    let root_ok = if is_system_root_symlink(&cur) {
+        fs::metadata(&cur).is_ok_and(|m| m.file_type().is_dir())
+    } else {
+        is_real_dir(&cur)
+    };
+    if !root_ok {
+        return Err(Diagnostic::path_unsafe(
+            cur.display().to_string(),
+            "Output root directory must be a regular non-symlink directory.",
+        ));
+    }
+    if let Some(parent_rel) = rel_out.rsplit_once('/').map(|(p, _)| p) {
+        for seg in parent_rel.split('/') {
+            cur.push(seg);
+            match fs::symlink_metadata(&cur) {
+                Ok(meta) => {
+                    if is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
+                        return Err(Diagnostic::path_unsafe(
+                            rel_out,
+                            "Output directory must be a regular non-symlink directory.",
+                        ));
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => {
+                    return Err(Diagnostic::path_unsafe(
+                        rel_out,
+                        format!("Failed inspecting output directory: {e}"),
+                    ));
+                }
+            }
+        }
+    }
+    let out_path = root.join(rel_out);
+    match fs::symlink_metadata(&out_path) {
+        Ok(meta) => {
+            if is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
+                return Err(Diagnostic::path_unsafe(
+                    rel_out,
+                    "Target path must be a regular non-symlink file.",
+                ));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(Diagnostic::path_unsafe(
+                rel_out,
+                format!("Failed inspecting target path: {e}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn write_regular_atomic(
     path: &Path,
     bytes: &[u8],
@@ -706,7 +789,7 @@ pub fn write_regular_atomic(
     check_safe_ancestors_nofollow(path).map_err(|e| Diagnostic::path_unsafe(&label, e))?;
     match fs::symlink_metadata(path) {
         Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            if is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
                 return Err(Diagnostic::path_unsafe(
                     &label,
                     "Target path must be a regular non-symlink file.",
@@ -810,14 +893,24 @@ pub fn write_regular_atomic(
             "Parent directory must be a regular non-symlink directory.",
         ));
     }
-    if let Ok(meta) = fs::symlink_metadata(path)
-        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
-    {
-        let _ = fs::remove_file(&tmp);
-        return Err(Diagnostic::path_unsafe(
-            &label,
-            "Target path must be a regular non-symlink file.",
-        ));
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
+                let _ = fs::remove_file(&tmp);
+                return Err(Diagnostic::path_unsafe(
+                    &label,
+                    "Target path must be a regular non-symlink file.",
+                ));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            return Err(Diagnostic::path_unsafe(
+                &label,
+                format!("Failed inspecting target path: {e}"),
+            ));
+        }
     }
     if let Err(e) = fs::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
