@@ -9,6 +9,7 @@
 //! 3. Replay the `.sn` corpus through `sn-bench-llg` and time every `compute_mask()`.
 //! 4. Sample host load before and after. Publish the receipt only from a quiet host.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,7 +17,8 @@ use std::process::Command;
 
 use crate::bench::{
     locate_or_build_srx_sn, next_flag_value, parse_usize_flag, resolve_input_path,
-    run_cmd_first_line, write_atomic_nofollow,
+    run_cmd_first_line, validate_bench_input_path, validate_bench_output_path,
+    write_atomic_nofollow,
 };
 
 /// Pinned `Qwen/Qwen2.5-Coder-7B-Instruct` revision (`Apache-2.0`, not vendored).
@@ -36,6 +38,7 @@ const MAX_CORPUS_FILES: usize = 4_096;
 const MAX_CORPUS_DEPTH: usize = 32;
 const MAX_TOKENIZER_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_TASKS_YAML_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_ERR_TOKEN_BYTES: usize = 64;
 
 /// Gate outcome for one benchmark run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -235,36 +238,71 @@ fn parse_args(repo_root: &Path, args: &[String]) -> Result<LlgArgs, String> {
         allow_loaded: false,
         srx_sn: None,
     };
+    let mut seen = BTreeSet::new();
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
+        let flag = args[i].as_str();
+        match flag {
             "--tokenizer" => {
-                let v = next_flag_value(args, &mut i, "--tokenizer")?;
+                if !seen.insert(flag) {
+                    return Err("Duplicate bench llg flag: '--tokenizer'".to_owned());
+                }
+                let v = next_flag_value(args, &mut i, flag)?;
+                validate_bench_input_path(flag, &v)?;
                 parsed.tokenizer = Some(resolve_input_path(repo_root, &v));
             }
-            "--synthetic" => parsed.synthetic = true,
+            "--synthetic" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate bench llg flag: '--synthetic'".to_owned());
+                }
+                parsed.synthetic = true;
+            }
             "--warmup" => {
-                let v = next_flag_value(args, &mut i, "--warmup")?;
-                parsed.warmup = parse_usize_flag(&v, "--warmup")?.min(MAX_WARMUP);
+                if !seen.insert(flag) {
+                    return Err("Duplicate bench llg flag: '--warmup'".to_owned());
+                }
+                let v = next_flag_value(args, &mut i, flag)?;
+                let n = parse_usize_flag(&v, flag)?;
+                if n > MAX_WARMUP {
+                    return Err(format!("--warmup must be <= {MAX_WARMUP}"));
+                }
+                parsed.warmup = n;
             }
             "--corpus" => {
-                let v = next_flag_value(args, &mut i, "--corpus")?;
+                let v = next_flag_value(args, &mut i, flag)?;
+                validate_bench_input_path(flag, &v)?;
                 parsed.corpus.push(resolve_input_path(repo_root, &v));
             }
             "--out" => {
-                let v = next_flag_value(args, &mut i, "--out")?;
+                if !seen.insert(flag) {
+                    return Err("Duplicate bench llg flag: '--out'".to_owned());
+                }
+                let v = next_flag_value(args, &mut i, flag)?;
+                validate_bench_output_path("--out", &v)?;
                 parsed.out = resolve_input_path(repo_root, &v);
             }
             "--srx-sn" => {
-                let v = next_flag_value(args, &mut i, "--srx-sn")?;
+                if !seen.insert(flag) {
+                    return Err("Duplicate bench llg flag: '--srx-sn'".to_owned());
+                }
+                let v = next_flag_value(args, &mut i, flag)?;
+                validate_bench_input_path(flag, &v)?;
                 parsed.srx_sn = Some(resolve_input_path(repo_root, &v));
             }
-            "--allow-loaded" => parsed.allow_loaded = true,
+            "--allow-loaded" => {
+                if !seen.insert(flag) {
+                    return Err("Duplicate bench llg flag: '--allow-loaded'".to_owned());
+                }
+                parsed.allow_loaded = true;
+            }
             "-h" | "--help" => {
                 print_usage();
                 return Err("help requested".to_owned());
             }
-            other => return Err(format!("Unknown bench llg flag '{other}'.")),
+            other => {
+                let safe = crate::scrub_terminal_text(other, MAX_ERR_TOKEN_BYTES, false);
+                return Err(format!("Unknown bench llg flag '{safe}'."));
+            }
         }
         i += 1;
     }
@@ -287,6 +325,7 @@ fn print_usage() {
 }
 
 fn collect_sn(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    crate::reject_symlink_ancestors(dir)?;
     collect_sn_depth(dir, out, 0)
 }
 
@@ -306,10 +345,11 @@ fn collect_sn_depth(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) -> Result<
         }
         return Ok(());
     }
-    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
-        .map_err(|e| format!("read_dir '{}': {e}", dir.display()))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .collect();
+    let mut entries: Vec<PathBuf> = Vec::new();
+    for entry in fs::read_dir(dir).map_err(|e| format!("read_dir '{}': {e}", dir.display()))? {
+        let entry = entry.map_err(|e| format!("read_dir entry '{}': {e}", dir.display()))?;
+        entries.push(entry.path());
+    }
     entries.sort();
     for p in entries {
         if p.file_name().is_some_and(|n| n == "target") {
@@ -626,6 +666,58 @@ mod tests {
         let target = cache.join(format!("qwen2.5-coder-{QWEN_TOKENIZER_REV}-tokenizer.json"));
         std::os::unix::fs::symlink(&outside_tok, &target).map_err(|e| e.to_string())?;
         assert!(ensure_tokenizer(&repo_sym_file).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn parse_args_rejects_duplicates_warmup_overflow_bad_paths_and_scrubs_unknown() {
+        let s = |xs: &[&str]| xs.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
+        let root = Path::new(".");
+        let ok = parse_args(root, &s(&["--corpus", "a", "--corpus", "b", "--synthetic"]));
+        assert!(ok.is_ok());
+
+        for bad in [
+            s(&["--synthetic", "--synthetic"]),
+            s(&["--tokenizer", "a.json", "--tokenizer", "b.json"]),
+            s(&["--warmup", "1", "--warmup", "2"]),
+            s(&["--warmup", "21"]),
+            s(&["--out", "a.md", "--out", "b.md"]),
+            s(&["--srx-sn", "a", "--srx-sn", "b"]),
+            s(&["--allow-loaded", "--allow-loaded"]),
+            s(&["--tokenizer", "--synthetic"]),
+            s(&["--corpus", "--synthetic"]),
+            s(&["--srx-sn", "--synthetic"]),
+            s(&["--out", "../escape.md"]),
+            s(&["--out", "CON.md"]),
+            s(&["--out", "dir/nul .md"]),
+        ] {
+            assert!(
+                parse_args(root, &bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+
+        let err = parse_args(root, &s(&["--\x1b[31mSRX-SECRET:tok"]))
+            .err()
+            .unwrap_or_default();
+        assert!(!err.contains('\x1b'), "raw ESC leaked: {err}");
+        assert!(!err.contains("tok"), "secret leaked: {err}");
+        assert!(
+            err.contains("[REDACTED:K-INV-12]"),
+            "expected redaction: {err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn collect_sn_rejects_symlink_ancestor() -> Result<(), String> {
+        let tmp = crate::bench::TempDirGuard::create("llg-sym-anc")?;
+        let real = tmp.path().join("real");
+        let link = tmp.path().join("link");
+        fs::create_dir_all(real.join("sub")).map_err(|e| e.to_string())?;
+        std::os::unix::fs::symlink(&real, &link).map_err(|e| e.to_string())?;
+        let mut files = Vec::new();
+        assert!(collect_sn(&link.join("sub"), &mut files).is_err());
         Ok(())
     }
 }

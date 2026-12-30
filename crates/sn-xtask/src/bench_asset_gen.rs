@@ -20,7 +20,8 @@ use std::time::{Duration, Instant};
 
 use crate::bench::{
     TempDirGuard, ensure_real_parent_dir, json_str, locate_or_build_srx_sn, next_flag_value,
-    parse_usize_flag, percentile_ns, resolve_input_path, run_cmd_first_line, write_atomic_nofollow,
+    parse_usize_flag, percentile_ns, resolve_input_path, run_cmd_first_line,
+    validate_bench_input_path, validate_bench_output_path, write_atomic_nofollow,
 };
 use crate::sha256::sha256_hex;
 
@@ -40,6 +41,7 @@ const DEFAULT_WARMUP: usize = 2;
 const MAX_ITERS: usize = 200;
 const MAX_WARMUP: usize = 50;
 const MAX_SUBPROCESS_STDERR_BYTES: usize = 1_024;
+const MAX_ERR_TOKEN_BYTES: usize = 64;
 const NODE_TIMEOUT: Duration = Duration::from_secs(10);
 const CMD_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -812,8 +814,9 @@ fn parse_fixtures_list(raw: &str) -> Result<Vec<FixtureSpec>, String> {
     let mut seen = BTreeSet::new();
     for tok in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         let Some(spec) = FIXTURE_SPECS.iter().copied().find(|f| f.id == tok) else {
+            let safe = crate::scrub_terminal_text(tok, MAX_ERR_TOKEN_BYTES, false);
             return Err(format!(
-                "unknown fixture '{tok}' (expected one of {})",
+                "unknown fixture '{safe}' (expected one of {})",
                 ALL_FIXTURES.join(",")
             ));
         };
@@ -872,19 +875,17 @@ fn parse_args(repo_root: &Path, args: &[String]) -> Result<ParsedArgs, String> {
                 if !seen.insert(flag) {
                     return Err("Duplicate asset-gen flag: '--srx-sn'".to_owned());
                 }
-                p.srx_sn = Some(resolve_input_path(
-                    repo_root,
-                    &next_flag_value(args, &mut i, flag)?,
-                ));
+                let val = next_flag_value(args, &mut i, flag)?;
+                validate_bench_input_path(flag, &val)?;
+                p.srx_sn = Some(resolve_input_path(repo_root, &val));
             }
             "--sn-asset-gen" => {
                 if !seen.insert(flag) {
                     return Err("Duplicate asset-gen flag: '--sn-asset-gen'".to_owned());
                 }
-                p.sn_asset_gen = Some(resolve_input_path(
-                    repo_root,
-                    &next_flag_value(args, &mut i, flag)?,
-                ));
+                let val = next_flag_value(args, &mut i, flag)?;
+                validate_bench_input_path(flag, &val)?;
+                p.sn_asset_gen = Some(resolve_input_path(repo_root, &val));
             }
             "--fixtures" => {
                 if !seen.insert(flag) {
@@ -896,9 +897,14 @@ fn parse_args(repo_root: &Path, args: &[String]) -> Result<ParsedArgs, String> {
                 if !seen.insert(flag) {
                     return Err("Duplicate asset-gen flag: '--json-out'".to_owned());
                 }
-                p.json_out = Some(PathBuf::from(next_flag_value(args, &mut i, flag)?));
+                let val = next_flag_value(args, &mut i, flag)?;
+                validate_bench_output_path(flag, &val)?;
+                p.json_out = Some(PathBuf::from(val));
             }
-            other => return Err(format!("Unknown asset-gen flag: '{other}'")),
+            other => {
+                let safe = crate::scrub_terminal_text(other, MAX_ERR_TOKEN_BYTES, false);
+                return Err(format!("Unknown asset-gen flag: '{safe}'"));
+            }
         }
         i += 1;
     }
@@ -910,18 +916,18 @@ fn locate_or_build_sn_asset_gen(
     explicit: Option<&Path>,
 ) -> Result<PathBuf, String> {
     if let Some(p) = explicit {
-        return if p.is_file() {
-            Ok(p.to_path_buf())
-        } else {
-            Err(format!("sn-asset-gen binary not found: '{}'", p.display()))
-        };
+        if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+            crate::reject_symlink_ancestors(parent)?;
+        }
+        crate::reject_symlink_or_nonfile(p)?;
+        return Ok(p.to_path_buf());
     }
     let bin_name = format!("sn-asset-gen{}", std::env::consts::EXE_SUFFIX);
     let manifest = repo_root.join("crates/sn-asset-gen/Cargo.toml");
     let rel = repo_root
         .join("crates/sn-asset-gen/target/release")
         .join(&bin_name);
-    if rel.is_file() {
+    if crate::reject_symlink_or_nonfile(&rel).is_ok() {
         return Ok(rel);
     }
     let status = Command::new("cargo")
@@ -2175,5 +2181,56 @@ mod tests {
         let big = generate_raw_payload(262_144, 0xA55E_7001);
         assert_eq!(big.len(), 262_144);
         assert!(!contains_secret_prefix(&big));
+    }
+
+    #[test]
+    fn parse_args_validates_paths_and_scrubs_unknown_tokens() {
+        let s = |xs: &[&str]| xs.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
+        let root = Path::new(".");
+        for bad in [
+            s(&["--srx-sn", "--self-test"]),
+            s(&["--sn-asset-gen", "--self-test"]),
+            s(&["--json-out", "../escape.json"]),
+            s(&["--json-out", "CON.json"]),
+            s(&["--json-out", "dir/COM0.json"]),
+        ] {
+            assert!(
+                parse_args(root, &bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+
+        let flag_err = parse_args(root, &s(&["--\x1b[31mSRX-SECRET:tok"]))
+            .err()
+            .unwrap_or_default();
+        assert!(!flag_err.contains('\x1b'), "raw ESC leaked: {flag_err}");
+        assert!(!flag_err.contains("tok"), "secret leaked: {flag_err}");
+        assert!(
+            flag_err.contains("[REDACTED:K-INV-12]"),
+            "expected redaction: {flag_err}"
+        );
+
+        let fix_err = parse_fixtures_list("\x1b[31mSRX-SECRET:fix_tok")
+            .err()
+            .unwrap_or_default();
+        assert!(!fix_err.contains('\x1b'), "raw ESC leaked: {fix_err}");
+        assert!(!fix_err.contains("fix_tok"), "secret leaked: {fix_err}");
+        assert!(
+            fix_err.contains("[REDACTED:K-INV-12]"),
+            "expected redaction: {fix_err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn locate_or_build_sn_asset_gen_rejects_symlink_binary() -> Result<(), String> {
+        let tmp = TempDirGuard::create("sn-asset-gen-sym")?;
+        let real = tmp.path().join("sn-asset-gen-real");
+        let link = tmp.path().join("sn-asset-gen-link");
+        fs::write(&real, b"#!/bin/sh\n").map_err(|e| e.to_string())?;
+        std::os::unix::fs::symlink(&real, &link).map_err(|e| e.to_string())?;
+        assert!(locate_or_build_sn_asset_gen(tmp.path(), Some(&real)).is_ok());
+        assert!(locate_or_build_sn_asset_gen(tmp.path(), Some(&link)).is_err());
+        Ok(())
     }
 }

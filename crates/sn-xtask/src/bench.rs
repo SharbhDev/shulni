@@ -209,6 +209,73 @@ pub(crate) fn parse_u64_flag(val: &str, flag: &str) -> Result<u64, String> {
         .map_err(|e| format!("invalid integer for {flag} ('{val}'): {e}"))
 }
 
+const MAX_BENCH_PATH_BYTES: usize = 4_096;
+
+fn is_windows_reserved_device_name(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg).trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
+            | "COM0"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT0"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+pub(crate) fn validate_bench_input_path(flag: &str, raw: &str) -> Result<(), String> {
+    if raw.is_empty()
+        || raw.len() > MAX_BENCH_PATH_BYTES
+        || raw.starts_with('-')
+        || raw.chars().any(crate::is_control_or_invisible)
+    {
+        return Err(format!("invalid path for {flag}"));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_bench_output_path(flag: &str, raw: &str) -> Result<(), String> {
+    validate_bench_input_path(flag, raw)?;
+    for comp in Path::new(raw).components() {
+        match comp {
+            std::path::Component::ParentDir => {
+                return Err(format!("output path for {flag} must not contain '..'"));
+            }
+            std::path::Component::Normal(s)
+                if s.to_str().is_some_and(is_windows_reserved_device_name) =>
+            {
+                return Err(format!(
+                    "output path for {flag} uses a reserved Windows device name"
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn ensure_real_parent_dir(parent: &Path) -> Result<(), String> {
     crate::ensure_safe_dir_nofollow(parent)
 }
@@ -1129,11 +1196,11 @@ pub(crate) fn locate_or_build_srx_sn(
     explicit: Option<&Path>,
 ) -> Result<PathBuf, String> {
     if let Some(path) = explicit {
-        return if path.is_file() {
-            Ok(path.to_path_buf())
-        } else {
-            Err(format!("srx-sn binary not found: '{}'", path.display()))
-        };
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            crate::reject_symlink_ancestors(parent)?;
+        }
+        reject_symlink_or_nonfile(path)?;
+        return Ok(path.to_path_buf());
     }
     crate::verify::resolve_srx_sn_release(repo_root)
 }
@@ -1663,5 +1730,45 @@ mod tests {
         assert_eq!(sanitize_cmd_first_line(b""), "unknown");
         let ver = sanitize_cmd_first_line(b"rustc 1.92.0\t\x1b[32mok\x1b[0m\nsecond line");
         assert_eq!(ver, "rustc 1.92.0 ok");
+    }
+
+    #[test]
+    fn bench_path_validators_reject_traversal_reserved_dash_oversize_and_bidi() {
+        assert!(validate_bench_input_path("--corpus", "../probes").is_ok());
+        assert!(validate_bench_input_path("--corpus", "").is_err());
+        assert!(validate_bench_input_path("--corpus", "--other").is_err());
+        assert!(validate_bench_input_path("--corpus", "a\u{202E}b").is_err());
+        let oversize = "a".repeat(MAX_BENCH_PATH_BYTES + 1);
+        assert!(validate_bench_input_path("--corpus", &oversize).is_err());
+
+        assert!(validate_bench_output_path("--out", "target/out.json").is_ok());
+        for bad in [
+            "../out.json",
+            "--out",
+            "CON.md",
+            "dir/CONIN$",
+            "COM0",
+            "nul .json",
+            "out\u{202E}.json",
+            oversize.as_str(),
+        ] {
+            assert!(
+                validate_bench_output_path("--out", bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn locate_or_build_srx_sn_rejects_symlink_binary() -> Result<(), String> {
+        let tmp = TempDirGuard::create("sn-bench-bin-sym")?;
+        let real = tmp.path().join("srx-sn-real");
+        let link = tmp.path().join("srx-sn-link");
+        fs::write(&real, b"#!/bin/sh\n").map_err(|e| e.to_string())?;
+        std::os::unix::fs::symlink(&real, &link).map_err(|e| e.to_string())?;
+        assert!(locate_or_build_srx_sn(tmp.path(), Some(&real)).is_ok());
+        assert!(locate_or_build_srx_sn(tmp.path(), Some(&link)).is_err());
+        Ok(())
     }
 }
