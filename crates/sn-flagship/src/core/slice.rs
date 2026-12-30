@@ -280,10 +280,10 @@ impl<W: WorldPack> SliceGame<W> {
             &mut self.sparks,
             &mut self.rng,
             self.reduced_motion,
-            16,
-            pal[2],
-            [wx, wy, 0.35],
             MAX_FX_SPARKS,
+            [wx, wy, 0.35],
+            pal[2],
+            16,
         );
         push_ring(
             &mut self.rings,
@@ -376,10 +376,10 @@ impl<W: WorldPack> SliceGame<W> {
             &mut self.sparks,
             &mut self.rng,
             self.reduced_motion,
-            12,
-            pal[0],
-            [wx, wy, 0.35],
             MAX_FX_SPARKS,
+            [wx, wy, 0.35],
+            pal[0],
+            12,
         );
         audio.push(AudioCue::SpecialBlast as u8);
 
@@ -401,6 +401,8 @@ impl<W: WorldPack> FlagshipGame for SliceGame<W> {
     fn tick(&mut self, dt_s: f32, input: InputState, audio: &mut Vec<u8>) {
         let dt = dt_s.clamp(0.0, 0.05);
         self.time_s += dt;
+        self.cvd_safe = (input.options & OPT_CVD_SAFE) != 0;
+        self.reduced_motion = (input.options & OPT_REDUCED_MOTION) != 0;
         self.flash_t = (self.flash_t - dt).max(0.0);
         self.move_cd = (self.move_cd - dt).max(0.0);
         self.sparx_cd = (self.sparx_cd - dt).max(0.0);

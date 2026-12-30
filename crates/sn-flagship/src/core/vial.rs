@@ -359,10 +359,10 @@ impl<W: WorldPack> VialGame<W> {
             &mut self.sparks,
             &mut self.rng,
             self.reduced_motion,
-            10,
-            self.world.optics(self.cvd_safe).secondary,
-            [wx, wy, 0.5],
             MAX_SPARKS,
+            [wx, wy, 0.5],
+            self.world.optics(self.cvd_safe).secondary,
+            10,
         );
         self.push_audio(audio, AudioCue::SpecialBlast);
     }
@@ -462,10 +462,10 @@ impl<W: WorldPack> VialGame<W> {
                 &mut self.sparks,
                 &mut self.rng,
                 self.reduced_motion,
-                8,
-                self.world.optics(self.cvd_safe).primary,
-                [wx, wy, 0.4],
                 MAX_SPARKS,
+                [wx, wy, 0.4],
+                self.world.optics(self.cvd_safe).primary,
+                8,
             );
             self.push_audio(audio, AudioCue::GemMatch);
             self.settle_pills();
@@ -507,7 +507,7 @@ impl<W: WorldPack> FlagshipGame for VialGame<W> {
         self.reduced_motion = (input.options & OPT_REDUCED_MOTION) != 0;
         let dt = dt_s.clamp(0.0, 0.05);
         self.time_s += dt;
-        step_sparks(&mut self.sparks, dt, -8.0);
+        step_sparks(&mut self.sparks, dt, 8.0);
         step_rings(&mut self.rings, dt, 0.45);
         self.move_cd = (self.move_cd - dt).max(0.0);
         self.mut_cd = (self.mut_cd - dt).max(0.0);

@@ -291,10 +291,10 @@ impl<W: WorldPack> DefendGame<W> {
                             &mut self.sparks,
                             &mut self.rng,
                             self.reduced_motion,
-                            10,
-                            pal[1],
-                            [dx, f.y, 0.2],
                             MAX_SPARKS,
+                            [dx, f.y, 0.2],
+                            pal[1],
+                            10,
                         );
                         self.foes.swap_remove(i);
                     } else {
@@ -387,10 +387,10 @@ impl<W: WorldPack> DefendGame<W> {
             &mut self.sparks,
             &mut self.rng,
             self.reduced_motion,
-            18,
-            pal[1],
-            [0.0, self.py, 0.2],
             MAX_SPARKS,
+            [0.0, self.py, 0.2],
+            pal[1],
+            18,
         );
         push_ring(
             &mut self.rings,
@@ -423,6 +423,8 @@ impl<W: WorldPack> FlagshipGame for DefendGame<W> {
     fn tick(&mut self, dt_s: f32, input: InputState, audio: &mut Vec<u8>) {
         let dt = dt_s.clamp(0.0, 0.05);
         self.time_s += dt;
+        self.cvd_safe = (input.options & OPT_CVD_SAFE) != 0;
+        self.reduced_motion = (input.options & OPT_REDUCED_MOTION) != 0;
         self.flash_t = (self.flash_t - dt).max(0.0);
         self.fire_cd = (self.fire_cd - dt).max(0.0);
         self.shield_t = (self.shield_t - dt).max(0.0);
@@ -568,10 +570,10 @@ impl<W: WorldPack> FlagshipGame for DefendGame<W> {
                         &mut self.sparks,
                         &mut self.rng,
                         self.reduced_motion,
-                        10,
-                        pal[1],
-                        [rx, f.y, 0.2],
                         MAX_SPARKS,
+                        [rx, f.y, 0.2],
+                        pal[1],
+                        10,
                     );
                     self.foes.swap_remove(fi);
                     audio.push(AudioCue::SpecialBlast as u8);

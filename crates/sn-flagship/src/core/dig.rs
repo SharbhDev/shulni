@@ -330,10 +330,10 @@ impl<W: WorldPack> DigGame<W> {
                         &mut self.sparks,
                         &mut self.rng,
                         self.reduced_motion,
-                        14,
-                        pal[1],
-                        [f.x, f.y, 0.2],
                         MAX_SPARKS,
+                        [f.x, f.y, 0.2],
+                        pal[1],
+                        14,
                     );
                     push_ring(
                         &mut self.rings,
@@ -361,10 +361,10 @@ impl<W: WorldPack> DigGame<W> {
             &mut self.sparks,
             &mut self.rng,
             self.reduced_motion,
-            18,
-            pal[1],
-            [self.px, self.py, 0.2],
             MAX_SPARKS,
+            [self.px, self.py, 0.2],
+            pal[1],
+            18,
         );
         push_ring(
             &mut self.rings,
@@ -391,6 +391,8 @@ impl<W: WorldPack> FlagshipGame for DigGame<W> {
     fn tick(&mut self, dt_s: f32, input: InputState, audio: &mut Vec<u8>) {
         let dt = dt_s.clamp(0.0, 0.05);
         self.time_s += dt;
+        self.cvd_safe = (input.options & OPT_CVD_SAFE) != 0;
+        self.reduced_motion = (input.options & OPT_REDUCED_MOTION) != 0;
         self.flash_t = (self.flash_t - dt).max(0.0);
         self.pump_t = (self.pump_t - dt).max(0.0);
         self.pump_cd = (self.pump_cd - dt).max(0.0);
@@ -398,7 +400,6 @@ impl<W: WorldPack> FlagshipGame for DigGame<W> {
         self.mut_cd = (self.mut_cd - dt).max(0.0);
         step_rings(&mut self.rings, dt, 0.35);
         step_sparks(&mut self.sparks, dt, 3.0);
-
         let rising = input.actions & !self.prev_actions;
         self.prev_actions = input.actions;
         if (input.options & OPT_RESTART) != 0 {
@@ -419,7 +420,6 @@ impl<W: WorldPack> FlagshipGame for DigGame<W> {
         if (rising & IN_BOARD) != 0 {
             self.trigger_mutator(audio);
         }
-
         // Player movement and tunnel carving.
         let mut mx = 0.0f32;
         let mut my = 0.0f32;
@@ -497,10 +497,10 @@ impl<W: WorldPack> FlagshipGame for DigGame<W> {
                             &mut self.sparks,
                             &mut self.rng,
                             self.reduced_motion,
-                            12,
-                            pal[3],
-                            [bx, by, 0.2],
                             MAX_SPARKS,
+                            [bx, by, 0.2],
+                            pal[3],
+                            12,
                         );
                         push_ring(
                             &mut self.rings,

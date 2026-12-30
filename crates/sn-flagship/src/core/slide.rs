@@ -300,10 +300,10 @@ impl<W: WorldPack> SlideGame<W> {
             &mut self.sparks,
             &mut self.rng,
             self.reduced_motion,
-            16,
-            self.world.optics(self.cvd_safe).secondary,
-            [wx, wy, 0.45],
             MAX_SPARKS,
+            [wx, wy, 0.45],
+            self.world.optics(self.cvd_safe).secondary,
+            16,
         );
         self.push_audio(audio, AudioCue::SpecialBlast);
     }
@@ -401,10 +401,10 @@ impl<W: WorldPack> SlideGame<W> {
                 &mut self.sparks,
                 &mut self.rng,
                 self.reduced_motion,
-                12,
-                self.world.optics(self.cvd_safe).primary,
-                [wx, wy, 0.4],
                 MAX_SPARKS,
+                [wx, wy, 0.4],
+                self.world.optics(self.cvd_safe).primary,
+                12,
             );
             self.push_audio(audio, AudioCue::GemMatch);
             self.caption = "Ice block shattered!";
@@ -488,7 +488,7 @@ impl<W: WorldPack> FlagshipGame for SlideGame<W> {
     fn tick(&mut self, dt: f32, input: InputState, audio: &mut Vec<u8>) {
         let dt = dt.clamp(0.0, 0.05);
         self.time_s += dt;
-        step_sparks(&mut self.sparks, dt, -8.0);
+        step_sparks(&mut self.sparks, dt, 8.0);
         step_rings(&mut self.rings, dt, 0.45);
         self.cvd_safe = (input.options & OPT_CVD_SAFE) != 0;
         self.reduced_motion = (input.options & OPT_REDUCED_MOTION) != 0;

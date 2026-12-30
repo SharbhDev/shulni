@@ -418,10 +418,10 @@ impl<W: WorldPack> ViperGame<W> {
             &mut self.sparks,
             &mut self.rng,
             self.reduced_motion,
-            10,
-            pal[0],
-            pos,
             MAX_SPARKS,
+            pos,
+            pal[0],
+            10,
         );
         push_ring(&mut self.rings, pos, pal[1], MAX_RINGS, self.reduced_motion);
         audio.push(AudioCue::GemMatch as u8);
@@ -447,10 +447,10 @@ impl<W: WorldPack> ViperGame<W> {
             &mut self.sparks,
             &mut self.rng,
             self.reduced_motion,
-            18,
-            pal[1],
-            [self.px, 0.5, self.pz],
             MAX_SPARKS,
+            [self.px, 0.5, self.pz],
+            pal[1],
+            18,
         );
         push_ring(
             &mut self.rings,
@@ -476,6 +476,8 @@ impl<W: WorldPack> FlagshipGame for ViperGame<W> {
     fn tick(&mut self, dt_s: f32, input: InputState, audio: &mut Vec<u8>) {
         let dt = dt_s.clamp(0.0, 0.05);
         self.time_s += dt;
+        self.cvd_safe = (input.options & OPT_CVD_SAFE) != 0;
+        self.reduced_motion = (input.options & OPT_REDUCED_MOTION) != 0;
         self.flash_t = (self.flash_t - dt).max(0.0);
         self.fire_cd = (self.fire_cd - dt).max(0.0);
         self.mut_t = (self.mut_t - dt).max(0.0);
@@ -579,10 +581,10 @@ impl<W: WorldPack> FlagshipGame for ViperGame<W> {
                     &mut self.sparks,
                     &mut self.rng,
                     self.reduced_motion,
-                    14,
-                    pal[2],
-                    [b.x, 0.45, b.z],
                     MAX_SPARKS,
+                    [b.x, 0.45, b.z],
+                    pal[2],
+                    14,
                 );
                 push_ring(
                     &mut self.rings,
@@ -606,10 +608,10 @@ impl<W: WorldPack> FlagshipGame for ViperGame<W> {
                         &mut self.sparks,
                         &mut self.rng,
                         self.reduced_motion,
-                        5,
-                        pal[3],
-                        [b.x, 0.38, b.z],
                         MAX_SPARKS,
+                        [b.x, 0.38, b.z],
+                        pal[3],
+                        5,
                     );
                     if self.crystals[ci].hp == 0 {
                         self.crystals.swap_remove(ci);

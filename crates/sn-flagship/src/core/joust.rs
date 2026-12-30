@@ -259,10 +259,10 @@ impl<W: WorldPack> JoustGame<W> {
             &mut self.sparks,
             &mut self.rng,
             self.reduced_motion,
-            16,
-            pal[1],
-            [self.px, self.py, 0.25],
             MAX_SPARKS,
+            [self.px, self.py, 0.25],
+            pal[1],
+            16,
         );
         push_ring(
             &mut self.rings,
@@ -293,6 +293,8 @@ impl<W: WorldPack> FlagshipGame for JoustGame<W> {
     fn tick(&mut self, dt_s: f32, input: InputState, audio: &mut Vec<u8>) {
         let dt = dt_s.clamp(0.0, 0.05);
         self.time_s += dt;
+        self.cvd_safe = (input.options & OPT_CVD_SAFE) != 0;
+        self.reduced_motion = (input.options & OPT_REDUCED_MOTION) != 0;
         self.flash_t = (self.flash_t - dt).max(0.0);
         self.flap_cd = (self.flap_cd - dt).max(0.0);
         self.shield_t = (self.shield_t - dt).max(0.0);
@@ -414,10 +416,10 @@ impl<W: WorldPack> FlagshipGame for JoustGame<W> {
                         &mut self.sparks,
                         &mut self.rng,
                         self.reduced_motion,
-                        12,
-                        pal[1],
-                        [k.x, k.y, 0.25],
                         MAX_SPARKS,
+                        [k.x, k.y, 0.25],
+                        pal[1],
+                        12,
                     );
                     push_ring(
                         &mut self.rings,
