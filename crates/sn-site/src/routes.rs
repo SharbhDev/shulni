@@ -314,6 +314,7 @@ fn page_shell_with_meta(
 <link rel=\"icon\" type=\"image/png\" sizes=\"32x32\" href=\"{}\">\n\
 <link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"{}\">\n\
 {css_links}{extra_head}</head>\n{body_tag}\n\
+{}\
 <a class=\"skip-link\" href=\"#content\">Skip to content</a>\n\
 <header class=\"site-header\"><div class=\"header-inner\">\n\
 <div class=\"brand-group\">\
@@ -325,12 +326,14 @@ fn page_shell_with_meta(
 <span>Shulni</span></a></div>\n\
 <nav class=\"nav-primary\" aria-label=\"Primary\">{nav_links}</nav>\n\
 <div class=\"nav-actions\">\
-<a class=\"nav-icon-btn\" href=\"https://github.com/Tantrh/shulni\" rel=\"noopener noreferrer\" title=\"GitHub Repository\" aria-label=\"GitHub Repository\">{}</a>\
+{}\
 <button type=\"button\" class=\"mobile-menu-btn\" popovertarget=\"mobile-nav\" title=\"Menu\" aria-label=\"Open menu\"><svg class=\"icon\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M4 7h16M4 12h16M4 17h16\"/></svg><span class=\"sr-only\">Menu</span></button>\
 </div></div></header>\n\
+{}\
 <nav id=\"mobile-nav\" class=\"mobile-nav\" popover=\"auto\" aria-label=\"Mobile\">\
 <div class=\"pop-head\"><strong>Navigation</strong><button type=\"button\" class=\"pop-close\" popovertarget=\"mobile-nav\" popovertargetaction=\"hide\">Close</button></div>\
 <div class=\"mobile-nav-list\">{mobile_links}</div>\
+<div class=\"mobile-ctl-group\">{}</div>\
 </nav>\n\
 <main id=\"content\"><div class=\"container\">\n<!--email_off-->\n{body_html}\n<!--/email_off-->\n</div></main>\n\
 <footer class=\"site-footer\"><!--email_off--><div class=\"footer-cols\">\
@@ -383,10 +386,16 @@ fn page_shell_with_meta(
         html_escape(&ctx.resolver.href("/favicon.ico")),
         html_escape(&ctx.resolver.asset("favicon-32x32.png")),
         html_escape(&ctx.resolver.asset("apple-touch-icon.png")),
+        pn_web::render_editorial_state_inputs(),
         html_escape(&ctx.resolver.href("/")),
         html_escape(&ctx.resolver.asset("print/mark-dark.svg")),
         html_escape(&ctx.resolver.asset("print/mark-light.svg")),
-        icon("github"),
+        pn_web::render_editorial_header_controls(
+            "https://github.com/Tantrh/shulni",
+            "GitHub Repository",
+        ),
+        pn_web::render_appearance_popover(),
+        pn_web::render_mobile_appearance_controls(),
         html_escape(&ctx.resolver.href("/")),
         html_escape(&ctx.resolver.href("/waves/")),
         html_escape(&ctx.resolver.href("/reference/")),
@@ -1411,6 +1420,40 @@ fn render_home(
     let secondary_href_esc = html_escape(&secondary_href);
     let crate_count = data.crates.len();
 
+    let stage = pn_web::render_ed_stage(
+        "Shulni language guarantees",
+        "sn · 0 B GC",
+        &[
+            pn_web::EdStageTab {
+                tab_label: "Lexical Arenas",
+                title: "Scoped memory with zero lifetime annotations",
+                body: "Frame arenas allocate sequentially and reclaim in constant time without garbage collection pauses.",
+                code: "fn build_frame(arena: &Arena) -> Frame {\n  let buf = arena.alloc_slice::<u32>(256);\n  Frame { pixels: buf }\n}",
+                links: &[(&resolver.href("/docs/specs/sn/"), "Language Spec")],
+            },
+            pn_web::EdStageTab {
+                tab_label: "Explicit Effects",
+                title: "Declare I/O, allocation, and secret effects",
+                body: "Every public function names its side effects in the signature. Hidden I/O fails static checking.",
+                code: "fn fetch(url: Str) ! {Io, Alloc} -> Bytes\n// Undeclared {Net} rejected before C11 emit",
+                links: &[(&resolver.href("/waves/invariants/"), "Rejection Proofs")],
+            },
+            pn_web::EdStageTab {
+                tab_label: "ISO C11 & WASI 0.3",
+                title: "Deterministic codegen across edge and sandbox",
+                body: "Emit strict ISO C11 (-std=c11 -Werror) with pinned ABI headers alongside WASI 0.3 modules.",
+                code: "cc -std=c11 -pedantic-errors -Werror out.c\n// Identical trap-on-overflow semantics on WASI 0.3",
+                links: &[(&resolver.href("/waves/"), "Compiled Gallery")],
+            },
+            pn_web::EdStageTab {
+                tab_label: "sn-verify Soundness",
+                title: "Machine-checked safety before emission",
+                body: "Anti-vacuous proofs check bounds, overflow traps, and capability isolation offline.",
+                code: "$ cargo test -p sn-verify\nverified 0 UB · 0 hidden I/O · receipt hashed",
+                links: &[(&resolver.href("/gates/"), "Gates & Budgets")],
+            },
+        ],
+    );
     format!(
         "<section class=\"home-band hero-band\" data-band=\"1\">\n\
 <div class=\"hero-grid\">\n\
@@ -1435,6 +1478,7 @@ fn render_home(
 </div>\n\
 </div>\n\
 </div>\n\
+{stage}\
 </section>\n\
 <section class=\"home-band\" data-band=\"2\">\n\
 <div class=\"section-head\"><div><span class=\"eyebrow\">Core Guarantees</span><h2>Designed for Constrained Hardware and Local Agents</h2></div><a class=\"btn btn-sm\" href=\"{ref_href}\">Language Reference</a></div>\n\

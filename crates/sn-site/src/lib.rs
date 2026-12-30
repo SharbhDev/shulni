@@ -712,7 +712,7 @@ pub fn build_site(opts: &BuildOptions) -> Result<BuildManifest, SiteError> {
         diagnostics: data.ref_facts.diags.len(),
         nx_css_sha256: crate::sha256::sha256_hex(crate::theme::NX_CSS.as_bytes()),
         tier1_js_bytes: 0,
-        design_system_version: "editorial-v2".to_owned(),
+        design_system_version: "editorial-v3".to_owned(),
         webfont_mode: "editorial-system".to_owned(),
         webfont_total_bytes: 0,
         css_assets,

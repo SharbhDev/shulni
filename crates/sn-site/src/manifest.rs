@@ -426,7 +426,7 @@ mod tests {
             diagnostics: 113,
             nx_css_sha256: "0".repeat(64),
             tier1_js_bytes: 0,
-            design_system_version: "editorial-v2".to_owned(),
+            design_system_version: "editorial-v3".to_owned(),
             webfont_mode: "editorial-system".to_owned(),
             webfont_total_bytes: 0,
             css_assets: vec![CssAssetManifestEntry {

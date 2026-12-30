@@ -122,7 +122,7 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
     let manifest_raw =
         fs::read_to_string(out.join("build-manifest.json")).map_err(|e| e.to_string())?;
     assert!(manifest_raw.contains("\"schema_version\": 2"));
-    assert!(manifest_raw.contains("\"design_system_version\": \"editorial-v2\""));
+    assert!(manifest_raw.contains("\"design_system_version\": \"editorial-v3\""));
     assert!(manifest_raw.contains("\"webfont_mode\": \"editorial-system\""));
     assert!(manifest_raw.contains("\"webfont_total_bytes\": 0"));
     assert!(manifest_raw.contains(&format!(
@@ -269,13 +269,15 @@ fn website_target_builds_and_verifies_all_invariants() -> Result<(), String> {
         "index.html must use transparent print/mark-{{dark,light}}.svg in header"
     );
     assert!(
-        !home_html.contains("appearance-popover")
+        home_html.contains("appearance-popover")
+            && home_html.contains("id=\"morph-auto\" checked")
+            && home_html.contains("class=\"ed-stage\"")
             && !home_html.contains("themes.")
             && !home_html.contains("studio.")
             && !home_html.contains("interactive.")
             && !home_html.contains("foundry-hero.jpg")
             && !home_html.contains("icon.jpg"),
-        "index.html must stay clean of legacy popover, themes, studio, interactive, and raster emblems"
+        "index.html must include editorial-v3 controls and stay clean of legacy assets"
     );
     let nav_start = home_html
         .find("<nav class=\"nav-primary\" aria-label=\"Primary\">")
@@ -888,7 +890,11 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
     .map_err(|e| e.to_string())?;
 
     let index = fs::read_to_string(out.join("index.html")).map_err(|e| e.to_string())?;
-    assert!(!index.contains("id=\"appearance-popover\""));
+    assert!(index.contains("id=\"appearance-popover\""));
+    assert!(index.contains("id=\"morph-auto\" checked"));
+    assert!(index.contains("id=\"density-normal\" checked"));
+    assert!(index.contains("id=\"theme-auto\" checked"));
+    assert!(index.contains("class=\"ed-stage\""));
     assert!(!index.contains("id=\"morph-popover\""));
     assert!(!index.contains("id=\"density-popover\""));
     assert!(!index.contains("id=\"pal-popover\""));
@@ -905,11 +911,11 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
         fs::read_to_string(out.join("build-manifest.json")).map_err(|e| e.to_string())?;
     assert!(manifest_json.contains("\"pillar\": \"shulni\""));
     assert!(manifest_json.contains("\"json_ld_enabled\": true"));
-    assert!(manifest_json.contains("\"design_system_version\": \"editorial-v2\""));
+    assert!(manifest_json.contains("\"design_system_version\": \"editorial-v3\""));
     let (_, css) = read_hashed_css(&out, "site")?;
     assert!(css.contains("main .alert{border-left:4px solid var(--sn-info);"));
-    assert!(css.contains("--sn-r-sm: 4px;"));
-    assert!(css.contains("--sn-r-ctrl: 6px;"));
+    assert!(css.contains("--sn-r-sm: var(--nx-r-sm);"));
+    assert!(css.contains("--sn-r-ctrl: var(--nx-r-ctrl);"));
     assert!(index.contains("class=\"diptych\""));
     assert!(index.contains("class=\"receipt-strip\""));
     assert!(index.contains("class=\"arch-frame\""));
@@ -930,7 +936,7 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
         fs::read_to_string(out.join("showcase/index.html")).map_err(|e| e.to_string())?;
     let (studio_name, _) = read_hashed_css(&out, "studio")?;
     assert!(showcase.contains(&format!("/assets/{studio_name}")));
-    assert!(showcase.contains("name=\"sn-morph\""));
+    assert!(showcase.contains("name=\"nx-morph\""));
     assert!(showcase.contains("morph-thumb"));
     assert!(showcase.contains("id=\"morph-auto\" checked"));
     for radio in [
@@ -1387,9 +1393,9 @@ fn minimal_opencode_default_f2_and_density_modes_on_shulni_site() -> Result<(), 
                 .map_err(|e| format!("{label} verify_site: {e}"))?;
         assert_eq!(report.js_file_count, 0);
         let index = fs::read_to_string(out.join("index.html")).map_err(|e| e.to_string())?;
-        assert!(!index.contains("id=\"appearance-popover\""));
-        assert!(!index.contains("name=\"sn-morph\""));
-        assert!(!index.contains("name=\"sn-density\""));
+        assert!(index.contains("id=\"appearance-popover\""));
+        assert!(index.contains("name=\"nx-morph\""));
+        assert!(index.contains("name=\"nx-density\""));
         assert!(
             sn_site::verify::verify_tier1_no_executable_scripts(
                 std::path::Path::new("index.html"),
@@ -1399,8 +1405,8 @@ fn minimal_opencode_default_f2_and_density_modes_on_shulni_site() -> Result<(), 
         );
         assert!(index.contains("type=\"application/ld+json\""));
         let (_, css) = read_hashed_css(&out, "site")?;
-        assert!(css.contains("--sn-r-sm: 4px;"));
-        assert!(css.contains("--sn-r-ctrl: 6px;"));
+        assert!(css.contains("--sn-r-sm: var(--nx-r-sm);"));
+        assert!(css.contains("--sn-r-ctrl: var(--nx-r-ctrl);"));
         assert!(!css.contains("border-radius: 999px"));
         assert!(!css.contains("backdrop-filter"));
         assert!(css.contains("prefers-color-scheme: dark"));

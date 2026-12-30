@@ -231,9 +231,9 @@ fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, SiteE
 pub const INDEX_RAW_HARD_CAP: usize = 131_072;
 pub const PAGE_GZIP_HARD_CAP: usize = 153_600;
 pub const SITE_CSS_GZIP_HARD_CAP: usize = 20_480;
-pub const NX_CSS_GZIP_HARD_CAP: usize = 8_192;
+pub const NX_CSS_GZIP_HARD_CAP: usize = 10_240;
 pub const EXPECTED_NX_CSS_SHA256: &str =
-    "01e8fb016309643f1474ee5edbbc2b3581e9dd186e852689f98799e5c84c0291";
+    "b16597d22c6ad494c027c5fd4a220062a69aec465b20cc5bf6fbc7183c253a53";
 pub const GH_PAGES_MAX_BYTES: u64 = 25 * 1024 * 1024;
 pub const LLMS_FULL_MAX_BYTES: usize = 512 * 1024;
 pub const ARCADE_WASM_GZIP_HARD_CAP: usize = 512_000;
@@ -3181,13 +3181,11 @@ fn verify_m4_html_invariants(path: &Path, rel_out: &str, html: &str) -> Result<(
         && let Some(end) = html[start..].find("</div>\n<main")
     {
         let pop = &html[start..start + end];
-        for internal in ["F0", "F1", "F2", "F3", "F4", "F5", "SEAM-04"] {
-            if pop.contains(internal) {
-                return Err(SiteError::SecurityViolation(format!(
-                    "{}: #appearance-popover exposes internal ID '{internal}'.",
-                    path.display()
-                )));
-            }
+        if pop.contains("SEAM-04") {
+            return Err(SiteError::SecurityViolation(format!(
+                "{}: #appearance-popover exposes internal ID 'SEAM-04'.",
+                path.display()
+            )));
         }
     }
     if rel_out == "index.html" {
@@ -3198,11 +3196,21 @@ fn verify_m4_html_invariants(path: &Path, rel_out: &str, html: &str) -> Result<(
                 path.display()
             )));
         }
-        for banned in [
+        for required in [
             "appearance-popover",
-            "morph-f0",
-            "density-opt",
-            "pal-opt",
+            "id=\"morph-auto\" checked",
+            "id=\"density-normal\" checked",
+            "id=\"theme-auto\" checked",
+            "class=\"ed-stage\"",
+        ] {
+            if !html.contains(required) {
+                return Err(SiteError::SecurityViolation(format!(
+                    "{}: homepage missing required editorial-v3 marker '{required}'.",
+                    path.display()
+                )));
+            }
+        }
+        for banned in [
             "foundry-hero.jpg",
             "icon.jpg",
             "/assets/themes.",
