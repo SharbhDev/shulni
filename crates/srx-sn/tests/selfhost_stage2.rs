@@ -5,12 +5,12 @@
 //! `Backend Tier 2` (`wasm32` / `WASI 0.3`), asserts identical `(code, out_len, m61_digest)`
 //! across all 66 samples, compiles & executes the
 //! emitted ISO C11 output under strict `-std=c11 -pedantic-errors -Wall -Wextra -Werror`, and
-//! self-compiles verbatim `lex.sn` core functions, 67/67 (100%) repository `.sn` files (including
-//! 63 self-compiled and executed files: 100% of all 5 stdlib crates — `stdlib/sn-base/src/*.sn` (7/7),
+//! self-compiles verbatim `lex.sn` core functions, 68/68 (100%) repository `.sn` files (including
+//! 64 self-compiled and executed files: 100% of all 5 stdlib crates — `stdlib/sn-base/src/*.sn` (7/7),
 //! `stdlib/sn-sys/src/*.sn` (5/5), `stdlib/sn-bridge/src/*.sn` (4/4),
 //! `stdlib/sharbh-core/src/*.sn` (8/8), `stdlib/prangri-core/src/*.sn` (11/11) — plus
 //! `tools/sn-verify/src/*.sn` (6/6), `compiler/srx-sn/src/*.sn` (4/4), `tools/sn-cli/src/main.sn` (1/1),
-//! `probes/` and `wave1/`/`wave3/` (5/5), `wave4/stage2/*.sn` (5/5), `learn/katas/*/solution/main.sn` (3/3),
+//! `probes/` and `wave1/`/`wave3/` (6/6), `wave4/stage2/*.sn` (5/5), `learn/katas/*/solution/main.sn` (3/3),
 //! and the 4 compiler modules `wave4/selfhost/src/{lex,parse,check,emit}.sn`; 3/3
 //! `learn/katas/*/starter/main.sn` deterministically rejected with exact `ERR_*` codes; and
 //! `wave4/selfhost/src/lib.sn` verified via Tier 1 C11+UBSan & Tier 2 WASM parity), plus the full
@@ -5888,6 +5888,19 @@ int main(void) {
     if (sn_core1_drain(4u) != 1u) return 2;
     if (sn_core1_drain(0u) != 0u) return 3;
     return 0;
+}
+"#,
+    )?;
+
+    run_single_file(
+        "probe_pizero",
+        &repo_root.join("probes/pizero/echo.sn"),
+        r#"
+#include <stdint.h>
+uint32_t sn_echo_sequence(uint32_t sequence);
+int main(void) {
+    if (sn_echo_sequence(0u) != 0u) return 1;
+    return sn_echo_sequence(UINT32_MAX) == UINT32_MAX ? 0 : 2;
 }
 "#,
     )?;
