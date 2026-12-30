@@ -79,7 +79,10 @@ pub fn read_message<R: BufRead>(reader: &mut R) -> Result<Option<String>, String
                 return Err("Duplicate Content-Length header.".to_owned());
             }
             let val_trimmed = val.trim();
-            if val_trimmed.is_empty() || !val_trimmed.bytes().all(|b| b.is_ascii_digit()) {
+            if val_trimmed.is_empty()
+                || !val_trimmed.bytes().all(|b| b.is_ascii_digit())
+                || (val_trimmed.len() > 1 && val_trimmed.starts_with('0'))
+            {
                 return Err("Invalid Content-Length header.".to_owned());
             }
             let len = val_trimmed
@@ -182,6 +185,8 @@ mod tests {
     fn rejects_signed_content_length_malformed_headers_and_empty_write() {
         for bad in [
             b"Content-Length: +2\r\n\r\n{}".as_slice(),
+            b"Content-Length: 02\r\n\r\n{}".as_slice(),
+            b"Content-Length: 00\r\n\r\n{}".as_slice(),
             b"NotAHeader\r\nContent-Length: 2\r\n\r\n{}".as_slice(),
             b"Bad Name: 1\r\nContent-Length: 2\r\n\r\n{}".as_slice(),
             b"X-Val: a\rb\r\nContent-Length: 2\r\n\r\n{}".as_slice(),

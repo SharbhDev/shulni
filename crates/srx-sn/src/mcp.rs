@@ -618,7 +618,10 @@ pub(crate) fn read_message<R: BufRead>(
                     return Err("Duplicate Content-Length header.".to_owned());
                 }
                 let trimmed_val = val.trim();
-                if trimmed_val.is_empty() || !trimmed_val.bytes().all(|b| b.is_ascii_digit()) {
+                if trimmed_val.is_empty()
+                    || !trimmed_val.bytes().all(|b| b.is_ascii_digit())
+                    || (trimmed_val.len() > 1 && trimmed_val.starts_with('0'))
+                {
                     return Err(format!(
                         "Invalid Content-Length header '{}'.",
                         sanitize_error_token(trimmed_val)
@@ -634,6 +637,10 @@ pub(crate) fn read_message<R: BufRead>(
                     return Err(format!("Content-Length {len} out of allowed bounds."));
                 }
                 content_length = Some(len);
+            } else if val.chars().any(|c| {
+                (c.is_control() && c != '\t') || crate::backend_common::is_bidi_or_invisible(c)
+            }) {
+                return Err("Control or invisible character in MCP header value.".to_owned());
             }
             let Some(next_line) = read_line_capped(reader, MAX_MCP_HEADER_LINE_BYTES)? else {
                 return Err("Unexpected EOF while reading MCP headers.".to_owned());
@@ -2422,6 +2429,11 @@ mod tests {
             "NoColonHere\r\n\r\n{}",
             "Bad Name: 1\r\nContent-Length: 2\r\n\r\n{}",
             "Content-Length: +2\r\n\r\n{}",
+            "Content-Length: 02\r\n\r\n{}",
+            "Content-Length: 00\r\n\r\n{}",
+            "X-Test: a\u{009B}31m\r\nContent-Length: 2\r\n\r\n{}",
+            "X-Test: a\u{202E}b\r\nContent-Length: 2\r\n\r\n{}",
+            "X-Test: a\u{FE00}b\r\nContent-Length: 2\r\n\r\n{}",
         ] {
             let mut cursor = Cursor::new(bad_hdr.as_bytes());
             assert!(

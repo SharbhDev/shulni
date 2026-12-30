@@ -432,6 +432,10 @@ pub(crate) fn write_atomic_nofollow(
         let _ = fs::remove_file(&tmp);
         return Err(err);
     }
+    if let Err(err) = reject_symlink_dir(parent) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
     if let Err(err) = check_target_not_symlink(path) {
         let _ = fs::remove_file(&tmp);
         return Err(err);
@@ -582,6 +586,8 @@ mod symlink_tests {
         assert!(read_regular_file_capped(&link.join("f.txt"), 64).is_err());
         assert!(reject_symlink_rel_parents(&dir, Path::new("link/f.txt")).is_err());
         assert!(reject_symlink_rel_parents(&dir, Path::new("missing/nested/f.txt")).is_ok());
+        assert!(write_atomic_nofollow(&real.join("atomic.txt"), b"ok", "atomic").is_ok());
+        assert!(write_atomic_nofollow(&link.join("atomic.txt"), b"bad", "atomic").is_err());
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
