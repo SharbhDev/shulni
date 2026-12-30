@@ -5,7 +5,7 @@
 * **Status:** Active
 * **Date:** `2026-12-30`
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [sn-asset-gen RFC](./rfc-sn-asset-gen.md) | [C23 Backend Design](./c23-backend.md) | [FTLC Lessons Brief](./rfc-ftlc-lessons.md) | [ADR-0009](../adr/0009-oracle-retirement.md) | [ADR-0011](../adr/0011-c23-cpp23-polyglot-backend.md) | [Design Index](./README.md)
+* **References:** [sn-asset-gen RFC](./rfc-sn-asset-gen.md) | [Phase 2A RFC](./rfc-sn-asset-gen-phase2a.md) | [C23 Backend Design](./c23-backend.md) | [FTLC Lessons Brief](./rfc-ftlc-lessons.md) | [ADR-0009](../adr/0009-oracle-retirement.md) | [ADR-0011](../adr/0011-c23-cpp23-polyglot-backend.md) | [Design Index](./README.md)
 
 ---
 

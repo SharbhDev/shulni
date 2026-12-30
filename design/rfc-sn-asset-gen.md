@@ -5,7 +5,7 @@
 * **Status:** Implemented
 * **Date:** `2026-12-29`
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [FTLC Lessons Brief](./rfc-ftlc-lessons.md) | [C23 Backend Design](./c23-backend.md) | [Oracle Retirement Design](./rfc-oracle-retirement.md) | [ADR-0006](../adr/0006-airgap-proximity.md) | [ADR-0009](../adr/0009-oracle-retirement.md) | [ADR-0010 (Superseded)](../adr/0010-c23-backend.md) | [ADR-0011](../adr/0011-c23-cpp23-polyglot-backend.md) | [Architecture](./shulni.md) | [Language Spec](../specs/sn.md) | [Feature Freeze](../features/freeze.md) | [Principles](../principles/README.md) | [Gates Ledger](../.srx/gates.yaml) | [DEFERRED.md](../DEFERRED.md)
+* **References:** [FTLC Lessons Brief](./rfc-ftlc-lessons.md) | [Phase 1.5 Receipt](./rfc-sn-asset-gen-bench.md) | [Phase 2A RFC](./rfc-sn-asset-gen-phase2a.md) | [C23 Backend Design](./c23-backend.md) | [Oracle Retirement Design](./rfc-oracle-retirement.md) | [ADR-0006](../adr/0006-airgap-proximity.md) | [ADR-0009](../adr/0009-oracle-retirement.md) | [ADR-0010 (Superseded)](../adr/0010-c23-backend.md) | [ADR-0011](../adr/0011-c23-cpp23-polyglot-backend.md) | [Architecture](./shulni.md) | [Language Spec](../specs/sn.md) | [Feature Freeze](../features/freeze.md) | [Principles](../principles/README.md) | [Gates Ledger](../.srx/gates.yaml) | [DEFERRED.md](../DEFERRED.md)
 
 ---
 
