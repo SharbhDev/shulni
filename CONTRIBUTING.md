@@ -51,7 +51,6 @@ Read these files before you land work on `origin/main`:
 ## Landing on Main
 
 * Group related hardening commits in one push.
-* Before the next push, wait for `ci.yml` on the current `origin/main` commit to pass.
 * Require all three OS checks, their release checks, and the `Stage 2a==2b==2c 3-OS SHA-256 parity (G8)` check.
 * If CI fails, stop unrelated pushes. Coordinate one recovery push that fixes the failure.
 * Recheck the current `origin/main` commit after each fetch or push race.
