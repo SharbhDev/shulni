@@ -28,7 +28,7 @@
 //! variant, a method call) is not checked.
 
 use super::int_range::{IntVal, bin_val, int_bounds, typed_join};
-use super::{IrTy, IrTypeCtx, infer_ir_expr_ty, is_ir_int};
+use super::{IrTy, IrTypeCtx, SpanKey, infer_ir_expr_ty, is_ir_int, span_key};
 use crate::backend_common::IntBuiltin;
 use crate::frontend::{BinOp, Expr, UnOp};
 use std::collections::BTreeMap;
@@ -48,6 +48,8 @@ pub(super) struct Env<'a> {
     pub(super) scopes: &'a [BTreeMap<String, IrTy>],
     pub(super) bindings: &'a [BTreeMap<String, Binding>],
     pub(super) ty_ctx: &'a IrTypeCtx,
+    /// The value of each walked `if` and `match`, keyed by its span.
+    pub(super) arm_vals: &'a BTreeMap<SpanKey, IntVal>,
 }
 
 impl Env<'_> {
@@ -171,9 +173,9 @@ impl Env<'_> {
                 IntVal::of_ty(self.exact_ty(e)?)
             }
             // Each `if` and `match` branch value is checked at its own sink.
-            Expr::If { .. }
-            | Expr::Match { .. }
-            | Expr::Loop { .. }
+            // The whole value matters when an operator or a `let` reads it.
+            Expr::If { .. } | Expr::Match { .. } => self.arm_vals.get(&span_key(e.span())).cloned(),
+            Expr::Loop { .. }
             | Expr::MethodCall { .. }
             | Expr::Bool(..)
             | Expr::Str(..)
@@ -322,6 +324,7 @@ mod tests {
             scopes: &scopes,
             bindings: &bindings,
             ty_ctx: &ty_ctx,
+            arm_vals: &BTreeMap::new(),
         };
         let span = Span::single(1, 1);
         let x = Expr::Ident("x".to_owned(), span);

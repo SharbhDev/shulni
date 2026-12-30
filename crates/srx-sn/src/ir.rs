@@ -1557,6 +1557,7 @@ pub fn lower_and_check_with_config(
         float_check::FloatCheck {
             ty_ctx: &ty_ctx,
             arm_tys: &mut BTreeMap::new(),
+            arm_vals: BTreeMap::new(),
             file: &module.file,
             fn_name: &c.name,
             ret_ty: &c.ty,
@@ -2432,6 +2433,7 @@ pub fn lower_and_check_with_config(
         let mut fc = float_check::FloatCheck {
             ty_ctx: &ty_ctx,
             arm_tys: &mut arm_tys,
+            arm_vals: BTreeMap::new(),
             file: &module.file,
             fn_name: &f.name,
             ret_ty: &fn_ret_ir,

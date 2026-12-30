@@ -123,6 +123,27 @@ pub(super) fn typed_join(l: &IntVal, r: &IntVal) -> Option<IntVal> {
     }
 }
 
+/// The value of an `if` or `match` that the backends compute in `result_ty`.
+/// Each item of `arms` is the value of one arm, or `None` when the pass does
+/// not know it. Arms that come only from literals give no value, as before.
+/// An unknown arm keeps at least the declared type of the other arms.
+pub(super) fn arm_val(result_ty: &IrTy, arms: &[Option<IntVal>]) -> Option<IntVal> {
+    int_bounds(result_ty)?;
+    let declared = arms
+        .iter()
+        .flatten()
+        .filter_map(|v| v.ty.clone())
+        .reduce(|a, b| crate::backend_common::int_join_ty(&a, &b))?;
+    let Some(known) = arms.iter().map(Option::as_ref).collect::<Option<Vec<_>>>() else {
+        return IntVal::of_ty(declared);
+    };
+    Some(IntVal {
+        lo: known.iter().map(|v| v.lo).min()?,
+        hi: known.iter().map(|v| v.hi).max()?,
+        ty: Some(result_ty.clone()),
+    })
+}
+
 pub(super) fn bin_val(op: BinOp, l: Option<IntVal>, r: Option<IntVal>) -> Option<IntVal> {
     let (l, r) = (l?, r?);
     if let Some(v) = reduced(op, &l, &r) {

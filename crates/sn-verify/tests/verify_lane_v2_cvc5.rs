@@ -2694,15 +2694,15 @@ fn v2_live_solver_c11_arm_ty_i8_shift_and_signed_bitnot_soundness() -> Result<()
         return Ok(());
     };
     let src = "\
-pub fn if_one_exit_i8_bitand_shift_bad(flag: Bool, x: I8, y: I8) -> U64 ! {} {
+pub fn if_one_exit_i8_bitand_shift_bad(flag: Bool, x: I8, y: I8) -> I64 ! {} {
     (if flag { x & y } else { return 0 }) << 8
 }
 
-pub fn if_one_exit_i8_bitand_shift_ok(flag: Bool, x: I8, y: I8) -> U64 ! {} {
+pub fn if_one_exit_i8_bitand_shift_ok(flag: Bool, x: I8, y: I8) -> I64 ! {} {
     (if flag { x & y } else { return 0 }) << 7
 }
 
-pub fn match_single_arm_bitnot_i8_shift_bad(flag: Bool, x: I8) -> U64 ! {} {
+pub fn match_single_arm_bitnot_i8_shift_bad(flag: Bool, x: I8) -> I64 ! {} {
     (match flag { _ => ~x }) << 8
 }
 

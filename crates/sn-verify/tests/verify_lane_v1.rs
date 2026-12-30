@@ -4359,7 +4359,7 @@ pub fn if_bitnot_i8_signed_neg_div(flag: Bool, x: I8) -> U64 ! {} {
     0
 }
 
-pub fn if_one_exit_i8_bitand_shift(flag: Bool, x: I8, y: I8) -> U64 ! {} {
+pub fn if_one_exit_i8_bitand_shift(flag: Bool, x: I8, y: I8) -> I64 ! {} {
     (if flag { x & y } else { return 0 }) << 8
 }
 
@@ -4372,7 +4372,7 @@ pub fn if_narrow_div_u32_gt_max_div(flag: Bool, a: U8, b: U64) -> U64 ! {} requi
     0
 }
 
-pub fn if_one_exit_i8_bitand_shift_safe(flag: Bool, x: I8, y: I8) -> U64 ! {} {
+pub fn if_one_exit_i8_bitand_shift_safe(flag: Bool, x: I8, y: I8) -> I64 ! {} {
     (if flag { x & y } else { return 0 }) << 7
 }
 ";

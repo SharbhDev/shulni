@@ -1276,3 +1276,42 @@ fn an_operand_of_unknown_value_keeps_the_narrowing_check() {
     assert_eq!(codes(&src).len(), 1, "{src}: {:?}", codes(&src));
     assert_ne!(codes(&src), ["IR_INT_NARROW"], "{src}");
 }
+
+/// An `if` or `match` value keeps the declared type of its arm values when an
+/// operator or an unannotated `let` reads it. Both backends compute in that
+/// type, so `check` must report the narrowing before either backend runs.
+#[test]
+fn an_arm_value_keeps_its_declared_type_for_the_narrowing_check() {
+    const SIG: &str = "w: U16, b: U8, c: Bool, o: Option<U16>";
+    for body in [
+        "(if c { w } else { w }) | 1",
+        "1 | (if c { w } else { w })",
+        "(if c { w } else { 0 }) + 1",
+        "(if c { w } else { w }) | (if c { w } else { w })",
+        "~(if c { w } else { w })",
+        "(if c { if c { w } else { w } } else { 0 }) | 1",
+        "(if c {\n        let y = w\n        y\n    } else {\n        0\n    }) | 1",
+        "(if c { w } else { ~3 }) | 1",
+        "(match o {\n        Some(v) => v,\n        None => 0,\n    }) | 1",
+        "let x = if c { w } else { w }\n    x",
+        "let x: U8 = (if c { w } else { w }) | 1\n    x",
+        "return (if c { w } else { w }) | 1",
+    ] {
+        let src = one_fn(&format!("{SIG}) -> U8"), body);
+        assert_eq!(codes(&src), ["IR_INT_NARROW"], "{src}");
+        let wide = one_fn(&format!("{SIG}) -> U16"), &body.replace("x: U8", "x: U16"));
+        assert!(codes(&wide).is_empty(), "{wide}: {:?}", codes(&wide));
+    }
+    for body in [
+        "(if c { b } else { 0 }) | 1",
+        "(if c { b } else { b }) + 1",
+        "(if c { 1 } else { 2 }) | 1",
+        "(if c { w } else { w }) & 255",
+        "if c { w & 255 } else { 0 }",
+        "let x = if c { b } else { b }\n    x",
+        "(match o {\n        Some(v) => v & 255,\n        None => 0,\n    }) & 255",
+    ] {
+        let src = one_fn(&format!("{SIG}) -> U8"), body);
+        assert!(codes(&src).is_empty(), "{src}: {:?}", codes(&src));
+    }
+}

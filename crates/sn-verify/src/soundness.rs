@@ -1410,7 +1410,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             19 => (
                 format!(
-                    "pub fn {fn_name}(flag: Bool, x: I8, y: I8) -> U64 ! {{}} {{\n    (if flag {{ x & y }} else {{ return 0 }}) << 8\n}}\n"
+                    "pub fn {fn_name}(flag: Bool, x: I8, y: I8) -> I64 ! {{}} {{\n    (if flag {{ x & y }} else {{ return 0 }}) << 8\n}}\n"
                 ),
                 CaseKind::BuggyIfOneExitI8BitAndShift,
             ),

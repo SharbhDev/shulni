@@ -38,7 +38,7 @@
 //! conversion gave no diagnostic.
 
 use super::int_narrow::{Binding, Env, Narrowing};
-use super::int_range::IntVal;
+use super::int_range::{IntVal, arm_val};
 use super::{
     IrTy, IrTypeCtx, SpanKey, arm_binding_ty, infer_ir_expr_ty, is_ir_float, is_ir_int,
     is_signed_ir_int, lookup_local_ty, make_diag, span_key,
@@ -56,6 +56,8 @@ pub(super) struct FloatCheck<'a> {
     pub(super) bindings: Vec<BTreeMap<String, Binding>>,
     /// The result type of each `if` and `match`, keyed by its span.
     pub(super) arm_tys: &'a mut BTreeMap<SpanKey, IrTy>,
+    /// The value of each `if` and `match`, for the integer narrowing check.
+    pub(super) arm_vals: BTreeMap<SpanKey, IntVal>,
     pub(super) errs: &'a mut Vec<Diagnostic>,
 }
 
@@ -145,7 +147,27 @@ impl<'a> FloatCheck<'a> {
             scopes: &self.scopes,
             bindings: &self.bindings,
             ty_ctx: self.ty_ctx,
+            arm_vals: &self.arm_vals,
         }
+    }
+
+    /// The value of one arm in the current scope. The outer `None` marks an
+    /// arm that gives no value, such as one that returns.
+    fn tail_val(&self, tail: &Expr) -> Option<Option<IntVal>> {
+        match self.env().int_val(tail) {
+            Some(value) => Some(Some(value)),
+            None => (!matches!(self.ty(tail), IrTy::Unit)).then_some(None),
+        }
+    }
+
+    fn record_arm_val(&mut self, e: &Expr, arms: impl IntoIterator<Item = Option<Option<IntVal>>>) {
+        let arms: Vec<Option<IntVal>> = arms.into_iter().flatten().collect();
+        let key = span_key(e.span());
+        // `result_ty` recorded the type of this `if` or `match` under `key`.
+        match self.arm_tys.get(&key).and_then(|ty| arm_val(ty, &arms)) {
+            Some(v) => self.arm_vals.insert(key, v),
+            None => self.arm_vals.remove(&key),
+        };
     }
 
     fn push_scope(&mut self, scope: BTreeMap<String, IrTy>, bindings: BTreeMap<String, Binding>) {
@@ -406,16 +428,22 @@ impl<'a> FloatCheck<'a> {
     }
 
     /// Walks a block. The tail expression flows into `tail_ty`.
-    fn block(&mut self, stmts: &[Stmt], tail_ty: Option<&IrTy>) {
+    /// Returns the value of the tail, as `tail_val` gives it.
+    fn block(&mut self, stmts: &[Stmt], tail_ty: Option<&IrTy>) -> Option<Option<IntVal>> {
         self.push_scope(BTreeMap::new(), BTreeMap::new());
         let tail_idx = stmts.len().checked_sub(1);
+        let mut value = None;
         for (i, st) in stmts.iter().enumerate() {
             match st {
-                Stmt::Expr(e) if Some(i) == tail_idx => self.expr(e, tail_ty),
+                Stmt::Expr(e) if Some(i) == tail_idx => {
+                    self.expr(e, tail_ty);
+                    value = self.tail_val(e);
+                }
                 _ => self.stmt(st),
             }
         }
         self.pop_scope();
+        value
     }
 
     fn stmt(&mut self, st: &Stmt) {
@@ -470,7 +498,7 @@ impl<'a> FloatCheck<'a> {
             }
             Stmt::While { cond, body, .. } => {
                 self.condition("'while' condition", cond);
-                self.block(body, None);
+                let _ = self.block(body, None);
             }
             Stmt::ForRange {
                 var,
@@ -492,7 +520,7 @@ impl<'a> FloatCheck<'a> {
                     BTreeMap::from([(var.clone(), loop_ty)]),
                     BTreeMap::from([(var.clone(), binding)]),
                 );
-                self.block(body, None);
+                let _ = self.block(body, None);
                 self.pop_scope();
             }
             Stmt::Return { value, .. } => {
@@ -645,17 +673,23 @@ impl<'a> FloatCheck<'a> {
                 } else {
                     self.result_ty(e, expected)
                 };
-                self.block(then_body, result_ty.as_ref());
-                self.block(else_body, result_ty.as_ref());
+                let then_val = self.block(then_body, result_ty.as_ref());
+                let else_val = self.block(else_body, result_ty.as_ref());
+                if !else_body.is_empty() {
+                    self.record_arm_val(e, [then_val, else_val]);
+                }
                 return;
             }
-            Expr::Loop { body, .. } => self.block(body, None),
+            Expr::Loop { body, .. } => {
+                let _ = self.block(body, None);
+            }
             Expr::Match {
                 scrutinee, arms, ..
             } => {
                 self.condition("'match' scrutinee", scrutinee);
                 let result_ty = self.result_ty(e, expected);
-                self.arms(scrutinee, arms, result_ty.as_ref());
+                let arm_vals = self.arms(scrutinee, arms, result_ty.as_ref());
+                self.record_arm_val(e, arm_vals);
                 return;
             }
         }
@@ -708,9 +742,15 @@ impl<'a> FloatCheck<'a> {
         (!matches!(ty, IrTy::Unit)).then_some(ty)
     }
 
-    fn arms(&mut self, scrutinee: &Expr, arms: &[MatchArm], result_ty: Option<&IrTy>) {
+    fn arms(
+        &mut self,
+        scrutinee: &Expr,
+        arms: &[MatchArm],
+        result_ty: Option<&IrTy>,
+    ) -> Vec<Option<Option<IntVal>>> {
         let scrutinee_ty = self.ty(scrutinee);
         let arm_fact = self.env().arm_binding(scrutinee);
+        let mut values = Vec::with_capacity(arms.len());
         for arm in arms {
             let mut scope = BTreeMap::new();
             let mut facts = BTreeMap::new();
@@ -723,8 +763,10 @@ impl<'a> FloatCheck<'a> {
             }
             self.push_scope(scope, facts);
             self.expr(&arm.expr, result_ty);
+            values.push(self.tail_val(&arm.expr));
             self.pop_scope();
         }
+        values
     }
 
     /// The type that argument `idx` of a call to `callee` flows into.
