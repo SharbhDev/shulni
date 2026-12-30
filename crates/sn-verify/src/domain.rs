@@ -1,5 +1,6 @@
 //! Sound `i128` interval, non-zero, difference-bound, and sum-upper-bound domain.
 
+use crate::emitted::{bit_not_ty, bit_ty};
 use srx_sn::frontend::{BinOp, Expr, UnOp};
 use srx_sn::ir::IrTy;
 use std::collections::{BTreeMap, BTreeSet};
@@ -892,7 +893,12 @@ impl RelEnv {
                             Interval::new(0, 1)
                         }
                     }
-                    UnOp::BitNot => Interval::new(0, i128::from(u64::MAX)),
+                    UnOp::BitNot => {
+                        let (u, _) = wrap_interval_64(iv, false);
+                        let max = i128::from(u64::MAX);
+                        let raw = Interval::new(max - u.hi, max - u.lo);
+                        self.fit_bits(raw, expr, consts)
+                    }
                 };
                 (out, None)
             }
@@ -966,15 +972,16 @@ impl RelEnv {
                     BinOp::BitAnd => {
                         let (li_u, _) = wrap_interval_64(li, false);
                         let (ri_u, _) = wrap_interval_64(ri, false);
-                        li_u.iv_bitand(ri_u)
+                        self.fit_bits(li_u.iv_bitand(ri_u), expr, consts)
                     }
                     BinOp::Shl => {
                         let (li_u, _) = wrap_interval_64(li, false);
-                        wrap_interval_64(li_u.iv_shl(ri), false).0
+                        let raw = wrap_interval_64(li_u.iv_shl(ri), false).0;
+                        self.fit_bits(raw, expr, consts)
                     }
                     BinOp::Shr => {
                         let (li_u, _) = wrap_interval_64(li, false);
-                        li_u.iv_shr(ri)
+                        self.fit_bits(li_u.iv_shr(ri), expr, consts)
                     }
                     BinOp::Eq
                     | BinOp::Ne
@@ -984,7 +991,9 @@ impl RelEnv {
                     | BinOp::Ge
                     | BinOp::And
                     | BinOp::Or => Interval::new(0, 1),
-                    BinOp::BitOr | BinOp::BitXor => Interval::new(0, i128::from(u64::MAX)),
+                    BinOp::BitOr | BinOp::BitXor => {
+                        self.fit_bits(Interval::new(0, i128::from(u64::MAX)), expr, consts)
+                    }
                 };
                 if matches!(op, BinOp::Add)
                     && let Some(LinearForm::AddVars(a, b)) = &form
@@ -1072,6 +1081,17 @@ impl RelEnv {
         }
     }
 
+    /// Discards the bits of the bit operation `expr` above the width of its type.
+    /// `raw` holds the 64-bit results.
+    fn fit_bits(&self, raw: Interval, expr: &Expr, consts: &BTreeMap<String, i128>) -> Interval {
+        match self.expr_int_ty(expr, consts) {
+            Some(ty) => wrap_interval_to_ty(raw, &ty).map_or_else(any_int, |(w, _)| w),
+            // Every integer type holds `0..=127`.
+            None if raw.lo >= 0 && raw.hi <= i128::from(i8::MAX) => raw,
+            None => any_int(),
+        }
+    }
+
     fn expr_int_ty(&self, expr: &Expr, consts: &BTreeMap<String, i128>) -> Option<IrTy> {
         match expr {
             Expr::Int(_, _) => Some(IrTy::U64),
@@ -1106,8 +1126,27 @@ impl RelEnv {
                 }
             }
             Expr::Unary {
-                op: UnOp::BitNot, ..
-            } => Some(IrTy::U64),
+                op: UnOp::BitNot,
+                expr: inner,
+                ..
+            } => {
+                let t = self.expr_int_ty(inner, consts)?;
+                Some(bit_not_ty(Some(&t), inner))
+            }
+            Expr::Bin {
+                op: op @ (BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr),
+                lhs,
+                rhs,
+                ..
+            } => {
+                let lt = self.expr_int_ty(lhs, consts)?;
+                // A shift takes its type from the left operand only.
+                let rt = match op {
+                    BinOp::Shl | BinOp::Shr => lt.clone(),
+                    _ => self.expr_int_ty(rhs, consts)?,
+                };
+                Some(bit_ty(*op, Some(&lt), lhs, Some(&rt), rhs))
+            }
             Expr::Bin {
                 op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
                 lhs,
@@ -1229,18 +1268,19 @@ impl RelEnv {
                 .and_then(|p| self.ty_bounds.get(&p))
                 .map(|b| b.lo < 0),
             Expr::Unary { op: UnOp::Neg, .. } => Some(true),
+            Expr::Unary { op: UnOp::Not, .. } => Some(false),
             Expr::Unary {
-                op: UnOp::BitNot | UnOp::Not,
+                op: UnOp::BitNot, ..
+            }
+            | Expr::Bin {
+                op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
                 ..
-            } => Some(false),
+            } => self
+                .expr_int_ty(expr, consts)
+                .map(|t| is_signed_int_ir_ty(&t)),
             Expr::Bin {
                 op:
-                    BinOp::BitAnd
-                    | BinOp::BitOr
-                    | BinOp::BitXor
-                    | BinOp::Shl
-                    | BinOp::Shr
-                    | BinOp::Eq
+                    BinOp::Eq
                     | BinOp::Ne
                     | BinOp::Lt
                     | BinOp::Le
@@ -1678,6 +1718,11 @@ pub fn expr_to_path(expr: &Expr) -> Option<String> {
     }
 }
 
+/// An interval that holds every value of every integer type.
+fn any_int() -> Interval {
+    Interval::new(i128::from(i64::MIN), i128::from(u64::MAX))
+}
+
 #[cfg(test)]
 mod soundness_tests {
     use super::*;
@@ -1700,7 +1745,7 @@ mod soundness_tests {
     }
 
     #[test]
-    fn eval_interval_signed_shl_matches_u64_backend_semantics() {
+    fn eval_interval_signed_shl_keeps_the_signed_type() {
         let mut env = RelEnv::default();
         let i64_iv = Interval::new(i128::from(i64::MIN), i128::from(i64::MAX));
         env.set_ty_bound("x", i64_iv);
@@ -1713,11 +1758,11 @@ mod soundness_tests {
             span: sp,
         };
         let (iv, _) = env.eval_interval(&expr, &BTreeMap::new());
-        let expected = i128::from((-4_i64 as u64).wrapping_shl(1));
-        assert!(iv.contains(expected), "expected {expected} in {iv:?}");
+        // `Backend Tier 1` gives `x << 1` the type of `x`, so `-4 << 1` is `-8`.
+        assert!(iv.contains(-8), "expected -8 in {iv:?}");
         assert!(
-            !iv.contains(-8),
-            "unsigned 64-bit shift must not contain -8: {iv:?}"
+            !iv.contains(i128::from((-4_i64 as u64).wrapping_shl(1))),
+            "an `I64` shift has no value above `i64::MAX`: {iv:?}"
         );
     }
 }

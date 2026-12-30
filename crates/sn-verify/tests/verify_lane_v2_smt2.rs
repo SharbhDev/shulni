@@ -740,7 +740,7 @@ pub fn bug_if_ite_untyped_u8_trunc_div(flag: Bool, a: U8, b: U64) -> U64 ! {} re
 }
 
 #[test]
-fn emit_smt2_array_of_if_i8_add_uses_64bit_elem_and_const_array_ty() -> Result<(), String> {
+fn emit_smt2_array_of_if_i8_add_uses_16bit_elem_and_const_array_ty() -> Result<(), String> {
     let src = "\
 const C_I8: I8 = 100
 
@@ -767,13 +767,14 @@ pub fn arr_const_i8_shift(s: U64) -> U64 ! {} requires s == 16 {
         .ok_or("missing DivZero for buggy_arr_if_i8_add_div")?;
     assert_valid_smt2(&div.script);
     assert!(
-        div.script.contains("arr_elem") && div.script.contains("(_ BitVec 64)"),
-        "expected 64-bit arr_elem declaration for [I64; 1]:\n{}",
+        div.script
+            .contains("(declare-const sn_arr_elem_0 (_ BitVec 16))"),
+        "expected 16-bit arr_elem declaration for [I16; 1]:\n{}",
         div.script
     );
     assert!(
         !div.script
-            .contains("(declare-const arr_elem__v0 (_ BitVec 8))"),
+            .contains("(declare-const sn_arr_elem_0 (_ BitVec 8))"),
         "must not narrow if-I8-U8-add array element to 8-bit:\n{}",
         div.script
     );

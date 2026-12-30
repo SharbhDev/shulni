@@ -943,7 +943,14 @@ pub fn bitnot_u8_gt_255_trap(x: U8) -> U64 ! {} {
     0
 }
 
-pub fn bitnot_u8_eq_zero_trap(x: U8) -> U64 ! {} requires x == 255 {
+pub fn bitnot_u8_eq_255_trap(x: U8) -> U64 ! {} {
+    if ~x == 255 {
+        return 10 / 0
+    }
+    0
+}
+
+pub fn bitnot_u8_eq_zero_trap(x: U8) -> U64 ! {} requires x == 254 {
     if ~x == 0 {
         return 0
     }
@@ -964,7 +971,15 @@ pub fn bitnot_u64_not_negative(x: U64) -> U64 ! {} {
     };
     let rep = verify_source("bitnot_v2.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
 
-    for name in ["bitnot_u8_gt_255_trap", "bitnot_u8_eq_zero_trap"] {
+    let gt = rep
+        .find_fn("bitnot_u8_gt_255_trap")
+        .ok_or("missing bitnot_u8_gt_255_trap")?;
+    assert_eq!(
+        gt.verdict,
+        VerifyVerdict::Proved,
+        "`~x` is a `U8`, so it cannot exceed 255: {gt:#?}"
+    );
+    for name in ["bitnot_u8_eq_255_trap", "bitnot_u8_eq_zero_trap"] {
         let fn_rep = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
         assert_eq!(
             fn_rep.verdict,
@@ -1005,7 +1020,7 @@ pub fn bitnot_u64_not_negative(x: U64) -> U64 ! {} {
         "expected zero_extend 56 + bvnot in bitnot_u8_gt_255_trap SMT2: {gt_obls:#?}"
     );
 
-    for name in ["bitnot_u8_gt_255_trap", "bitnot_u8_eq_zero_trap"] {
+    for name in ["bitnot_u8_eq_255_trap", "bitnot_u8_eq_zero_trap"] {
         let obls: Vec<_> = smt
             .obligations
             .iter()
@@ -1325,10 +1340,10 @@ pub fn index_assign_i64_div_neg_one_trap(a: &mut [I64; 4]) -> Unit ! {} {
     a[0] /= -1
 }
 
-pub fn mixed_div_assign_zero_trap(u: U64, s: I64) -> U64 ! {} {
-    if u >= 10 && s == 2 {
-        u /= s
-        return 100 / u
+pub fn mixed_div_assign_zero_trap(s: I64, u: U32) -> I64 ! {} {
+    if s < 0 && u == 2 {
+        s /= u
+        return 100 / s
     }
     0
 }
@@ -4133,7 +4148,12 @@ pub fn buggy_arr_if_i8_add_div(flag: Bool, x: I8, y: U8) -> I64 ! {} {
     1
 }
 
-pub fn safe_arr_if_i8_shift(flag: Bool, x: I8, y: I8, s: U64) -> U64 ! {} requires s == 16 {
+pub fn buggy_arr_if_i8_shift(flag: Bool, x: I8, y: I8, s: U64) -> U64 ! {} requires s == 16 {
+    let arr = [if flag { x } else { y }]
+    arr[0] >> s
+}
+
+pub fn safe_arr_if_i8_shift(flag: Bool, x: I8, y: I8, s: U64) -> U64 ! {} requires s == 7 {
     let arr = [if flag { x } else { y }]
     arr[0] >> s
 }
@@ -4175,6 +4195,15 @@ pub fn buggy_mut_ref_u8_assign_if_wrap_div(x: &mut U8, k: U64, flag: Bool) -> U6
         "expected V2 to prove safe_arr_if_i8_shift, got {arr_shift:#?}"
     );
 
+    let arr_wide = rep_v2
+        .find_fn("buggy_arr_if_i8_shift")
+        .ok_or("missing buggy_arr_if_i8_shift")?;
+    assert_eq!(
+        arr_wide.verdict,
+        VerifyVerdict::Refuted,
+        "the array element is an `I8`, got {arr_wide:#?}"
+    );
+
     let mut_ref_v2 = rep_v2
         .find_fn("buggy_mut_ref_u8_assign_if_wrap_div")
         .ok_or("missing buggy_mut_ref_u8_assign_if_wrap_div in v2")?;
@@ -4205,7 +4234,11 @@ pub fn i8_div_min_bad(a: I8, b: I8) -> I8 ! {} requires b != 0 {
     a / b
 }
 
-pub fn i8_rem_min_ok(a: I8, b: I8) -> I8 ! {} requires b != 0 {
+pub fn i8_rem_min_bad(a: I8, b: I8) -> I8 ! {} requires b != 0 {
+    a % b
+}
+
+pub fn i8_rem_min_ok(a: I8, b: I8) -> I8 ! {} requires b != 0 && a > -128 {
     a % b
 }
 
@@ -4224,7 +4257,7 @@ pub fn as_u8_wrap_zero_div(k: U64) -> U64 ! {} requires k > 4096 && k < 10000 &&
         );
     }
 
-    for name in ["i8_div_min_bad", "as_u8_wrap_zero_div"] {
+    for name in ["i8_div_min_bad", "i8_rem_min_bad", "as_u8_wrap_zero_div"] {
         let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
         assert_eq!(
             f.verdict,

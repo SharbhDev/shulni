@@ -56,3 +56,7 @@ undocumented_unsafe_blocks = "deny"
 [[test]]
 name = "verify_nested_value_types"
 required-features = ["in-process-oracle"]
+
+[[test]]
+name = "verify_compiler_widths"
+required-features = ["in-process-oracle"]

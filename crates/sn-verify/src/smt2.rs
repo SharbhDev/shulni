@@ -14,11 +14,11 @@ use crate::domain::{
     IntBuiltin, arith_int_ty, expr_to_path, int_builtin_ret_ty, is_int_ir_ty, is_int_literal_expr,
     is_signed_int_ir_ty, parse_int_builtin,
 };
+use crate::emitted::{bit_not_ty, bit_ty};
 use crate::json_escape;
-use crate::nested::{enclosing_arm_tys, is_nested, nested_tys};
 use crate::scrub::scrub_secret_text;
-use srx_sn::frontend::{BinOp, Diagnostic, Expr, MatchArm, Stmt, UnOp};
-use srx_sn::ir::{ContractKind, FnIr, IrTy, ModuleIr, TargetProfile};
+use srx_sn::frontend::{BinOp, Diagnostic, Expr, Span, Stmt, UnOp};
+use srx_sn::ir::{ContractKind, FnIr, IrTy, ModuleIr, TargetProfile, span_key};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -552,19 +552,25 @@ impl<'a> SmtEmitter<'a> {
                 op: UnOp::BitNot,
                 expr: inner,
                 ..
-            } if is_nested(&ctx.var_tys) => self.resolve_expr_ty(ctx, inner),
-            Expr::Unary {
-                op: UnOp::BitNot, ..
-            } => Some(IrTy::U64),
+            } => {
+                let ty = self.resolve_expr_ty(ctx, inner);
+                Some(bit_not_ty(ty.as_ref(), inner))
+            }
             Expr::Bin {
-                op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
+                op: op @ (BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr),
                 lhs,
+                rhs,
                 ..
-            } if is_nested(&ctx.var_tys) => self.resolve_expr_ty(ctx, lhs),
-            Expr::Bin {
-                op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
-                ..
-            } => Some(IrTy::U64),
+            } => {
+                let ty_of = |e: &Expr| self.resolve_expr_ty(ctx, e);
+                Some(bit_ty(
+                    *op,
+                    ty_of(lhs).as_ref(),
+                    lhs,
+                    ty_of(rhs).as_ref(),
+                    rhs,
+                ))
+            }
             Expr::Bin {
                 op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
                 lhs,
@@ -598,88 +604,12 @@ impl<'a> SmtEmitter<'a> {
                     | BinOp::Or,
                 ..
             } => Some(IrTy::Bool),
-            Expr::If {
-                then_body,
-                else_body,
-                ..
-            } => {
-                if else_body.is_empty() {
-                    return None;
-                }
-                let is_exit = |body: &[Stmt]| {
-                    matches!(
-                        body.last(),
-                        Some(Stmt::Return { .. } | Stmt::Break(_) | Stmt::Continue(_))
-                    )
-                };
-                let tail_ty = |body: &[Stmt]| -> Option<IrTy> {
-                    let Stmt::Expr(e) = body.last()? else {
-                        return None;
-                    };
-                    if body.len() == 1 {
-                        return self
-                            .resolve_arm_ty(&self.enclosing_arm_ctx(ctx, std::iter::empty()), e);
-                    }
-                    let mut arm_ctx = ctx.clone();
-                    for stmt in &body[..body.len() - 1] {
-                        if let Stmt::Let {
-                            name, ty, value, ..
-                        } = stmt
-                        {
-                            let let_ty = ty
-                                .as_ref()
-                                .map(IrTy::from_surface)
-                                .or_else(|| self.resolve_expr_ty(&arm_ctx, value));
-                            let fallback_sort = let_ty
-                                .is_none()
-                                .then(|| self.infer_expr_sort(&arm_ctx, value))
-                                .flatten();
-                            arm_ctx.remove_prefix(name);
-                            arm_ctx.shadowed_names.insert(name.clone());
-                            if let Some(t) = let_ty {
-                                arm_ctx.var_tys.insert(name.clone(), t.clone());
-                                if let Some(sort) = SmtSort::from_ir_ty(unwrap_ref_ty(&t)) {
-                                    arm_ctx.ssa.insert(name.clone(), (name.clone(), sort));
-                                }
-                            } else if let Some(sort) = fallback_sort {
-                                arm_ctx.ssa.insert(name.clone(), (name.clone(), sort));
-                            }
-                        }
-                    }
-                    arm_ctx.var_tys = nested_tys(&arm_ctx.var_tys);
-                    self.resolve_arm_ty(&arm_ctx, e)
-                };
-                match (is_exit(then_body), is_exit(else_body)) {
-                    (true, true) => None,
-                    (true, false) => tail_ty(else_body),
-                    (false, true) => tail_ty(then_body),
-                    (false, false) => {
-                        let tt = tail_ty(then_body)?;
-                        let et = tail_ty(else_body)?;
-                        unify_ref_or_int_ty(tt, et)
-                    }
-                }
-            }
-            Expr::Match {
-                scrutinee, arms, ..
-            } => {
-                if arms.is_empty() {
-                    return None;
-                }
-                let scrut_ty = self.resolve_expr_ty(ctx, scrutinee);
-                let mut acc: Option<IrTy> = None;
-                for (idx, arm) in arms.iter().enumerate() {
-                    let arm_ctx = self.match_arm_ctx(ctx, scrut_ty.as_ref(), arm);
-                    let arm_ty = self.resolve_arm_ty(&arm_ctx, &arm.expr);
-                    acc = if idx == 0 {
-                        arm_ty
-                    } else {
-                        unify_ref_or_int_ty(acc?, arm_ty?)
-                    };
-                    acc.as_ref()?;
-                }
-                acc
-            }
+            Expr::Match { span, .. } | Expr::If { span, .. } => self
+                .func
+                .arm_tys
+                .get(&span_key(*span))
+                .filter(|t| !matches!(t, IrTy::Unit))
+                .cloned(),
             Expr::MethodCall {
                 receiver, method, ..
             } => {
@@ -699,12 +629,10 @@ impl<'a> SmtEmitter<'a> {
             Expr::StructLit { name, .. } => Some(IrTy::Named(name.clone())),
             Expr::ArrayLit(items, _) => items
                 .first()
-                .and_then(|e| {
-                    self.resolve_expr_ty(&self.enclosing_arm_ctx(ctx, std::iter::empty()), e)
-                })
+                .and_then(|e| self.resolve_expr_ty(ctx, e))
                 .map(|el| IrTy::Array(Box::new(el), items.len())),
             Expr::ArrayRepeat { value, len, .. } => self
-                .resolve_expr_ty(&self.enclosing_arm_ctx(ctx, std::iter::empty()), value)
+                .resolve_expr_ty(ctx, value)
                 .map(|el| IrTy::Array(Box::new(el), *len)),
             Expr::Index { target, .. } => {
                 let tgt = self.resolve_expr_ty(ctx, target)?;
@@ -744,70 +672,6 @@ impl<'a> SmtEmitter<'a> {
                 _ => None,
             },
             _ => None,
-        }
-    }
-
-    fn resolve_c11_raw_ty(&self, ctx: &FnCtx, expr: &Expr) -> Option<IrTy> {
-        match expr {
-            Expr::Unary {
-                op: UnOp::BitNot,
-                expr: inner,
-                ..
-            } => self.resolve_c11_raw_ty(ctx, inner),
-            Expr::Bin {
-                op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
-                lhs,
-                rhs,
-                ..
-            } => {
-                let lt = self.resolve_c11_raw_ty(ctx, lhs)?;
-                let rt = self.resolve_c11_raw_ty(ctx, rhs)?;
-                let lt_u = unwrap_ref_ty(&lt);
-                let rt_u = unwrap_ref_ty(&rt);
-                if is_int_ir_ty(lt_u) && is_int_ir_ty(rt_u) {
-                    Some(arith_int_ty(
-                        lt_u,
-                        is_int_literal_expr(lhs),
-                        rt_u,
-                        is_int_literal_expr(rhs),
-                    ))
-                } else {
-                    unify_ref_or_int_ty(lt, rt)
-                }
-            }
-            Expr::Bin {
-                op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
-                lhs,
-                rhs,
-                ..
-            } => {
-                let lt = self.resolve_c11_raw_ty(ctx, lhs);
-                if matches!(lt, Some(IrTy::Unit)) {
-                    self.resolve_c11_raw_ty(ctx, rhs)
-                } else {
-                    lt
-                }
-            }
-            _ => self.resolve_expr_ty(ctx, expr),
-        }
-    }
-
-    fn resolve_arm_ty(&self, ctx: &FnCtx, expr: &Expr) -> Option<IrTy> {
-        let ty = self.resolve_c11_raw_ty(ctx, expr)?;
-        let is_wide_op = matches!(
-            expr,
-            Expr::Bin {
-                op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
-                ..
-            } | Expr::Unary {
-                op: UnOp::BitNot,
-                ..
-            }
-        );
-        if is_wide_op && matches!(unwrap_ref_ty(&ty), IrTy::U8 | IrTy::U16 | IrTy::U32) {
-            Some(IrTy::U64)
-        } else {
-            Some(ty)
         }
     }
 
@@ -896,22 +760,18 @@ impl<'a> SmtEmitter<'a> {
                     })
                 }
             }
-            Expr::Try(_, _) => self
-                .resolve_expr_ty(ctx, expr)
-                .and_then(|t| SmtSort::from_ir_ty(unwrap_ref_ty(&t))),
-            Expr::Unary {
+            Expr::Try(_, _)
+            | Expr::Match { .. }
+            | Expr::If { .. }
+            | Expr::Unary {
                 op: UnOp::BitNot, ..
-            } => Some(SmtSort::Bv {
-                bits: 64,
-                signed: false,
-            }),
-            Expr::Bin {
+            }
+            | Expr::Bin {
                 op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
                 ..
-            } => Some(SmtSort::Bv {
-                bits: 64,
-                signed: false,
-            }),
+            } => self
+                .resolve_expr_ty(ctx, expr)
+                .and_then(|t| SmtSort::from_ir_ty(unwrap_ref_ty(&t))),
             Expr::Bin {
                 op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
                 lhs,
@@ -944,173 +804,7 @@ impl<'a> SmtEmitter<'a> {
                     _ => None,
                 }
             }
-            Expr::If {
-                then_body,
-                else_body,
-                ..
-            } => {
-                if else_body.is_empty() {
-                    return None;
-                }
-                let is_exit = |body: &[Stmt]| {
-                    matches!(
-                        body.last(),
-                        Some(Stmt::Return { .. } | Stmt::Break(_) | Stmt::Continue(_))
-                    )
-                };
-                let tail_sort = |body: &[Stmt]| -> Option<SmtSort> {
-                    let Stmt::Expr(e) = body.last()? else {
-                        return None;
-                    };
-                    if body.len() == 1 {
-                        return self
-                            .infer_arm_sort(&self.enclosing_arm_ctx(ctx, std::iter::empty()), e);
-                    }
-                    let mut arm_ctx = ctx.clone();
-                    for stmt in &body[..body.len() - 1] {
-                        if let Stmt::Let {
-                            name, ty, value, ..
-                        } = stmt
-                        {
-                            let let_ty = ty
-                                .as_ref()
-                                .map(IrTy::from_surface)
-                                .or_else(|| self.resolve_expr_ty(&arm_ctx, value));
-                            let fallback_sort = let_ty
-                                .is_none()
-                                .then(|| self.infer_expr_sort(&arm_ctx, value))
-                                .flatten();
-                            arm_ctx.remove_prefix(name);
-                            arm_ctx.shadowed_names.insert(name.clone());
-                            if let Some(t) = let_ty {
-                                arm_ctx.var_tys.insert(name.clone(), t.clone());
-                                if let Some(sort) = SmtSort::from_ir_ty(unwrap_ref_ty(&t)) {
-                                    arm_ctx.ssa.insert(name.clone(), (name.clone(), sort));
-                                }
-                            } else if let Some(sort) = fallback_sort {
-                                arm_ctx.ssa.insert(name.clone(), (name.clone(), sort));
-                            }
-                        }
-                    }
-                    arm_ctx.var_tys = nested_tys(&arm_ctx.var_tys);
-                    self.infer_arm_sort(&arm_ctx, e)
-                };
-                match (is_exit(then_body), is_exit(else_body)) {
-                    (true, true) => None,
-                    (true, false) => tail_sort(else_body),
-                    (false, true) => tail_sort(then_body),
-                    (false, false) => unify_smt_sorts(tail_sort(then_body), tail_sort(else_body)),
-                }
-            }
-            Expr::Match {
-                scrutinee, arms, ..
-            } => {
-                if arms.is_empty() {
-                    return None;
-                }
-                let scrut_ty = self.resolve_expr_ty(ctx, scrutinee);
-                let mut acc: Option<SmtSort> = None;
-                for (idx, arm) in arms.iter().enumerate() {
-                    let arm_ctx = self.match_arm_ctx(ctx, scrut_ty.as_ref(), arm);
-                    let arm_sort = self.infer_arm_sort(&arm_ctx, &arm.expr);
-                    acc = if idx == 0 {
-                        arm_sort
-                    } else {
-                        unify_smt_sorts(acc, arm_sort)
-                    };
-                    acc?;
-                }
-                acc
-            }
             _ => None,
-        }
-    }
-
-    fn infer_c11_raw_sort(&self, ctx: &FnCtx, expr: &Expr) -> Option<SmtSort> {
-        match expr {
-            Expr::Unary {
-                op: UnOp::BitNot,
-                expr: inner,
-                ..
-            } => self.infer_c11_raw_sort(ctx, inner),
-            Expr::Bin {
-                op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
-                lhs,
-                rhs,
-                ..
-            } => {
-                let ls = self.infer_c11_raw_sort(ctx, lhs)?;
-                let rs = self.infer_c11_raw_sort(ctx, rhs)?;
-                arith_bv_sort(ls, is_int_literal_expr(lhs), rs, is_int_literal_expr(rhs))
-            }
-            Expr::Bin {
-                op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
-                lhs,
-                ..
-            } => self.infer_c11_raw_sort(ctx, lhs),
-            _ => self.infer_expr_sort(ctx, expr),
-        }
-    }
-
-    /// The context the emitter types an arm value in. See [`enclosing_arm_tys`].
-    fn enclosing_arm_ctx<'n>(&self, ctx: &FnCtx, bound: impl Iterator<Item = &'n str>) -> FnCtx {
-        let mut arm_ctx = ctx.clone();
-        let is_local = |n: &str| ctx.ssa.contains_key(n) || ctx.shadowed_names.contains(n);
-        for (name, ty) in enclosing_arm_tys(self.module, &ctx.var_tys, is_local, bound) {
-            if ctx.var_tys.contains_key(&name) || ctx.ssa.contains_key(&name) {
-                continue;
-            }
-            if let Some(sort) = SmtSort::from_ir_ty(&ty) {
-                arm_ctx.ssa.insert(name.clone(), (name.clone(), sort));
-            }
-            arm_ctx.var_tys.insert(name, ty);
-        }
-        arm_ctx
-    }
-
-    /// The context the emitter types one `match` arm value in.
-    fn match_arm_ctx(&self, ctx: &FnCtx, scrut_ty: Option<&IrTy>, arm: &MatchArm) -> FnCtx {
-        match &arm.binding {
-            Some(b)
-                if !is_nested(&ctx.var_tys) || matches!(&arm.expr, Expr::Ident(n, _) if n == b) =>
-            {
-                let mut arm_ctx = ctx.clone();
-                arm_ctx.var_tys = nested_tys(&ctx.var_tys);
-                arm_ctx.remove_prefix(b);
-                arm_ctx.shadowed_names.insert(b.clone());
-                if let Some(b_ty) =
-                    scrut_ty.and_then(|st| match_arm_binding_ty(self.module, st, arm))
-                {
-                    if let Some(sort) = SmtSort::from_ir_ty(unwrap_ref_ty(&b_ty)) {
-                        arm_ctx.ssa.insert(b.clone(), (b.clone(), sort));
-                    }
-                    arm_ctx.var_tys.insert(b.clone(), b_ty);
-                }
-                arm_ctx
-            }
-            binding => self.enclosing_arm_ctx(ctx, binding.iter().map(String::as_str)),
-        }
-    }
-
-    fn infer_arm_sort(&self, ctx: &FnCtx, expr: &Expr) -> Option<SmtSort> {
-        let sort = self.infer_c11_raw_sort(ctx, expr)?;
-        let is_wide_op = matches!(
-            expr,
-            Expr::Bin {
-                op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
-                ..
-            } | Expr::Unary {
-                op: UnOp::BitNot,
-                ..
-            }
-        );
-        if is_wide_op && matches!(sort, SmtSort::Bv { bits, signed: false } if bits <= 32) {
-            Some(SmtSort::Bv {
-                bits: 64,
-                signed: false,
-            })
-        } else {
-            Some(sort)
         }
     }
 
@@ -1342,9 +1036,14 @@ impl<'a> SmtEmitter<'a> {
                             signed: false,
                         };
                         let coerced = coerce_term_to_sort(&t, target)?;
+                        let (term, sort) = truncate_term(
+                            format!("(bvnot {coerced})"),
+                            self.resolve_expr_ty(ctx, expr),
+                            target,
+                        );
                         Some(EncTerm {
-                            expr: format!("(bvnot {coerced})"),
-                            sort: target,
+                            expr: term,
+                            sort,
                             is_lit: None,
                         })
                     }
@@ -1403,15 +1102,22 @@ impl<'a> SmtEmitter<'a> {
                     _ => unify_bv_pair(&lt, &rt)?,
                 };
                 let signed = matches!(common_sort, SmtSort::Bv { signed: true, .. });
+                let bit_res = matches!(
+                    op,
+                    BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr
+                )
+                .then(|| self.resolve_expr_ty(ctx, expr))
+                .flatten();
+                let bits_of = |term: String| truncate_term(term, bit_res.clone(), common_sort);
                 let (expr, sort) = match op {
                     BinOp::Add => (format!("(bvadd {le} {re})"), common_sort),
                     BinOp::Sub => (format!("(bvsub {le} {re})"), common_sort),
                     BinOp::Mul => (format!("(bvmul {le} {re})"), common_sort),
-                    BinOp::BitAnd => (format!("(bvand {le} {re})"), common_sort),
-                    BinOp::BitOr => (format!("(bvor {le} {re})"), common_sort),
-                    BinOp::BitXor => (format!("(bvxor {le} {re})"), common_sort),
-                    BinOp::Shl => (format!("(bvshl {le} {re})"), common_sort),
-                    BinOp::Shr => (format!("(bvlshr {le} {re})"), common_sort),
+                    BinOp::BitAnd => bits_of(format!("(bvand {le} {re})")),
+                    BinOp::BitOr => bits_of(format!("(bvor {le} {re})")),
+                    BinOp::BitXor => bits_of(format!("(bvxor {le} {re})")),
+                    BinOp::Shl => bits_of(format!("(bvshl {le} {re})")),
+                    BinOp::Shr => bits_of(format!("(bvlshr {le} {re})")),
                     BinOp::Div => {
                         let s = if signed { "bvsdiv" } else { "bvudiv" };
                         (format!("({s} {le} {re})"), common_sort)
@@ -1541,9 +1247,10 @@ impl<'a> SmtEmitter<'a> {
         lhs: &Expr,
         rhs: &Expr,
         is_div: bool,
-        line: usize,
-        col: usize,
+        compound: bool,
+        span: Span,
     ) {
+        let (line, col) = (span.line, span.col);
         if !self.should_emit(ObligationKind::DivZero, line, col) {
             return;
         }
@@ -1555,34 +1262,31 @@ impl<'a> SmtEmitter<'a> {
             self.record_skipped(ObligationKind::DivZero, line, col);
             return;
         };
-        let pair = if is_div {
-            let w_sort = self
-                .resolve_expr_ty(
-                    ctx,
-                    &Expr::Bin {
-                        op: BinOp::Div,
-                        lhs: Box::new(lhs.clone()),
-                        rhs: Box::new(rhs.clone()),
-                        span: lhs.span(),
-                    },
+        let op = if is_div { BinOp::Div } else { BinOp::Rem };
+        let w_sort = self
+            .resolve_expr_ty(
+                ctx,
+                &Expr::Bin {
+                    op,
+                    lhs: Box::new(lhs.clone()),
+                    rhs: Box::new(rhs.clone()),
+                    span: lhs.span(),
+                },
+            )
+            .and_then(|t| SmtSort::from_ir_ty(unwrap_ref_ty(&t)))
+            .or_else(|| {
+                arith_bv_sort(
+                    lt.sort,
+                    is_int_literal_expr(lhs),
+                    rt.sort,
+                    is_int_literal_expr(rhs),
                 )
-                .and_then(|t| SmtSort::from_ir_ty(unwrap_ref_ty(&t)))
-                .or_else(|| {
-                    arith_bv_sort(
-                        lt.sort,
-                        is_int_literal_expr(lhs),
-                        rt.sort,
-                        is_int_literal_expr(rhs),
-                    )
-                });
-            w_sort.and_then(|target| {
-                let le = coerce_term_to_sort(&lt, target)?;
-                let re = coerce_term_to_sort(&rt, target)?;
-                Some((le, re, target))
-            })
-        } else {
-            promote_bv_pair_64(&lt, &rt, false)
-        };
+            });
+        let pair = w_sort.and_then(|target| {
+            let le = coerce_term_to_sort(&lt, target)?;
+            let re = coerce_term_to_sort(&rt, target)?;
+            Some((le, re, target))
+        });
         let Some((le, re, common_sort)) = pair else {
             self.record_skipped(ObligationKind::DivZero, line, col);
             return;
@@ -1598,6 +1302,28 @@ impl<'a> SmtEmitter<'a> {
             format!("(or (= {re} {zero}) (and (= {le} {min_bv}) (= {re} {neg_one})))")
         } else {
             format!("(= {re} {zero})")
+        };
+        // `/=` also traps when the place cannot hold the quotient.
+        let place = compound
+            .then(|| self.resolve_expr_ty(ctx, lhs))
+            .flatten()
+            .and_then(|t| SmtSort::from_ir_ty(unwrap_ref_ty(&t)));
+        let neg = match place {
+            Some(SmtSort::Bv {
+                bits: place_bits,
+                signed: place_signed,
+            }) if is_div && signed && (place_bits < bits || !place_signed) => {
+                let q = format!("(bvsdiv {le} {re})");
+                let escapes = if place_signed {
+                    let lo = bv_lit_i128(-(1_i128 << (place_bits - 1)), bits);
+                    let hi = bv_lit_i128((1_i128 << (place_bits - 1)) - 1, bits);
+                    format!("(or (bvslt {q} {lo}) (bvsgt {q} {hi}))")
+                } else {
+                    format!("(bvslt {q} {zero})")
+                };
+                format!("(or {neg} {escapes})")
+            }
+            _ => neg,
         };
         self.emit_query(ctx, ObligationKind::DivZero, line, col, &neg);
     }
@@ -1760,7 +1486,7 @@ impl<'a> SmtEmitter<'a> {
                     }
                     BinOp::Div | BinOp::Rem => {
                         self.walk_expr(ctx, rhs);
-                        self.emit_div(ctx, lhs, rhs, *op == BinOp::Div, span.line, span.col);
+                        self.emit_div(ctx, lhs, rhs, *op == BinOp::Div, false, *span);
                     }
                     BinOp::Shl | BinOp::Shr => {
                         self.walk_expr(ctx, rhs);
@@ -1998,8 +1724,8 @@ impl<'a> SmtEmitter<'a> {
                                     &lhs_expr,
                                     value,
                                     bop == BinOp::Div,
-                                    span.line,
-                                    span.col,
+                                    true,
+                                    *span,
                                 );
                             }
                             BinOp::Shl | BinOp::Shr => {
@@ -2072,8 +1798,8 @@ impl<'a> SmtEmitter<'a> {
                                     &lhs_elem,
                                     value,
                                     bop == BinOp::Div,
-                                    span.line,
-                                    span.col,
+                                    true,
+                                    *span,
                                 );
                             }
                             BinOp::Shl | BinOp::Shr => {
@@ -2454,84 +2180,6 @@ fn arith_bv_sort(ls: SmtSort, l_lit: bool, rs: SmtSort, r_lit: bool) -> Option<S
     SmtSort::from_ir_ty(&arith_int_ty(&lt, l_lit, &rt, r_lit))
 }
 
-fn unify_ref_or_int_ty(a: IrTy, b: IrTy) -> Option<IrTy> {
-    if let (
-        IrTy::Ref {
-            is_mut: am,
-            inner: ai,
-        },
-        IrTy::Ref {
-            is_mut: bm,
-            inner: bi,
-        },
-    ) = (&a, &b)
-    {
-        return (ai == bi).then(|| IrTy::Ref {
-            is_mut: *am && *bm,
-            inner: ai.clone(),
-        });
-    }
-    if matches!(a, IrTy::Ref { .. }) || matches!(b, IrTy::Ref { .. }) {
-        return None;
-    }
-    if matches!(a, IrTy::Unit) {
-        return Some(b);
-    }
-    if matches!(b, IrTy::Unit) {
-        return Some(a);
-    }
-    let is_int = |t: &IrTy| {
-        matches!(
-            t,
-            IrTy::U8
-                | IrTy::U16
-                | IrTy::U32
-                | IrTy::U64
-                | IrTy::I8
-                | IrTy::I16
-                | IrTy::I32
-                | IrTy::I64
-        )
-    };
-    let is_signed = |t: &IrTy| matches!(t, IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64);
-    if is_int(&a) && is_int(&b) {
-        if is_signed(&a) || is_signed(&b) {
-            return Some(IrTy::I64);
-        }
-        return Some(a);
-    }
-    (a == b).then_some(a)
-}
-
-fn unify_smt_sorts(a: Option<SmtSort>, b: Option<SmtSort>) -> Option<SmtSort> {
-    let (Some(sa), Some(sb)) = (a, b) else {
-        return None;
-    };
-    match (sa, sb) {
-        (SmtSort::Bool, SmtSort::Bool) => Some(SmtSort::Bool),
-        (
-            SmtSort::Bv {
-                bits: ab,
-                signed: as_,
-            },
-            SmtSort::Bv { signed: bs, .. },
-        ) => {
-            if as_ || bs {
-                Some(SmtSort::Bv {
-                    bits: 64,
-                    signed: true,
-                })
-            } else {
-                Some(SmtSort::Bv {
-                    bits: ab,
-                    signed: false,
-                })
-            }
-        }
-        _ => None,
-    }
-}
-
 fn unify_bv_pair(lt: &EncTerm, rt: &EncTerm) -> Option<(String, String, SmtSort)> {
     let SmtSort::Bv {
         bits: lb,
@@ -2863,6 +2511,17 @@ pub fn write_smt2_report(report: &Smt2EmitReport, out_dir: &Path) -> Result<Vec<
     }
     written.sort();
     Ok(written)
+}
+
+/// Discards the bits of a bit operation above the width of its type `ty`.
+fn truncate_term(term: String, ty: Option<IrTy>, sort: SmtSort) -> (String, SmtSort) {
+    match ty.and_then(|t| SmtSort::from_ir_ty(&t)) {
+        Some(narrow @ SmtSort::Bv { bits, .. }) if bits < 64 => {
+            (format!("((_ extract {} 0) {term})", bits - 1), narrow)
+        }
+        Some(wide @ SmtSort::Bv { .. }) => (term, wide),
+        _ => (term, sort),
+    }
 }
 
 #[cfg(test)]

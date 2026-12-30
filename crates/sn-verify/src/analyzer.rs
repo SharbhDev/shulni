@@ -5,10 +5,10 @@ use crate::domain::{
     is_int_ir_ty, is_int_literal_expr, is_signed_int_ir_ty, parse_int_builtin, wrap_interval_64,
     wrap_interval_to_ty,
 };
+use crate::emitted::{bit_not_ty, bit_ty};
 use crate::falsify;
-use crate::nested::{bound_arm_tys, enclosing_arm_tys, is_nested, nested_tys};
-use srx_sn::frontend::{BinOp, Effect, Expr, MatchArm, Stmt, UnOp};
-use srx_sn::ir::{ContractKind, FnIr, IrTy, ModuleIr};
+use srx_sn::frontend::{BinOp, Effect, Expr, MatchArm, Span, Stmt, UnOp};
+use srx_sn::ir::{ContractKind, FnIr, IrTy, ModuleIr, span_key};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use crate::types::{
@@ -908,9 +908,10 @@ impl<'a> Analyzer<'a> {
         lhs: &Expr,
         rhs: &Expr,
         is_div: bool,
-        line: usize,
-        col: usize,
+        compound: bool,
+        span: Span,
     ) {
+        let (line, col) = (span.line, span.col);
         if self.expr_has_mutation(lhs) || self.expr_has_mutation(rhs) {
             self.obligations.push(ObligationReport {
                 kind: ObligationKind::DivZero,
@@ -961,27 +962,38 @@ impl<'a> Analyzer<'a> {
                 let (ri_s, _) = wrap_interval_64(ri, true);
                 if ri_s.contains(-1) {
                     li_s.contains(i128::from(i64::MIN))
-                        || (is_div
-                            && match op_ty.as_ref().map(unwrap_ref_ty) {
-                                Some(IrTy::I8) => li.contains(i128::from(i8::MIN)),
-                                Some(IrTy::I16) => li.contains(i128::from(i16::MIN)),
-                                Some(IrTy::I32) => li.contains(i128::from(i32::MIN)),
-                                Some(IrTy::I64) => li.contains(i128::from(i64::MIN)),
-                                None => {
-                                    li.contains(i128::from(i8::MIN))
-                                        || li.contains(i128::from(i16::MIN))
-                                        || li.contains(i128::from(i32::MIN))
-                                        || li.contains(i128::from(i64::MIN))
-                                }
-                                _ => false,
-                            })
+                        || (match op_ty.as_ref().map(unwrap_ref_ty) {
+                            Some(IrTy::I8) => li.contains(i128::from(i8::MIN)),
+                            Some(IrTy::I16) => li.contains(i128::from(i16::MIN)),
+                            Some(IrTy::I32) => li.contains(i128::from(i32::MIN)),
+                            Some(IrTy::I64) => li.contains(i128::from(i64::MIN)),
+                            None => {
+                                li.contains(i128::from(i8::MIN))
+                                    || li.contains(i128::from(i16::MIN))
+                                    || li.contains(i128::from(i32::MIN))
+                                    || li.contains(i128::from(i64::MIN))
+                            }
+                            _ => false,
+                        })
                 } else {
                     false
                 }
             } else {
                 false
             };
-            if signed_min_risk {
+            // `/=` also traps when the place cannot hold the quotient.
+            let quotient_escapes = compound && is_div && op_may_be_signed && {
+                let (ri_s, _) = wrap_interval_64(ri, true);
+                match lhs_ty.as_ref().map(unwrap_ref_ty) {
+                    Some(t) if is_signed_int_ir_ty(t) => {
+                        ri_s.contains(-1)
+                            && crate::domain::int_ty_bounds(t)
+                                .is_some_and(|(lo, _)| li.contains(lo))
+                    }
+                    _ => ri_s.lo < 0 && li.hi > 0,
+                }
+            };
+            if signed_min_risk || quotient_escapes {
                 ObligationStatus::Unknown
             } else {
                 ObligationStatus::Proved
@@ -1332,8 +1344,8 @@ impl<'a> Analyzer<'a> {
                                     &lhs_expr,
                                     value,
                                     bop == BinOp::Div,
-                                    span.line,
-                                    span.col,
+                                    true,
+                                    *span,
                                 );
                             }
                             BinOp::Shl | BinOp::Shr => {
@@ -1408,8 +1420,8 @@ impl<'a> Analyzer<'a> {
                                     &lhs_elem,
                                     value,
                                     bop == BinOp::Div,
-                                    span.line,
-                                    span.col,
+                                    true,
+                                    *span,
                                 );
                             }
                             BinOp::Shl | BinOp::Shr => {
@@ -1747,7 +1759,7 @@ impl<'a> Analyzer<'a> {
                     }
                     BinOp::Div | BinOp::Rem => {
                         let _ = self.eval_expr(env, rhs);
-                        self.record_div(env, lhs, rhs, *op == BinOp::Div, span.line, span.col);
+                        self.record_div(env, lhs, rhs, *op == BinOp::Div, false, *span);
                     }
                     BinOp::Shl | BinOp::Shr => {
                         let _ = self.eval_expr(env, rhs);
@@ -2094,26 +2106,36 @@ impl<'a> Analyzer<'a> {
                 op: UnOp::BitNot,
                 expr: inner,
                 ..
-            } if is_nested(var_tys) => self.infer_expr_ty_in(var_tys, active_locals, inner),
-            Expr::Unary {
-                op: UnOp::BitNot, ..
-            } => Some(IrTy::U64),
+            } => {
+                let ty = resolve_ty_in(self.module, var_tys, inner)
+                    .or_else(|| self.infer_expr_ty_in(var_tys, active_locals, inner));
+                Some(bit_not_ty(ty.as_ref(), inner))
+            }
             Expr::ArrayLit(items, _) => items
                 .first()
-                .and_then(|e| self.infer_expr_ty_in(&nested_tys(var_tys), active_locals, e))
+                .and_then(|e| self.infer_expr_ty_in(var_tys, active_locals, e))
                 .map(|el| IrTy::Array(Box::new(el), items.len())),
             Expr::ArrayRepeat { value, len, .. } => self
-                .infer_expr_ty_in(&nested_tys(var_tys), active_locals, value)
+                .infer_expr_ty_in(var_tys, active_locals, value)
                 .map(|el| IrTy::Array(Box::new(el), *len)),
             Expr::Bin {
-                op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
+                op: op @ (BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr),
                 lhs,
+                rhs,
                 ..
-            } if is_nested(var_tys) => self.infer_expr_ty_in(var_tys, active_locals, lhs),
-            Expr::Bin {
-                op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
-                ..
-            } => Some(IrTy::U64),
+            } => {
+                let ty_of = |e: &Expr| {
+                    resolve_ty_in(self.module, var_tys, e)
+                        .or_else(|| self.infer_expr_ty_in(var_tys, active_locals, e))
+                };
+                Some(bit_ty(
+                    *op,
+                    ty_of(lhs).as_ref(),
+                    lhs,
+                    ty_of(rhs).as_ref(),
+                    rhs,
+                ))
+            }
             Expr::Bin {
                 op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
                 lhs,
@@ -2214,162 +2236,13 @@ impl<'a> Analyzer<'a> {
                     None
                 }
             }
-            Expr::Match {
-                scrutinee, arms, ..
-            } => {
-                if arms.is_empty() {
-                    return None;
-                }
-                let scrut_ty = resolve_ty_in(self.module, var_tys, scrutinee)
-                    .or_else(|| self.infer_expr_ty_in(var_tys, active_locals, scrutinee));
-                let mut acc: Option<IrTy> = None;
-                for (idx, arm) in arms.iter().enumerate() {
-                    let arm_ty = match &arm.binding {
-                        Some(b)
-                            if !is_nested(var_tys)
-                                || matches!(&arm.expr, Expr::Ident(n, _) if n == b) =>
-                        {
-                            let payload = scrut_ty
-                                .as_ref()
-                                .and_then(|st| match_arm_binding_ty(self.module, st, arm));
-                            let mut arm_locals = active_locals.clone();
-                            arm_locals.insert(b.clone());
-                            let tys = bound_arm_tys(var_tys, b, payload);
-                            self.infer_arm_ty_in(&tys, &arm_locals, &arm.expr)
-                        }
-                        binding => {
-                            let is_local = |n: &str| active_locals.contains(n);
-                            let bound = binding.iter().map(String::as_str);
-                            let tys = enclosing_arm_tys(self.module, var_tys, is_local, bound);
-                            self.infer_arm_ty_in(&tys, active_locals, &arm.expr)
-                        }
-                    };
-                    acc = if idx == 0 {
-                        arm_ty
-                    } else {
-                        unify_inferred_ir_tys(acc, arm_ty)
-                    };
-                    acc.as_ref()?;
-                }
-                acc
-            }
-            Expr::If {
-                then_body,
-                else_body,
-                ..
-            } => {
-                if else_body.is_empty() {
-                    return None;
-                }
-                let t_exit = block_always_exits_tail(then_body);
-                let e_exit = block_always_exits_tail(else_body);
-                let tail_ty = |body: &[Stmt]| -> Option<IrTy> {
-                    let Stmt::Expr(e) = body.last()? else {
-                        return None;
-                    };
-                    if body.len() == 1 {
-                        return self.infer_arm_ty_in(&nested_tys(var_tys), active_locals, e);
-                    }
-                    let mut arm_tys = var_tys.clone();
-                    let mut arm_locals = active_locals.clone();
-                    for stmt in &body[..body.len() - 1] {
-                        if let Stmt::Let {
-                            name, ty, value, ..
-                        } = stmt
-                        {
-                            let let_ty = ty
-                                .as_ref()
-                                .map(IrTy::from_surface)
-                                .or_else(|| self.infer_expr_ty_in(&arm_tys, &arm_locals, value));
-                            let dot_prefix = format!("{name}.");
-                            arm_tys.retain(|k, _| k != name && !k.starts_with(&dot_prefix));
-                            arm_locals.insert(name.clone());
-                            if let Some(t) = let_ty {
-                                arm_tys.insert(name.clone(), t);
-                            }
-                        }
-                    }
-                    self.infer_arm_ty_in(&nested_tys(&arm_tys), &arm_locals, e)
-                };
-                match (t_exit, e_exit) {
-                    (true, true) => None,
-                    (true, false) => tail_ty(else_body),
-                    (false, true) => tail_ty(then_body),
-                    (false, false) => unify_inferred_ir_tys(tail_ty(then_body), tail_ty(else_body)),
-                }
-            }
+            Expr::Match { span, .. } | Expr::If { span, .. } => self
+                .func
+                .arm_tys
+                .get(&span_key(*span))
+                .filter(|t| !matches!(t, IrTy::Unit))
+                .cloned(),
             _ => None,
-        }
-    }
-
-    fn infer_c11_raw_ty_in(
-        &self,
-        var_tys: &BTreeMap<String, IrTy>,
-        active_locals: &BTreeSet<String>,
-        expr: &Expr,
-    ) -> Option<IrTy> {
-        match expr {
-            Expr::Unary {
-                op: UnOp::BitNot,
-                expr: inner,
-                ..
-            } => self.infer_c11_raw_ty_in(var_tys, active_locals, inner),
-            Expr::Bin {
-                op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
-                lhs,
-                rhs,
-                ..
-            } => unify_inferred_ir_tys(
-                self.infer_c11_raw_ty_in(var_tys, active_locals, lhs),
-                self.infer_c11_raw_ty_in(var_tys, active_locals, rhs),
-            ),
-            Expr::Bin {
-                op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
-                lhs,
-                rhs,
-                ..
-            } => {
-                let lt = self.infer_c11_raw_ty_in(var_tys, active_locals, lhs);
-                if matches!(lt, Some(IrTy::Unit)) {
-                    self.infer_c11_raw_ty_in(var_tys, active_locals, rhs)
-                } else {
-                    lt
-                }
-            }
-            _ => self.infer_expr_ty_in(var_tys, active_locals, expr),
-        }
-    }
-
-    fn infer_arm_ty_in(
-        &self,
-        var_tys: &BTreeMap<String, IrTy>,
-        active_locals: &BTreeSet<String>,
-        expr: &Expr,
-    ) -> Option<IrTy> {
-        let ty = self.infer_c11_raw_ty_in(var_tys, active_locals, expr)?;
-        let is_wide_op = matches!(
-            expr,
-            Expr::Bin {
-                op: BinOp::Add
-                    | BinOp::Sub
-                    | BinOp::Mul
-                    | BinOp::Div
-                    | BinOp::Rem
-                    | BinOp::BitAnd
-                    | BinOp::BitOr
-                    | BinOp::BitXor
-                    | BinOp::Shl
-                    | BinOp::Shr,
-                ..
-            } | Expr::Unary {
-                op: UnOp::BitNot,
-                ..
-            }
-        );
-        if is_wide_op && matches!(unwrap_ref_ty(&ty), IrTy::U8 | IrTy::U16 | IrTy::U32) {
-            Some(IrTy::U64)
-        } else {
-            Some(ty)
         }
     }
 }
@@ -2763,7 +2636,7 @@ fn eval_const_bin(
                 if ri == 0 || (li == i64::MIN && ri == -1) {
                     return None;
                 }
-                if op == BinOp::Div && i128::from(li) == lo && ri == -1 {
+                if i128::from(li) == lo && ri == -1 {
                     return None;
                 }
                 let res = if op == BinOp::Div { li / ri } else { li % ri };
@@ -2776,9 +2649,18 @@ fn eval_const_bin(
                 Some((coerce_const_i128(i128::from(res), &w)?, w))
             }
         }
-        BinOp::BitAnd => Some((i128::from(lu & ru), IrTy::U64)),
-        BinOp::BitOr => Some((i128::from(lu | ru), IrTy::U64)),
-        BinOp::BitXor => Some((i128::from(lu ^ ru), IrTy::U64)),
+        BinOp::BitAnd => {
+            let w = bit_ty(op, Some(&lt), lhs, Some(&rt), rhs);
+            Some((coerce_const_i128(i128::from(lu & ru), &w)?, w))
+        }
+        BinOp::BitOr => {
+            let w = bit_ty(op, Some(&lt), lhs, Some(&rt), rhs);
+            Some((coerce_const_i128(i128::from(lu | ru), &w)?, w))
+        }
+        BinOp::BitXor => {
+            let w = bit_ty(op, Some(&lt), lhs, Some(&rt), rhs);
+            Some((coerce_const_i128(i128::from(lu ^ ru), &w)?, w))
+        }
         BinOp::Shl | BinOp::Shr => {
             let width = shift_bit_width(&lt);
             if rv < 0 || rv >= width {
@@ -2790,7 +2672,8 @@ fn eval_const_bin(
             } else {
                 lu.wrapping_shr(sh)
             };
-            Some((i128::from(res), IrTy::U64))
+            let w = bit_ty(op, Some(&lt), lhs, Some(&rt), rhs);
+            Some((coerce_const_i128(i128::from(res), &w)?, w))
         }
         BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
             let b = if signed {
@@ -2884,17 +2767,19 @@ fn const_c11_raw_ty(
             ))
         }
         Expr::Bin {
-            op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
+            op: op @ (BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr),
             lhs,
             rhs,
             ..
         } => {
-            let lt = const_c11_raw_ty(lhs, known, shadowed_builtins, depth + 1);
-            if matches!(lt, Some(IrTy::Unit)) {
-                const_c11_raw_ty(rhs, known, shadowed_builtins, depth + 1)
-            } else {
-                lt
-            }
+            let ty_of = |e: &Expr| const_c11_raw_ty(e, known, shadowed_builtins, depth + 1);
+            Some(bit_ty(
+                *op,
+                ty_of(lhs).as_ref(),
+                lhs,
+                ty_of(rhs).as_ref(),
+                rhs,
+            ))
         }
         Expr::Call { callee, args, .. } if !shadowed_builtins.contains(callee) => {
             let b = parse_int_builtin(callee)?;
@@ -2919,35 +2804,11 @@ fn const_c11_raw_ty(
                 return None;
             };
             unify_inferred_ir_tys(
-                const_arm_ty(te, known, shadowed_builtins, depth + 1),
-                const_arm_ty(ee, known, shadowed_builtins, depth + 1),
+                const_c11_raw_ty(te, known, shadowed_builtins, depth + 1),
+                const_c11_raw_ty(ee, known, shadowed_builtins, depth + 1),
             )
         }
         _ => None,
-    }
-}
-
-fn const_arm_ty(
-    expr: &Expr,
-    known: &BTreeMap<String, (i128, IrTy)>,
-    shadowed_builtins: &BTreeSet<String>,
-    depth: usize,
-) -> Option<IrTy> {
-    let ty = const_c11_raw_ty(expr, known, shadowed_builtins, depth)?;
-    let is_wide_op = matches!(
-        expr,
-        Expr::Bin {
-            op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
-            ..
-        } | Expr::Unary {
-            op: srx_sn::frontend::UnOp::BitNot,
-            ..
-        }
-    );
-    if is_wide_op && matches!(unwrap_ref_ty(&ty), IrTy::U8 | IrTy::U16 | IrTy::U32) {
-        Some(IrTy::U64)
-    } else {
-        Some(ty)
     }
 }
 
@@ -2986,7 +2847,8 @@ fn eval_const_typed(
                 srx_sn::frontend::UnOp::Not => Some((i128::from(v == 0), IrTy::Bool)),
                 srx_sn::frontend::UnOp::BitNot => {
                     let u = u128::from_le_bytes(v.to_le_bytes()) as u64;
-                    Some((i128::from(!u), IrTy::U64))
+                    let w = bit_not_ty(Some(&ty), inner);
+                    Some((coerce_const_i128(i128::from(!u), &w)?, w))
                 }
             }
         }
@@ -3049,8 +2911,8 @@ fn eval_const_typed(
                 let coerced = coerce_const_i128(bv, exp)?;
                 Some((coerced, exp.clone()))
             } else {
-                let tt = const_arm_ty(te, known, shadowed_builtins, depth + 1)?;
-                let et = const_arm_ty(ee, known, shadowed_builtins, depth + 1)?;
+                let tt = const_c11_raw_ty(te, known, shadowed_builtins, depth + 1)?;
+                let et = const_c11_raw_ty(ee, known, shadowed_builtins, depth + 1)?;
                 let unified = unify_inferred_ir_tys(Some(tt), Some(et))?;
                 let chosen = if cv != 0 { te } else { ee };
                 let (raw, _) =
@@ -3740,13 +3602,6 @@ fn is_signed_ir_ty(ty: &IrTy) -> bool {
     matches!(
         unwrap_ref_ty(ty),
         IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64
-    )
-}
-
-fn block_always_exits_tail(stmts: &[Stmt]) -> bool {
-    matches!(
-        stmts.last(),
-        Some(Stmt::Return { .. } | Stmt::Break(_) | Stmt::Continue(_))
     )
 }
 

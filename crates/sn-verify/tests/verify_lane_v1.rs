@@ -1776,6 +1776,13 @@ pub fn bitnot_u8_gt_255_trap(x: U8) -> U64 ! {} {
     }
     0
 }
+
+pub fn bitnot_u8_eq_255_trap(x: U8) -> U64 ! {} {
+    if ~x == 255 {
+        return 10 / 0
+    }
+    0
+}
 ";
     let report = verify_source("bitnot_cond.sn", src, &VerifyConfig::default())
         .map_err(|diags| format!("check failed: {diags:?}"))?;
@@ -1803,14 +1810,16 @@ pub fn bitnot_u8_gt_255_trap(x: U8) -> U64 ! {} {
         "expected bitnot_u64_not_negative proved (unsigned 64-bit ~x cannot be < 0), got {u64_nn:#?}"
     );
 
-    let u8_gt = report
-        .find_fn("bitnot_u8_gt_255_trap")
-        .ok_or("missing bitnot_u8_gt_255_trap")?;
-    assert_eq!(
-        u8_gt.verdict,
-        VerifyVerdict::Refuted,
-        "expected bitnot_u8_gt_255_trap refuted, got {u8_gt:#?}"
-    );
+    // `~x` is a `U8`, so it cannot exceed 255.
+    for (name, verdict) in [
+        ("bitnot_u8_gt_255_trap", VerifyVerdict::Proved),
+        ("bitnot_u8_eq_255_trap", VerifyVerdict::Refuted),
+    ] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(rep.verdict, verdict, "'{name}': {rep:#?}");
+    }
     Ok(())
 }
 
@@ -1827,6 +1836,14 @@ pub fn u8_let_add_trap(a: U8, b: U16) -> U64 ! {} requires a == 200 && b == 200 
 
 pub fn i8_let_bitand_trap(a: I8, b: I8) -> U64 ! {} requires a == -1 && b == -1 {
     let m = a & b
+    if m < 0 {
+        return 10 / 0
+    }
+    0
+}
+
+pub fn i8_let_bitand_dead(a: I8, b: I8) -> U64 ! {} requires a == -1 && b == -1 {
+    let m = a & b
     if m > 127 {
         return 10 / 0
     }
@@ -1835,13 +1852,20 @@ pub fn i8_let_bitand_trap(a: I8, b: I8) -> U64 ! {} requires a == -1 && b == -1 
 
 pub fn i8_let_shl_trap(a: I8, s: I8) -> U64 ! {} requires a == 1 && s == 7 {
     let m = a << s
-    if m == 128 {
+    if m < 0 {
         return 10 / 0
     }
     0
 }
 
-pub fn i64_bitand_not_negative(a: I64, b: I64) -> U64 ! {} {
+pub fn u64_bitand_not_negative(a: U64, b: U64) -> U64 ! {} {
+    if (a & b) < 0 {
+        return 10 / 0
+    }
+    0
+}
+
+pub fn i64_bitand_negative(a: I64, b: I64) -> U64 ! {} {
     if (a & b) < 0 {
         return 10 / 0
     }
@@ -1862,14 +1886,17 @@ pub fn i64_bitand_not_negative(a: I64, b: I64) -> U64 ! {} {
         );
     }
 
-    let i64_ba = report
-        .find_fn("i64_bitand_not_negative")
-        .ok_or("missing i64_bitand_not_negative")?;
-    assert_eq!(
-        i64_ba.verdict,
-        VerifyVerdict::Proved,
-        "expected i64_bitand_not_negative proved (unsigned 64-bit a & b cannot be < 0), got {i64_ba:#?}"
-    );
+    // The result of `a & b` has the type of the operands.
+    for (name, verdict) in [
+        ("i8_let_bitand_dead", VerifyVerdict::Proved),
+        ("u64_bitand_not_negative", VerifyVerdict::Proved),
+        ("i64_bitand_negative", VerifyVerdict::Refuted),
+    ] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(rep.verdict, verdict, "'{name}': {rep:#?}");
+    }
     Ok(())
 }
 
@@ -1889,14 +1916,22 @@ pub fn div_const_shift_trap(a: U8) -> U64 ! {} {
     m << 32
 }
 
-pub fn bitnot_u8_shift_safe(x: U8) -> U64 ! {} {
+pub fn bitnot_u8_shift_trap(x: U8) -> U64 ! {} {
     (~x) << 32
+}
+
+pub fn bitnot_u8_shift_safe(x: U8) -> U64 ! {} {
+    (~x) << 7
 }
 ";
     let report = verify_source("shift_width.sn", src, &VerifyConfig::default())
         .map_err(|diags| format!("check failed: {diags:?}"))?;
 
-    for name in ["arr_u8_elem_shift_trap", "div_const_shift_trap"] {
+    for name in [
+        "arr_u8_elem_shift_trap",
+        "div_const_shift_trap",
+        "bitnot_u8_shift_trap",
+    ] {
         let rep = report
             .find_fn(name)
             .ok_or_else(|| format!("missing {name}"))?;
@@ -2041,10 +2076,10 @@ pub fn index_assign_i64_div_neg_one_trap(a: &mut [I64; 4]) -> Unit ! {} {
     a[0] /= -1
 }
 
-pub fn mixed_div_assign_zero_trap(u: U64, s: I64) -> U64 ! {} {
-    if u >= 10 && s == 2 {
-        u /= s
-        return 100 / u
+pub fn mixed_div_assign_zero_trap(s: I64, u: U32) -> I64 ! {} {
+    if s < 0 && u == 2 {
+        s /= u
+        return 100 / s
     }
     0
 }
@@ -2246,8 +2281,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.42");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.39");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.43");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.40");
 
     let src = "\
 @trusted_extern
@@ -2674,18 +2709,26 @@ pub fn signed_shr_assign_logical() -> I64 ! {} ensures result >= 0 {
     y
 }
 
-pub fn bitwise_u64_nonneg(x: I64, y: I64) -> Bool ! {} ensures (~x) >= 0 && (x | y) >= 0 && (x ^ y) >= 0 {
+pub fn bitwise_u64_nonneg(x: U64, y: U64) -> Bool ! {} ensures (~x) >= 0 && (x | y) >= 0 && (x ^ y) >= 0 {
+    true
+}
+
+pub fn bitwise_i64_signed(x: I64, y: I64) -> Bool ! {} ensures (~x) >= 0 && (x | y) >= 0 && (x ^ y) >= 0 {
     true
 }
 ";
     let rep = verify_source("shift_u64_parity.sn", src, &VerifyConfig::default())
         .map_err(|d| format!("check failed: {d:?}"))?;
-    for name in ["signed_shl_u64_eq_div", "signed_shr_logical_branch_div"] {
+    for name in [
+        "signed_shl_u64_eq_div",
+        "signed_shr_logical_branch_div",
+        "bitwise_i64_signed",
+    ] {
         let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
         assert_eq!(
             f.verdict,
             VerifyVerdict::Refuted,
-            "expected {name} Refuted under unsigned 64-bit shift semantics, got {f:#?}"
+            "expected {name} Refuted, got {f:#?}"
         );
     }
     for name in [
@@ -5986,7 +6029,11 @@ pub fn i8_div_min_bad(a: I8, b: I8) -> I8 ! {} requires b != 0 {
     a / b
 }
 
-pub fn i8_rem_min_ok(a: I8, b: I8) -> I8 ! {} requires b != 0 {
+pub fn i8_rem_min_bad(a: I8, b: I8) -> I8 ! {} requires b != 0 {
+    a % b
+}
+
+pub fn i8_rem_min_ok(a: I8, b: I8) -> I8 ! {} requires b != 0 && a > -128 {
     a % b
 }
 
@@ -6026,6 +6073,7 @@ pub fn trap_before_div_not_refuted(x: U8) -> U64 ! {} requires x == 255 {
         "narrow_u8_div_shift_bad",
         "narrow_i8_neg_shift_bad",
         "i8_div_min_bad",
+        "i8_rem_min_bad",
     ] {
         let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
         assert_eq!(

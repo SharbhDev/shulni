@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 pub mod agent_kit;
 pub(crate) mod backend_common;
+pub use backend_common::bit_op_ty;
 pub mod c11;
 pub mod cas;
 pub mod catalog;

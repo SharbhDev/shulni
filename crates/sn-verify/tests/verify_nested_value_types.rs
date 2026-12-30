@@ -3,26 +3,30 @@
 //!
 //! Each source below has a returning execution in the compiled C that violates
 //! its contract. A `proved` verdict is therefore false.
-//!
-//! A name that a `let` binds in an `if` arm is not covered here. See issue #381.
 
 use sn_verify::{ObligationKind, VerifyConfig, VerifyVerdict, emit_source_smt2, verify_source};
 
 /// `(source, width in bits of `y` in the emitted C)`.
 const CASES: &[(&str, u32)] = &[
     // A `match` in an arm tail does not see its own binding when it is typed.
+    // `f(Some(255), true)` returns 0.
     (
-        "pub fn f(o: Option<U8>, c: Bool) -> U64 ! {} ensures result <= 255 {\n    let y = if c {\n        match o {\n            Some(v) => if c { v } else { v },\n            None => 255,\n        }\n    } else {\n        255\n    }\n    y += 1\n    y\n}\n",
-        64,
+        "pub fn f(o: Option<U8>, c: Bool) -> U64 ! {} ensures result == 1 {\n    let y = if c {\n        match o {\n            Some(v) => if c { v } else { v },\n            None => 255,\n        }\n    } else {\n        255\n    }\n    if wrap_add(y, 1) == 0 {\n        return 0\n    }\n    1\n}\n",
+        8,
     ),
     (
-        "pub fn f(o: Option<U8>, c: Bool) -> U64 ! {} ensures result <= 255 {\n    let y = match o {\n        Some(v) => match o {\n            Some(w) => if c { w } else { w },\n            None => 0,\n        },\n        None => 0,\n    }\n    y += 1\n    y\n}\n",
-        64,
+        "pub fn f(o: Option<U8>, c: Bool) -> U64 ! {} ensures result == 1 {\n    let y = match o {\n        Some(v) => match o {\n            Some(w) => if c { w } else { w },\n            None => 0,\n        },\n        None => 0,\n    }\n    if wrap_add(y, 1) == 0 {\n        return 0\n    }\n    1\n}\n",
+        8,
     ),
     // An array literal takes its item type from the first item in the same way.
     (
-        "pub fn f(o: Option<U8>) -> U64 ! {} ensures result <= 255 {\n    let a = [match o {\n        Some(v) => wrap_add(v, 0),\n        None => 1,\n    }]\n    let y = a[0]\n    y += 1\n    y\n}\n",
-        64,
+        "pub fn f(o: Option<U8>) -> U64 ! {} ensures result == 1 {\n    let a = [match o {\n        Some(v) => wrap_add(v, 0),\n        None => 1,\n    }]\n    let y = a[0]\n    if wrap_add(y, 1) == 0 {\n        return 0\n    }\n    1\n}\n",
+        8,
+    ),
+    // A name that a `let` binds in an arm. `f(true, 255)` returns 0.
+    (
+        "pub fn f(c: Bool, x: U8) -> U64 ! {} ensures result == 1 {\n    let y = if c {\n        let t: U8 = x\n        t\n    } else {\n        x\n    }\n    if wrap_add(y, 1) == 0 {\n        return 0\n    }\n    1\n}\n",
+        8,
     ),
     // A bit operation in a nested value has the type of its left operand.
     // `f(255, true)` returns 0.

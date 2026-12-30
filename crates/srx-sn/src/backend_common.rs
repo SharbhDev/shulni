@@ -808,7 +808,7 @@ pub(crate) fn bit_join_ty(op: crate::frontend::BinOp, lhs: &IrTy, rhs: &IrTy) ->
 /// Returns `None` for other operators, for non-integer operands, and for a signed
 /// `&` with a mask that the signed type cannot hold (`specs/sn.md` gives that mask
 /// a non-negative range, so the result does not fit the operand type).
-pub(crate) fn bit_op_ty(
+pub fn bit_op_ty(
     op: crate::frontend::BinOp,
     lhs_ty: &IrTy,
     lhs: &Expr,

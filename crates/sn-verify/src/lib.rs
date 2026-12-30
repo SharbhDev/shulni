@@ -9,10 +9,10 @@ pub mod cvc5;
 #[cfg(feature = "in-process-oracle")]
 pub mod domain;
 #[cfg(feature = "in-process-oracle")]
+mod emitted;
+#[cfg(feature = "in-process-oracle")]
 pub mod falsify;
 pub mod liveness;
-#[cfg(feature = "in-process-oracle")]
-mod nested;
 pub mod report;
 pub mod scrub;
 pub mod sha256;

@@ -419,11 +419,11 @@ enum CaseKind {
     BuggyU64LtZeroSignedDiv,
     BuggySelfShadowEnsuresDiv,
     BuggyU64EqNegOneDiv,
-    BuggyBitNotU8Gt255Div,
+    BuggyBitNotU8Eq255Div,
     BuggyIfCondMutDiv,
     BuggyU8LetAddGt255Div,
-    BuggyI8LetBitAndGt127Div,
-    BuggyI8LetShl128Div,
+    BuggyI8LetBitAndNegDiv,
+    BuggyI8LetShlNegDiv,
     BuggyArrU8ElemShiftDiv,
     BuggyDivConstShiftDiv,
     BuggySignedArrElemAddDiv,
@@ -564,11 +564,11 @@ impl CaseKind {
                 | Self::BuggyU64LtZeroSignedDiv
                 | Self::BuggySelfShadowEnsuresDiv
                 | Self::BuggyU64EqNegOneDiv
-                | Self::BuggyBitNotU8Gt255Div
+                | Self::BuggyBitNotU8Eq255Div
                 | Self::BuggyIfCondMutDiv
                 | Self::BuggyU8LetAddGt255Div
-                | Self::BuggyI8LetBitAndGt127Div
-                | Self::BuggyI8LetShl128Div
+                | Self::BuggyI8LetBitAndNegDiv
+                | Self::BuggyI8LetShlNegDiv
                 | Self::BuggyArrU8ElemShiftDiv
                 | Self::BuggyDivConstShiftDiv
                 | Self::BuggySignedArrElemAddDiv
@@ -1580,9 +1580,9 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             20 => (
                 format!(
-                    "pub fn {fn_name}(x: U8) -> U64 ! {{}} {{\n    if ~x > 255 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
+                    "pub fn {fn_name}(x: U8) -> U64 ! {{}} {{\n    if ~x == 255 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
                 ),
-                CaseKind::BuggyBitNotU8Gt255Div,
+                CaseKind::BuggyBitNotU8Eq255Div,
             ),
             21 => (
                 format!(
@@ -1598,15 +1598,15 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             23 => (
                 format!(
-                    "pub fn {fn_name}(a: I8, b: I8) -> U64 ! {{}} requires a == -1 && b == -1 {{\n    let m = a & b\n    if m > 127 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
+                    "pub fn {fn_name}(a: I8, b: I8) -> U64 ! {{}} requires a == -1 && b == -1 {{\n    let m = a & b\n    if m < 0 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
                 ),
-                CaseKind::BuggyI8LetBitAndGt127Div,
+                CaseKind::BuggyI8LetBitAndNegDiv,
             ),
             24 => (
                 format!(
-                    "pub fn {fn_name}(a: I8, s: I8) -> U64 ! {{}} requires a == 1 && s == 7 {{\n    let m = a << s\n    if m == 128 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
+                    "pub fn {fn_name}(a: I8, s: I8) -> U64 ! {{}} requires a == 1 && s == 7 {{\n    let m = a << s\n    if m < 0 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
                 ),
-                CaseKind::BuggyI8LetShl128Div,
+                CaseKind::BuggyI8LetShlNegDiv,
             ),
             25 => (
                 format!(
