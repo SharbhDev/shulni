@@ -233,6 +233,7 @@ struct FnLowerCtx<'a, 'b> {
     fn_body_hash: &'b str,
     /// Integer arithmetic sites that the IR range prover shows cannot overflow.
     proven: &'b BTreeSet<crate::ir::SpanKey>,
+    arm_tys: &'b BTreeMap<crate::ir::SpanKey, IrTy>,
     contract_mode: ContractMode,
     trap_sink: TrapSink,
     mod_tag_24: u32,
@@ -1945,6 +1946,7 @@ fn emit_fn_impl(
         fn_name: &f.name,
         fn_body_hash: &f.body_hash,
         proven: &f.proven_arith,
+        arm_tys: &f.arm_tys,
         contract_mode,
         trap_sink,
         mod_tag_24,
@@ -2756,37 +2758,11 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 is_mut: *is_mut,
                 inner: Box::new(self.infer_expr_ty(target)),
             },
-            Expr::If {
-                then_body,
-                else_body,
-                ..
-            } => {
-                if else_body.is_empty() {
-                    IrTy::Unit
-                } else {
-                    let tt = self.infer_block_ty(then_body);
-                    let et = self.infer_block_ty(else_body);
-                    unify_expr_tys(tt, et)
-                }
-            }
-            Expr::Match {
-                scrutinee, arms, ..
-            } => {
-                let s_ty = self.infer_expr_ty(scrutinee);
-                let mut acc = IrTy::Unit;
-                for arm in arms {
-                    let t = if let (Some(bname), Expr::Ident(id, _)) = (&arm.binding, &arm.expr)
-                        && id == bname
-                        && let Some(bty) = self.match_arm_binding_ty(&s_ty, arm)
-                    {
-                        bty
-                    } else {
-                        self.infer_arm_ty(&arm.expr)
-                    };
-                    acc = unify_expr_tys(acc, t);
-                }
-                acc
-            }
+            Expr::If { span, .. } | Expr::Match { span, .. } => self
+                .arm_tys
+                .get(&crate::ir::span_key(*span))
+                .cloned()
+                .unwrap_or(IrTy::Unit),
             Expr::Loop { .. } => IrTy::Unit,
             Expr::Try(inner, _) => match self.infer_expr_ty(inner) {
                 IrTy::Option(t) => (*t).clone(),
@@ -3305,59 +3281,6 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
             self.writeln(indent, &format!("sn_ret = {coerced};"));
         } else if c_type_name(&ret_ty, self.mod_ctx) == c_type_name(val_ty, self.mod_ctx) {
             self.writeln(indent, &format!("sn_ret = {val_expr};"));
-        }
-    }
-
-    fn match_arm_binding_ty(&self, s_ty: &IrTy, arm: &crate::frontend::MatchArm) -> Option<IrTy> {
-        match s_ty {
-            IrTy::Option(inner) if arm.pat == "Some" => Some((**inner).clone()),
-            IrTy::Result(ok, _) if arm.pat == "Ok" => Some((**ok).clone()),
-            IrTy::Result(_, err) if arm.pat == "Err" => Some((**err).clone()),
-            IrTy::Named(en_name) => self
-                .mod_ctx
-                .tagged_enums
-                .get(en_name.as_str())
-                .and_then(|en| en.variants.iter().find(|v| v.name == arm.pat))
-                .and_then(|v| v.payload.clone()),
-            _ => None,
-        }
-    }
-
-    fn infer_block_ty(&self, stmts: &[Stmt]) -> IrTy {
-        match stmts.last() {
-            Some(Stmt::Expr(e)) => self.infer_arm_ty(e),
-            _ => IrTy::Unit,
-        }
-    }
-
-    /// Type of an `if` or `match` arm value. `lower_expr` computes integer
-    /// arithmetic, bitwise, and shift operators on unsigned operands in
-    /// 64 bits, so the arm value is `U64` and not the narrow operand type.
-    fn infer_arm_ty(&self, expr: &Expr) -> IrTy {
-        let ty = self.infer_expr_ty(expr);
-        let is_wide_op = matches!(
-            expr,
-            Expr::Bin {
-                op: BinOp::Add
-                    | BinOp::Sub
-                    | BinOp::Mul
-                    | BinOp::Div
-                    | BinOp::Rem
-                    | BinOp::BitAnd
-                    | BinOp::BitOr
-                    | BinOp::BitXor
-                    | BinOp::Shl
-                    | BinOp::Shr,
-                ..
-            } | Expr::Unary {
-                op: UnOp::BitNot,
-                ..
-            }
-        );
-        if is_wide_op && matches!(ty, IrTy::U8 | IrTy::U16 | IrTy::U32) {
-            IrTy::U64
-        } else {
-            ty
         }
     }
 
@@ -4632,24 +4555,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
             } => {
                 let (sval, s_ty) = self.lower_expr(scrutinee, indent);
                 self.refuse_float_cond("'match' scrutinee", &s_ty);
-                let mut inferred_ty = IrTy::Unit;
-                for arm in arms {
-                    let b_entry = arm
-                        .binding
-                        .as_ref()
-                        .zip(self.match_arm_binding_ty(&s_ty, arm));
-                    if let Some((bname, bty)) = b_entry {
-                        let mut sc = BTreeMap::new();
-                        sc.insert(bname.clone(), (bname.clone(), bty));
-                        self.scopes.push(sc);
-                        let t = self.infer_arm_ty(&arm.expr);
-                        self.scopes.pop();
-                        inferred_ty = unify_expr_tys(inferred_ty, t);
-                    } else {
-                        let t = self.infer_arm_ty(&arm.expr);
-                        inferred_ty = unify_expr_tys(inferred_ty, t);
-                    }
-                }
+                let inferred_ty = self.infer_expr_ty(expr);
                 let res_ty = expected_ty
                     .filter(|e| !matches!(e, IrTy::Unit))
                     .cloned()

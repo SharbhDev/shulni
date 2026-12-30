@@ -171,6 +171,28 @@ pub(crate) fn unify_expr_tys(a: IrTy, b: IrTy) -> IrTy {
     a
 }
 
+/// The result type of an `if` or `match` from its arm values `(type, literal)`.
+/// Typed integer arms compute in their lossless join type, as arithmetic
+/// operands do. Literal-only arms take that type. When all arms are literal-only,
+/// the type is `U64`, or `I64` when one arm is signed.
+pub(crate) fn arms_result_ty(arms: impl IntoIterator<Item = (IrTy, bool)>) -> IrTy {
+    let (mut typed, mut literal) = (IrTy::Unit, IrTy::Unit);
+    for (ty, is_literal) in arms {
+        if is_literal && is_int_ty(&ty) {
+            literal = unify_expr_tys(literal, ty);
+        } else if is_int_ty(&typed) && is_int_ty(&ty) {
+            typed = int_join_ty(&typed, &ty);
+        } else {
+            typed = unify_expr_tys(typed, ty);
+        }
+    }
+    match typed {
+        IrTy::Unit => literal,
+        t if is_int_ty(&t) => t,
+        t => unify_expr_tys(t, literal),
+    }
+}
+
 pub(crate) const MAX_SOURCE_MAP_YAML_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) const MAX_SOURCE_MAP_ENTRIES: usize = 65_536;
 
@@ -705,6 +727,23 @@ pub(crate) fn is_int_literal_expr(e: &Expr) -> bool {
                 && is_int_literal_expr(rhs)
         }
         _ => false,
+    }
+}
+
+/// Returns `true` when an `if` or `match` arm value comes only from integer
+/// literals, also through a nested `if` or `match` (an `else if` chain).
+pub(crate) fn is_literal_arm(e: &Expr) -> bool {
+    let tail = |b: &[Stmt]| matches!(b.last(), Some(Stmt::Expr(t)) if is_literal_arm(t));
+    match e {
+        Expr::If {
+            then_body,
+            else_body,
+            ..
+        } => tail(then_body) && tail(else_body),
+        Expr::Match { arms, .. } => {
+            !arms.is_empty() && arms.iter().all(|a| is_literal_arm(&a.expr))
+        }
+        _ => is_int_literal_expr(e),
     }
 }
 

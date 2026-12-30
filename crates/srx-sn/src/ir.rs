@@ -581,6 +581,9 @@ pub struct FnIr {
     /// Integer `+ - *` sites (`span_key`) that the range prover shows cannot overflow.
     /// Backends emit plain arithmetic for these sites instead of `BinOpTrap`.
     pub proven_arith: BTreeSet<SpanKey>,
+    /// Result type of each `if` and `match` in `body`, typed in its arm scopes.
+    /// Both backends read it, so they agree with `check`.
+    pub arm_tys: BTreeMap<SpanKey, IrTy>,
 }
 
 /// Lowered module IR.
@@ -1553,6 +1556,7 @@ pub fn lower_and_check_with_config(
         .check_const(&c.value);
         float_check::FloatCheck {
             ty_ctx: &ty_ctx,
+            arm_tys: &mut BTreeMap::new(),
             file: &module.file,
             fn_name: &c.name,
             ret_ty: &c.ty,
@@ -2424,8 +2428,10 @@ pub fn lower_and_check_with_config(
         for (name, ty, _) in &params {
             fc_scopes[0].insert(name.clone(), ty.clone());
         }
+        let mut arm_tys = BTreeMap::new();
         let mut fc = float_check::FloatCheck {
             ty_ctx: &ty_ctx,
+            arm_tys: &mut arm_tys,
             file: &module.file,
             fn_name: &f.name,
             ret_ty: &fn_ret_ir,
@@ -2623,6 +2629,7 @@ pub fn lower_and_check_with_config(
             has_yield,
             body_callees: callees,
             proven_arith: BTreeSet::new(),
+            arm_tys,
         });
     }
 
@@ -3629,6 +3636,51 @@ fn ir_arith_ty(lhs: &Expr, lt: &IrTy, rhs: &Expr, rt: &IrTy) -> IrTy {
     )
 }
 
+/// The `(type, literal)` of one `if` or `match` arm value.
+fn infer_ir_arm_value_ty(
+    tail: &Expr,
+    locals_scope: &[BTreeMap<String, IrTy>],
+    ty_ctx: &IrTypeCtx,
+) -> (IrTy, bool) {
+    let ty = match (tail, infer_ir_expr_ty(tail, locals_scope, ty_ctx)) {
+        // A named borrow parameter gives the value that it borrows.
+        (Expr::Ident(..), IrTy::Ref { inner, .. }) => *inner,
+        (_, ty) => ty,
+    };
+    (ty, crate::backend_common::is_literal_arm(tail))
+}
+
+/// The value of an `if` block: its tail, typed in the scope of the block.
+fn infer_ir_block_value_ty(
+    stmts: &[Stmt],
+    locals_scope: &[BTreeMap<String, IrTy>],
+    ty_ctx: &IrTypeCtx,
+) -> (IrTy, bool) {
+    let Some((Stmt::Expr(tail), init)) = stmts.split_last() else {
+        return (IrTy::Unit, false);
+    };
+    if !init.iter().any(|st| matches!(st, Stmt::Let { .. })) {
+        return infer_ir_arm_value_ty(tail, locals_scope, ty_ctx);
+    }
+    let mut scoped = locals_scope.to_vec();
+    scoped.push(BTreeMap::new());
+    for st in init {
+        if let Stmt::Let {
+            name, ty, value, ..
+        } = st
+        {
+            let binding_ty = ty
+                .as_ref()
+                .map(IrTy::from_surface)
+                .unwrap_or_else(|| infer_ir_expr_ty(value, &scoped, ty_ctx));
+            if let Some(scope) = scoped.last_mut() {
+                scope.insert(name.clone(), binding_ty);
+            }
+        }
+    }
+    infer_ir_arm_value_ty(tail, &scoped, ty_ctx)
+}
+
 fn infer_ir_expr_ty(
     expr: &Expr,
     locals_scope: &[BTreeMap<String, IrTy>],
@@ -3776,36 +3828,26 @@ fn infer_ir_expr_ty(
             if else_body.is_empty() {
                 IrTy::Unit
             } else {
-                let tt = match then_body.last() {
-                    Some(Stmt::Expr(e)) => infer_ir_expr_ty(e, locals_scope, ty_ctx),
-                    _ => IrTy::Unit,
-                };
-                let et = match else_body.last() {
-                    Some(Stmt::Expr(e)) => infer_ir_expr_ty(e, locals_scope, ty_ctx),
-                    _ => IrTy::Unit,
-                };
-                unify_ir_tys(tt, et)
+                crate::backend_common::arms_result_ty(
+                    [then_body, else_body]
+                        .map(|body| infer_ir_block_value_ty(body, locals_scope, ty_ctx)),
+                )
             }
         }
         Expr::Match {
             scrutinee, arms, ..
         } => {
             let scr_ty = infer_ir_expr_ty(scrutinee, locals_scope, ty_ctx);
-            let mut acc = IrTy::Unit;
-            for arm in arms {
-                let arm_ty = if let Some(binding) = &arm.binding {
+            crate::backend_common::arms_result_ty(arms.iter().map(|arm| {
+                if let Some(binding) = &arm.binding {
                     let b_ty = arm_binding_ty(&scr_ty, &arm.pat, ty_ctx);
                     let mut scoped = locals_scope.to_vec();
-                    let mut arm_scope = BTreeMap::new();
-                    arm_scope.insert(binding.clone(), b_ty);
-                    scoped.push(arm_scope);
-                    infer_ir_expr_ty(&arm.expr, &scoped, ty_ctx)
+                    scoped.push(BTreeMap::from([(binding.clone(), b_ty)]));
+                    infer_ir_arm_value_ty(&arm.expr, &scoped, ty_ctx)
                 } else {
-                    infer_ir_expr_ty(&arm.expr, locals_scope, ty_ctx)
-                };
-                acc = unify_ir_tys(acc, arm_ty);
-            }
-            acc
+                    infer_ir_arm_value_ty(&arm.expr, locals_scope, ty_ctx)
+                }
+            }))
         }
         Expr::Loop { .. } => IrTy::Unit,
         Expr::Try(inner, _) => match infer_ir_expr_ty(inner, locals_scope, ty_ctx) {

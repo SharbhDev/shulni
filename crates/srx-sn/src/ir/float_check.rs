@@ -27,7 +27,9 @@
 //! Contract predicates reject float types in `validate_contract_ir_expr`.
 //!
 //! The same walk runs the integer narrowing check (`int_narrow.rs`) at each
-//! sink: `IR_INT_RANGE` (error) and `IR_INT_NARROW` (warning).
+//! sink: `IR_INT_RANGE` (error) and `IR_INT_NARROW` (warning). The walk has
+//! every arm scope, so it also records the result type of each `if` and
+//! `match` for the backends.
 //!
 //! It also reports `IR_BOOL_TO_INT`: a `Bool` value that flows into an
 //! integer type at one of these sinks, or a `Bool` operand of `+`, `-`, `*`,
@@ -37,8 +39,8 @@
 
 use super::int_narrow::{Binding, Env, Narrowing};
 use super::{
-    IrTy, IrTypeCtx, arm_binding_ty, infer_ir_expr_ty, is_ir_float, is_ir_int, is_signed_ir_int,
-    lookup_local_ty, make_diag,
+    IrTy, IrTypeCtx, SpanKey, arm_binding_ty, infer_ir_expr_ty, is_ir_float, is_ir_int,
+    is_signed_ir_int, lookup_local_ty, make_diag, span_key,
 };
 use crate::frontend::{AssignOp, BinOp, Diagnostic, Expr, FixKind, MatchArm, Span, Stmt, UnOp};
 use std::collections::BTreeMap;
@@ -51,6 +53,8 @@ pub(super) struct FloatCheck<'a> {
     pub(super) scopes: Vec<BTreeMap<String, IrTy>>,
     /// Extra facts for the integer narrowing check, one map for each scope.
     pub(super) bindings: Vec<BTreeMap<String, Binding>>,
+    /// The result type of each `if` and `match`, keyed by its span.
+    pub(super) arm_tys: &'a mut BTreeMap<SpanKey, IrTy>,
     pub(super) errs: &'a mut Vec<Diagnostic>,
 }
 
@@ -681,12 +685,15 @@ impl<'a> FloatCheck<'a> {
         }
     }
 
-    /// The type that each `if` or `match` branch value flows into, as the C11 backend selects it.
-    fn result_ty(&self, e: &Expr, expected: Option<&IrTy>) -> Option<IrTy> {
+    /// Records the type of an `if` or `match`, and returns the type that each
+    /// branch value flows into, as the C11 backend selects it.
+    fn result_ty(&mut self, e: &Expr, expected: Option<&IrTy>) -> Option<IrTy> {
+        let own = self.ty(e);
+        self.arm_tys.insert(span_key(e.span()), own.clone());
         let ty = expected
             .filter(|t| !matches!(t, IrTy::Unit))
             .cloned()
-            .unwrap_or_else(|| self.ty(e));
+            .unwrap_or(own);
         (!matches!(ty, IrTy::Unit)).then_some(ty)
     }
 

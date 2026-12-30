@@ -167,3 +167,86 @@ fn lossless_integer_values_accepted_without_narrowing_diagnostic() -> Result<(),
     }
     Ok(())
 }
+
+fn codes(name: &str, src: &str) -> Vec<String> {
+    check_source(&format!("{name}.sn"), src)
+        .err()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|d| d.code)
+        .collect()
+}
+
+#[test]
+fn arm_local_types_come_from_the_arm_scope() {
+    // A `U64` arm local shadows a narrower outer name.
+    let shadow = "pub fn f(c: Bool, t: U8, w: U64) -> U64 ! {} {
+    let y = if c {
+        let t: U64 = w
+        t
+    } else {
+        let t: U64 = w
+        t
+    }
+    y
+}
+";
+    assert_eq!(codes("shadow", shadow), Vec::<String>::new());
+    let signed = "pub fn f(x: I64) -> Bool ! {} {
+    let y = if true {
+        let v: I64 = x
+        v
+    } else {
+        let v: I64 = x
+        v
+    }
+    y < 0
+}
+";
+    assert_eq!(codes("signed_block", signed), Vec::<String>::new());
+}
+
+#[test]
+fn a_literal_arm_takes_the_type_of_the_typed_arm() {
+    for (name, body) in [
+        ("literal_second", "let y = if b > 0 { b } else { 7 }\n    y"),
+        ("literal_first", "let y = if b > 0 { 7 } else { b }\n    y"),
+        (
+            "literal_else_if",
+            "let y = if b > 0 { b } else if x > 0 { 1 } else { 2 }\n    y",
+        ),
+        (
+            "literal_match",
+            "let y = match try_u8(x) {\n        None => 0,\n        Some(v) => v,\n    }\n    y",
+        ),
+    ] {
+        assert_eq!(
+            codes(name, &src_fn("U8", body)),
+            Vec::<String>::new(),
+            "{body}"
+        );
+    }
+    // The literal arm must be in the range of that type.
+    let body = "let y = if b > 0 { 300 } else { b }\n    y";
+    assert_eq!(
+        codes("literal_range", &src_fn("U8", body)),
+        ["IR_INT_RANGE"]
+    );
+}
+
+#[test]
+fn no_trap_range_proof_uses_the_arm_scope_type() {
+    let src = "@no_trap
+pub fn f(c: Bool, t: U8, w: U64) -> U64 ! {} {
+    let y = if c {
+        let t: U64 = w
+        t
+    } else {
+        let t: U64 = w
+        t
+    }
+    y + 1
+}
+";
+    assert_eq!(codes("no_trap_shadow", src), ["SN_NO_TRAP_VIOLATION"]);
+}

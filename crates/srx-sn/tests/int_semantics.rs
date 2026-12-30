@@ -364,18 +364,251 @@ fn run_c(dir: &Path, abi: &Path, sources: &[&Path]) -> Result<Option<PathBuf>, S
     Ok(Some(bin))
 }
 
+/// Arm tails are typed in the arm scope (`if`/`match` result types).
+const ARM_MODULE: &str = "\
+pub fn block_arm(c: Bool, x: U8) -> U8 ! {} {
+    let y = if c {
+        let t = x
+        t
+    } else {
+        x
+    }
+    y += 1
+    y
+}
+pub fn arith_arm(c: Bool, x: U8) -> U8 ! {} {
+    let y = if c { x + 0 } else { x }
+    y += 1
+    y
+}
+pub fn literal_arm(c: Bool, x: U8) -> U8 ! {} {
+    let y = if c { 7 } else { x }
+    y += 1
+    y
+}
+pub fn match_block(o: Option<U8>) -> U8 ! {} {
+    let y = match o {
+        Some(v) => if true {
+            let t = v
+            t
+        } else {
+            v
+        },
+        None => 0,
+    }
+    y += 1
+    y
+}
+pub fn literal_first(o: Option<U8>) -> U8 ! {} {
+    let y = match o {
+        None => 0,
+        Some(v) => v,
+    }
+    y += 1
+    y
+}
+pub fn nested(c: Bool, x: U8) -> U8 ! {} {
+    let y = if c {
+        let a = x
+        let b = if c {
+            let t = a
+            t
+        } else {
+            a
+        }
+        b
+    } else {
+        0
+    }
+    y += 1
+    y
+}
+pub fn mask_arm(c: Bool, x: U8) -> U8 ! {} {
+    let y = if c { x & 255 } else { x }
+    y += 1
+    y
+}
+pub fn shift_arm(c: Bool, x: U8) -> U8 ! {} {
+    let y = if c { x << 4 } else { x }
+    if y == 0 { 1 } else { 0 }
+}
+pub fn e_block(x: U8) -> U8 ! {} {
+    block_arm(true, x)
+}
+pub fn e_arith(x: U8) -> U8 ! {} {
+    arith_arm(true, x)
+}
+pub fn e_literal(x: U8) -> U8 ! {} {
+    literal_arm(false, x)
+}
+pub fn e_literal_taken(x: U8) -> U8 ! {} {
+    literal_arm(true, x)
+}
+pub fn e_match(x: U8) -> U8 ! {} {
+    match_block(Some(x))
+}
+pub fn e_literal_first(x: U8) -> U8 ! {} {
+    literal_first(Some(x))
+}
+pub fn e_nested(x: U8) -> U8 ! {} {
+    nested(true, x)
+}
+pub fn e_mask(x: U8) -> U8 ! {} {
+    mask_arm(true, x)
+}
+pub fn e_shift(x: U8) -> U8 ! {} {
+    shift_arm(true, x)
+}
+pub fn e_signed(x: I8) -> I8 ! {} {
+    let c = x > 0
+    let y = if c { x } else { x }
+    y += 1
+    y
+}
+pub fn e_signed_neg(x: I8) -> I8 ! {} {
+    let y = if x > 0 { -1 } else { x }
+    y -= 1
+    y
+}
+pub fn e_wider_arm(x: U8) -> U8 ! {} {
+    let w: U16 = 7
+    let y = if x > 0 { x } else { w }
+    y += 1
+    if y == 256 { 1 } else { 0 }
+}
+pub fn shadow(c: Bool, t: U8, w: U64) -> U64 ! {} {
+    let y = if c {
+        let t: U64 = w
+        t
+    } else {
+        let t: U64 = w
+        t
+    }
+    y += 1
+    y
+}
+pub fn e_shadow(x: U64) -> U64 ! {} {
+    shadow(true, 1, x)
+}
+pub fn signed_block(x: I64) -> Bool ! {} {
+    let y = if true {
+        let v: I64 = x
+        v
+    } else {
+        let v: I64 = x
+        v
+    }
+    y < 0
+}
+pub fn e_signed_block(x: I64) -> I64 ! {} {
+    if signed_block(x) { 1 } else { 0 }
+}
+pub struct P {
+    b: U8,
+}
+pub fn e_struct(x: U8) -> U8 ! {} {
+    let y = if x > 0 {
+        let t = P { b: x }
+        t
+    } else {
+        P { b: 2 }
+    }
+    y.b
+}
+pub fn e_option(x: U8) -> U8 ! {} {
+    let y = if x > 0 { Some(x) } else { None }
+    match y {
+        Some(v) => v,
+        None => 9,
+    }
+}
+pub fn e_result(x: U8) -> U8 ! {} {
+    let y = if x > 0 {
+        let t = x
+        Ok(t)
+    } else {
+        Err(3)
+    }
+    match y {
+        Ok(v) => v,
+        Err(e) => 7,
+    }
+}
+pub fn e_array(x: U8) -> U8 ! {} {
+    let a = if x > 0 {
+        let t = [x, x]
+        t
+    } else {
+        [x, 9]
+    }
+    a[1]
+}
+pub fn e_bool(x: U8) -> U8 ! {} {
+    let b = if x > 0 {
+        let t = x > 3
+        t
+    } else {
+        false
+    }
+    if b { 1 } else { 0 }
+}
+";
+
+fn arm_cases() -> Vec<(String, usize, Vec<i128>, Option<i128>)> {
+    let ty = |name: &str| INT_TYS.iter().position(|t| t.0 == name).unwrap_or(0);
+    let (u8t, i8t, u64t, i64t) = (ty("u8"), ty("i8"), ty("u64"), ty("i64"));
+    let mut cases = Vec::new();
+    let mut c = |f: &str, t: usize, arg: i128, want: Option<i128>| {
+        cases.push((f.to_owned(), t, vec![arg], want));
+    };
+    for f in [
+        "e_block",
+        "e_arith",
+        "e_literal",
+        "e_match",
+        "e_literal_first",
+        "e_nested",
+        "e_mask",
+    ] {
+        c(f, u8t, 255, None);
+        c(f, u8t, 40, Some(41));
+    }
+    c("e_literal_taken", u8t, 255, Some(8));
+    c("e_shift", u8t, 16, Some(1));
+    c("e_shift", u8t, 1, Some(0));
+    c("e_signed", i8t, 127, None);
+    c("e_signed", i8t, -5, Some(-4));
+    c("e_signed_neg", i8t, -128, None);
+    c("e_signed_neg", i8t, 5, Some(-2));
+    // Two typed arms compute in the wider type, in either order.
+    c("e_wider_arm", u8t, 255, Some(1));
+    c("e_shadow", u64t, u64::MAX.into(), None);
+    c("e_shadow", u64t, 300, Some(301));
+    c("e_signed_block", i64t, -3, Some(1));
+    c("e_signed_block", i64t, 3, Some(0));
+    // Composite and `Bool` arm values use the same arm scope.
+    for (f, zero, five) in [
+        ("e_struct", 2, 5),
+        ("e_option", 9, 5),
+        ("e_result", 7, 5),
+        ("e_array", 9, 5),
+        ("e_bool", 0, 1),
+    ] {
+        c(f, u8t, 0, Some(zero));
+        c(f, u8t, 5, Some(five));
+    }
+    cases
+}
+
+#[test]
+fn if_and_match_arm_tails_keep_their_width_on_c11_and_wasm() -> Result<(), String> {
+    assert_backends("arm", ARM_MODULE, &arm_cases())
+}
+
 #[test]
 fn overflow_traps_and_wrap_builtins_match_on_c11_and_wasm() -> Result<(), String> {
     let src = arith_module();
     let ir = check_source("arith.sn", &src).map_err(|e| format!("{e:?}"))?;
-    let tmp = Tmp(std::env::temp_dir().join(format!("shulni-int-sem-{}", std::process::id())));
-    let out_dir = tmp.0.join("out");
-    let abi_dir = tmp.0.join("abi");
-    let cases = arith_cases();
-
-    let c_art = c11::emit_c11_with_options(&ir, "arith", C11Options::default())
-        .map_err(|e| format!("{e:?}"))?;
-    c11::write_artifacts(&c_art, &out_dir, &abi_dir, "arith")?;
     let platform = c11::emit_c11_with_options(
         &ir,
         "arith",
@@ -398,8 +631,26 @@ fn overflow_traps_and_wrap_builtins_match_on_c11_and_wasm() -> Result<(), String
             kind.as_str()
         );
     }
-    let mut drv = String::from(
-        "#include <stdio.h>\n#include <stdlib.h>\n#include \"arith.h\"\nint main(int argc, char **argv) {\n    if (argc < 2) return 9;\n    switch (atoi(argv[1])) {\n",
+    assert_backends("arith", &src, &arith_cases())
+}
+
+/// Builds `src` with both backends and checks each case on each one.
+fn assert_backends(
+    stem: &str,
+    src: &str,
+    cases: &[(String, usize, Vec<i128>, Option<i128>)],
+) -> Result<(), String> {
+    let ir = check_source(&format!("{stem}.sn"), src).map_err(|e| format!("{e:?}"))?;
+    let tmp =
+        Tmp(std::env::temp_dir().join(format!("shulni-int-sem-{stem}-{}", std::process::id())));
+    let out_dir = tmp.0.join("out");
+    let abi_dir = tmp.0.join("abi");
+
+    let c_art = c11::emit_c11_with_options(&ir, stem, C11Options::default())
+        .map_err(|e| format!("{e:?}"))?;
+    c11::write_artifacts(&c_art, &out_dir, &abi_dir, stem)?;
+    let mut drv = format!(
+        "#include <stdio.h>\n#include <stdlib.h>\n#include \"{stem}.h\"\nint main(int argc, char **argv) {{\n    if (argc < 2) return 9;\n    switch (atoi(argv[1])) {{\n",
     );
     for (i, (f, ti, args, _)) in cases.iter().enumerate() {
         let t = INT_TYS[*ti].0;
@@ -414,7 +665,7 @@ fn overflow_traps_and_wrap_builtins_match_on_c11_and_wasm() -> Result<(), String
     drv.push_str("    default: return 8;\n    }\n    return 0;\n}\n");
     let drv_path = out_dir.join("driver.c");
     fs::write(&drv_path, drv).map_err(|e| e.to_string())?;
-    let c_path = out_dir.join("arith.c");
+    let c_path = out_dir.join(format!("{stem}.c"));
     if let Some(bin) = run_c(&out_dir, &abi_dir, &[&c_path, &drv_path])? {
         for (i, (f, _, args, want)) in cases.iter().enumerate() {
             let out = Command::new(&bin)
@@ -441,15 +692,15 @@ fn overflow_traps_and_wrap_builtins_match_on_c11_and_wasm() -> Result<(), String
     if !has_node() {
         return Ok(());
     }
-    let w_art = wasm::emit_wasm_with_options(&ir, "arith", WasmOptions::default())
+    let w_art = wasm::emit_wasm_with_options(&ir, stem, WasmOptions::default())
         .map_err(|e| format!("{e:?}"))?;
-    wasm::write_wasm_artifacts(&w_art, &out_dir, "arith")?;
-    let wasm_path = out_dir.join("arith.wasm");
+    wasm::write_wasm_artifacts(&w_art, &out_dir, stem)?;
+    let wasm_path = out_dir.join(format!("{stem}.wasm"));
     let mut js = format!(
         "const fs = require('fs');\nconst e = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync('{}'))).exports;\nconst out = [];\n",
         wasm_path.to_string_lossy().replace('\\', "/")
     );
-    for (f, ti, args, _) in &cases {
+    for (f, ti, args, _) in cases {
         let t = INT_TYS[*ti].0;
         let a: Vec<String> = args.iter().map(|v| js_lit(t, *v)).collect();
         let _ = writeln!(

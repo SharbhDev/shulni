@@ -5,8 +5,7 @@
 
 use crate::backend_common::{
     ensure_safe_dir_nofollow, is_float_ty, is_int_ty, is_signed_int_ty, scan_fn_for_crypto_token,
-    scan_name_for_crypto_token, shift_bit_width, unify_expr_tys, validate_artifact_stem,
-    write_regular_atomic,
+    scan_name_for_crypto_token, shift_bit_width, validate_artifact_stem, write_regular_atomic,
 };
 use crate::c11::ContractMode;
 use crate::fault::SnFaultKind;
@@ -1525,6 +1524,7 @@ struct FnEmitter<'a, 'b> {
     fn_name: &'b str,
     /// Integer arithmetic sites that the IR range prover shows cannot overflow.
     proven: &'b BTreeSet<crate::ir::SpanKey>,
+    arm_tys: &'b BTreeMap<crate::ir::SpanKey, IrTy>,
     /// The current compound assignment statement is a proven site.
     stmt_proven: bool,
     /// Position of an `i32.wrap_i64` that narrows an in-range `i64` arithmetic result.
@@ -2534,66 +2534,12 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 IrTy::Option(ok) | IrTy::Result(ok, _) => *ok,
                 _ => IrTy::U64,
             },
-            Expr::If {
-                then_body,
-                else_body,
-                ..
-            } => {
-                let then_t = then_body
-                    .last()
-                    .and_then(|s| match s {
-                        Stmt::Expr(e) => Some(self.infer_expr_ty(e)),
-                        _ => None,
-                    })
-                    .unwrap_or(IrTy::Unit);
-                let else_t = else_body
-                    .last()
-                    .and_then(|s| match s {
-                        Stmt::Expr(e) => Some(self.infer_expr_ty(e)),
-                        _ => None,
-                    })
-                    .unwrap_or(IrTy::Unit);
-                unify_expr_tys(then_t, else_t)
-            }
+            Expr::If { span, .. } | Expr::Match { span, .. } => self
+                .arm_tys
+                .get(&crate::ir::span_key(*span))
+                .cloned()
+                .unwrap_or(IrTy::Unit),
             Expr::Loop { .. } => IrTy::Unit,
-            Expr::Match {
-                scrutinee, arms, ..
-            } => {
-                let s_ty = self.infer_expr_ty(scrutinee);
-                let mut acc = IrTy::Unit;
-                for arm in arms {
-                    let b_ty = self.match_arm_binding_ty(&s_ty, &arm.pat);
-                    let t = if let (Some(b), Some(bt)) = (&arm.binding, b_ty) {
-                        self.infer_expr_ty_with_binding(&arm.expr, b, &bt)
-                    } else {
-                        self.infer_expr_ty(&arm.expr)
-                    };
-                    acc = unify_expr_tys(acc, t);
-                }
-                acc
-            }
-        }
-    }
-
-    fn infer_expr_ty_with_binding(&self, expr: &Expr, name: &str, ty: &IrTy) -> IrTy {
-        match expr {
-            Expr::Ident(id, _) if id == name => ty.clone(),
-            _ => self.infer_expr_ty(expr),
-        }
-    }
-
-    fn match_arm_binding_ty(&self, s_ty: &IrTy, pat: &str) -> Option<IrTy> {
-        match s_ty {
-            IrTy::Option(inner) if pat == "Some" => Some(inner.as_ref().clone()),
-            IrTy::Result(ok, _) if pat == "Ok" => Some(ok.as_ref().clone()),
-            IrTy::Result(_, err) if pat == "Err" => Some(err.as_ref().clone()),
-            IrTy::Named(en_name) => self
-                .mod_ctx
-                .tagged_enums
-                .get(en_name.as_str())
-                .and_then(|en| en.variants.iter().find(|v| v.name == pat))
-                .and_then(|v| v.payload.clone()),
-            _ => None,
         }
     }
 
@@ -5169,6 +5115,7 @@ fn lower_function<'a>(
         file_path,
         fn_name: &f.name,
         proven: &f.proven_arith,
+        arm_tys: &f.arm_tys,
         stmt_proven: false,
         narrow_pos: None,
         const_pos: None,
