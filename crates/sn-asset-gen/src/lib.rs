@@ -11,8 +11,8 @@ pub mod tables;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use diagnostics::{EXIT_CLI, EXIT_ERROR, EXIT_OK};
-use security::{has_control_or_invisible, sanitize_stderr_text};
+use diagnostics::{EXIT_CLI, EXIT_ERROR, EXIT_OK, EXIT_STALE};
+use security::{has_control_or_invisible, sanitize_stderr_text, validate_cli_path};
 
 pub const MAX_CLI_ARGS: usize = 32;
 const MAX_CLI_ARG_BYTES: usize = 4_096;
@@ -33,12 +33,12 @@ pub fn parse_args(raw_args: &[OsString]) -> Result<CliArgs, String> {
     let mut manifest_path: Option<PathBuf> = None;
 
     for raw in raw_args {
+        if raw.len() > MAX_CLI_ARG_BYTES {
+            return Err("CLI argument exceeds maximum byte length.".to_owned());
+        }
         let arg = raw
             .to_str()
             .ok_or_else(|| "CLI argument must be valid UTF-8.".to_owned())?;
-        if arg.len() > MAX_CLI_ARG_BYTES {
-            return Err("CLI argument exceeds maximum byte length.".to_owned());
-        }
         if has_control_or_invisible(arg) {
             return Err(
                 "CLI argument contains forbidden control or invisible characters.".to_owned(),
@@ -46,6 +46,9 @@ pub fn parse_args(raw_args: &[OsString]) -> Result<CliArgs, String> {
         }
         match arg {
             "-h" | "--help" => {
+                if raw_args.len() > 1 {
+                    return Err("Help flag does not accept additional arguments.".to_owned());
+                }
                 help = true;
             }
             "--check" => {
@@ -58,13 +61,18 @@ pub fn parse_args(raw_args: &[OsString]) -> Result<CliArgs, String> {
                 return Err(format!("Unknown flag '{}'.", sanitize_stderr_text(other)));
             }
             path => {
-                if path.trim().is_empty() {
-                    return Err("Manifest path must not be empty.".to_owned());
+                if path.trim().is_empty() || path.trim() != path {
+                    return Err(
+                        "Manifest path must not be empty or have leading/trailing whitespace."
+                            .to_owned(),
+                    );
                 }
                 if manifest_path.is_some() {
                     return Err("Expected exactly one <manifest-path> argument.".to_owned());
                 }
-                manifest_path = Some(PathBuf::from(path));
+                let candidate = PathBuf::from(path);
+                validate_cli_path(&candidate)?;
+                manifest_path = Some(candidate);
             }
         }
     }
@@ -99,12 +107,13 @@ pub fn run_cli(raw_args: &[OsString]) -> u8 {
     match emit::run_manifest(&manifest_path, args.check_only) {
         Ok(()) => EXIT_OK,
         Err(diags) => {
-            let mut code = EXIT_ERROR;
+            let code =
+                if !diags.is_empty() && diags.iter().all(|x| x.code.exit_code() == EXIT_STALE) {
+                    EXIT_STALE
+                } else {
+                    EXIT_ERROR
+                };
             for d in &diags {
-                let d_code = d.code.exit_code();
-                if d_code == 1 && diags.iter().all(|x| x.code.exit_code() == 1) {
-                    code = 1;
-                }
                 eprintln!("{}", sanitize_stderr_text(&d.to_string()));
             }
             code
@@ -135,6 +144,27 @@ mod tests {
         assert!(!ok.help);
         assert!(ok.check_only);
         assert_eq!(ok.manifest_path, Some(PathBuf::from("sn.assets.toml")));
+
+        assert!(parse_args(&[OsString::from("--help"), OsString::from("--help")]).is_err());
+        assert!(parse_args(&[OsString::from("--help"), OsString::from("--check")]).is_err());
+        assert!(parse_args(&[OsString::from("--help"), OsString::from("a.toml")]).is_err());
+
+        for bad_path in [
+            " sn.assets.toml",
+            "sn.assets.toml ",
+            "dir/CON.toml",
+            "dir/nul",
+            "dir/COM0.toml",
+            "dir/CONIN$.toml",
+            "dir/sn.assets.toml:ads",
+            "dir./sn.assets.toml",
+            "dir/sn.assets.toml.",
+        ] {
+            assert!(
+                parse_args(&[OsString::from(bad_path)]).is_err(),
+                "expected rejection for manifest path {bad_path:?}"
+            );
+        }
         Ok(())
     }
 }

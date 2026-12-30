@@ -346,6 +346,24 @@ fn is_windows_reserved_device_name(seg: &str) -> bool {
     )
 }
 
+pub(crate) fn validate_cli_path(path: &Path) -> Result<(), String> {
+    for comp in path.components() {
+        if let std::path::Component::Normal(os) = comp
+            && let Some(seg) = os.to_str()
+            && (seg.contains(':')
+                || seg.ends_with('.')
+                || seg.ends_with(' ')
+                || is_windows_reserved_device_name(seg))
+        {
+            return Err(
+                "Manifest path contains an unsafe Windows device name, ADS colon, or trailing dot/space."
+                    .to_owned(),
+            );
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_safe_rel_path(rel: &str) -> Result<(), String> {
     if rel.is_empty() {
         return Err("Relative path must not be empty.".to_owned());

@@ -97,6 +97,10 @@ fn cli_flags_and_help_exit_codes() {
         EXIT_CLI
     );
     assert_eq!(run_cli(&os_args(&["a.toml", "b.toml"])), EXIT_CLI);
+    assert_eq!(run_cli(&os_args(&["--help", "--check"])), EXIT_CLI);
+    assert_eq!(run_cli(&os_args(&["--help", "sn.assets.toml"])), EXIT_CLI);
+    assert_eq!(run_cli(&os_args(&["assets/CON.toml"])), EXIT_CLI);
+    assert_eq!(run_cli(&os_args(&[" sn.assets.toml"])), EXIT_CLI);
 }
 
 #[test]
