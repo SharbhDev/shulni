@@ -829,7 +829,7 @@ pub fn verify_module_ir(module: &ModuleIr, config: &VerifyConfig) -> ModuleVerif
         });
     }
     if config.strict_no_trap {
-        overflow::require_no_overflow(module, &mut reports);
+        overflow::require_no_overflow(module, summaries.as_ref(), &mut reports);
     }
     let trusted_extern_fns = module
         .externs

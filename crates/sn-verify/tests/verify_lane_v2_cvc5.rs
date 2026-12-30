@@ -4498,3 +4498,51 @@ pub fn trapping_plain_requires(x: U8) -> U8 ! {} requires x == 255 requires (x +
     }
     Ok(())
 }
+
+#[test]
+fn v2_live_ensures_overflow_and_clause_isolation() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let src = "\
+pub fn bad_add(x: U8) -> U8 ! {} ensures (x + 1) <= 255 {
+    0
+}
+
+pub fn multi_leak(x: U8) -> U8 ! {} ensures (x + 1) >= 1 ensures (x & 255) < 255 {
+    x
+}
+
+pub fn ok_guarded_add(x: U8) -> U8 ! {} requires x < 255 ensures (x + 1) <= 255 {
+    0
+}
+
+pub fn ok_disj_add(x: U8) -> U8 ! {} ensures (x == 255) || ((x + 1) <= 255) {
+    0
+}
+";
+    let rep = verify_source("v2_ensures_overflow.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+
+    for name in ["bad_add", "multi_leak"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected V2 not Proved for {name}, got {f:#?}"
+        );
+    }
+    for name in ["ok_guarded_add", "ok_disj_add"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected V2 Proved for {name}, got {f:#?}"
+        );
+    }
+    Ok(())
+}

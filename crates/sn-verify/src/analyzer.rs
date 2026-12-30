@@ -1114,10 +1114,17 @@ impl<'a> Analyzer<'a> {
         };
         for ct in &self.func.contracts {
             if ct.kind == ContractKind::Ensures {
+                let mut c_env = r_env.clone();
                 let mutates = self.expr_has_mutation(&ct.expr);
-                let _ = self.eval_expr(&mut r_env, &ct.expr);
-                let proved =
-                    !mutates && !r_env.definite_trap && r_env.proves_cond(&ct.expr, &self.consts);
+                let obl_mark = self.obligations.len();
+                let _ = self.eval_expr(&mut c_env, &ct.expr);
+                let sub_obl_unproved = self.obligations[obl_mark..]
+                    .iter()
+                    .any(|o| o.status != ObligationStatus::Proved);
+                let proved = !mutates
+                    && !c_env.definite_trap
+                    && !sub_obl_unproved
+                    && c_env.proves_cond_with_checked_bounds(&ct.expr, &self.consts);
                 self.obligations.push(ObligationReport {
                     kind: ObligationKind::Ensures,
                     line: ct.span.line,
@@ -1783,21 +1790,18 @@ impl<'a> Analyzer<'a> {
         else {
             return;
         };
-        let (li, _) = env.eval_interval(lhs, &self.consts);
-        let exact = match (op, rhs) {
-            (Some(op), Some(rhs)) => {
-                let (ri, _) = env.eval_interval(rhs, &self.consts);
-                match op {
-                    BinOp::Add => li.iv_add(ri),
-                    BinOp::Sub => li.iv_sub(ri),
-                    _ => li.iv_mul(ri),
-                }
+        let (exact, child_traps) = match (op, rhs) {
+            (Some(op), Some(rhs)) => env.exact_arith_interval(op, lhs, rhs, &self.consts),
+            _ => {
+                let (li, _, traps) = env.eval_interval_checked(lhs, &self.consts);
+                (li.iv_neg(), traps)
             }
-            _ => li.iv_neg(),
         };
         let stale =
             self.expr_has_mutation(lhs) || rhs.is_some_and(|rhs| self.expr_has_mutation(rhs));
-        if env.unreachable || (!stale && (exact.is_empty() || (exact.lo >= lo && exact.hi <= hi))) {
+        if env.unreachable
+            || (!stale && !child_traps && (exact.is_empty() || (exact.lo >= lo && exact.hi <= hi)))
+        {
             self.overflow.proved.insert(site);
         } else {
             self.overflow.unproved.insert(site);

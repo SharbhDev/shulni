@@ -974,3 +974,56 @@ pub fn match_both_trap(o: Option<U8>, x: U8) -> U8 ! {} requires x == 255 ensure
     }
     Ok(())
 }
+
+#[test]
+fn smt2_ensures_trap_guards_conjoined_and_isolated_per_clause() -> Result<(), String> {
+    let src = "\
+pub fn bad_add(x: U8) -> U8 ! {} ensures (x + 1) <= 255 {
+    0
+}
+
+pub fn multi(x: U8) -> U8 ! {} ensures (x + 1) >= 1 ensures (x & 255) < 255 {
+    x
+}
+";
+    let report = emit_source_smt2("ensures_isolation.sn", src, TargetProfile::default(), false)
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    let bad = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "bad_add" && o.kind == ObligationKind::Ensures)
+        .ok_or("missing bad_add Ensures")?;
+    assert_valid_smt2(&bad.script);
+    assert!(
+        bad.script.contains("(assert (not (and "),
+        "ensures overflow guard must be conjoined inside (not (and ...)):\n{}",
+        bad.script
+    );
+    assert!(
+        !bad.script.contains("; No-overflow trap guards"),
+        "ensures overflow guard must not be assumed as a body trap guard:\n{}",
+        bad.script
+    );
+
+    let multi: Vec<_> = report
+        .obligations
+        .iter()
+        .filter(|o| o.fn_name == "multi" && o.kind == ObligationKind::Ensures)
+        .collect();
+    assert_eq!(multi.len(), 2, "expected 2 Ensures obligations for multi");
+    assert_valid_smt2(&multi[0].script);
+    assert_valid_smt2(&multi[1].script);
+    assert!(
+        multi[0].script.contains("(assert (not (and "),
+        "clause 1 must conjoin its own trap guard:\n{}",
+        multi[0].script
+    );
+    assert!(
+        !multi[1].script.contains("; No-overflow trap guards")
+            && !multi[1].script.contains("(assert (not (and "),
+        "clause 2 must not inherit clause 1 trap guards:\n{}",
+        multi[1].script
+    );
+    Ok(())
+}

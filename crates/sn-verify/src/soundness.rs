@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BATCH_SIZE: usize = 500;
-const CASE_KIND_COUNT: usize = 155;
+const CASE_KIND_COUNT: usize = 158;
 
 const PRELUDE_FN_COUNT: usize = 29;
 const PRELUDE: &str = "\
@@ -539,6 +539,9 @@ enum CaseKind {
     BuggyMatchBothTrapEnsures,
     SafeTrapOvfAddGtU8,
     SafeNegI8GtMin,
+    BuggyEnsuresOverflowAdd,
+    BuggyEnsuresMultiClauseOverflowLeak,
+    SafeEnsuresGuardedAdd,
 }
 
 impl CaseKind {
@@ -686,6 +689,8 @@ impl CaseKind {
                 | Self::BuggyGuardMutByValEnsuresDiv
                 | Self::BuggyIfBothTrapEnsures
                 | Self::BuggyMatchBothTrapEnsures
+                | Self::BuggyEnsuresOverflowAdd
+                | Self::BuggyEnsuresMultiClauseOverflowLeak
         )
     }
 }
@@ -1463,7 +1468,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::BuggyV2BitwiseVacuousRequiresDiv,
             ),
         },
-        _ => match (idx / 16) % 35 {
+        _ => match (idx / 16) % 38 {
             0 => (
                 format!(
                     "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i <= {arr_len} {{\n    let a: [U64; {arr_len}] = [0; {arr_len}]\n    a[i]\n}}\n"
@@ -1668,6 +1673,24 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::SafeNegI8GtMin,
             ),
+            34 => (
+                format!(
+                    "pub fn {fn_name}(x: U8) -> U8 ! {{}} ensures (x + 1) <= 255 {{\n    0\n}}\n"
+                ),
+                CaseKind::BuggyEnsuresOverflowAdd,
+            ),
+            35 => (
+                format!(
+                    "pub fn {fn_name}(x: U8) -> U8 ! {{}} ensures (x + 1) >= 1 ensures (x & 255) < 255 {{\n    x\n}}\n"
+                ),
+                CaseKind::BuggyEnsuresMultiClauseOverflowLeak,
+            ),
+            36 => (
+                format!(
+                    "pub fn {fn_name}(x: U8) -> U8 ! {{}} requires x < 255 ensures (x + 1) <= 255 {{\n    x\n}}\n"
+                ),
+                CaseKind::SafeEnsuresGuardedAdd,
+            ),
             _ => (
                 format!(
                     "pub fn {fn_name}(a: U8) -> U64 ! {{}} {{\n    let m = a / 2\n    m << 8\n}}\n"
@@ -1760,6 +1783,11 @@ fn append_driver_call(drv: &mut String, idx: usize, name: &str, kind: CaseKind) 
         CaseKind::SafeNegI8GtMin => {
             drv.push_str(&format!(
                 "    sink ^= (uint64_t)sn_{name}(-127);\n    sink ^= (uint64_t)sn_{name}(127);\n"
+            ));
+        }
+        CaseKind::SafeEnsuresGuardedAdd => {
+            drv.push_str(&format!(
+                "    sink ^= (uint64_t)sn_{name}(0u);\n    sink ^= (uint64_t)sn_{name}(254u);\n"
             ));
         }
         _ => {}
@@ -2120,7 +2148,7 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
     }
 
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    debug_assert_eq!(CASE_KIND_COUNT, 155);
+    debug_assert_eq!(CASE_KIND_COUNT, 158);
     Ok(SoundnessReport {
         total_programs: config.count,
         proved_programs: total_proved,

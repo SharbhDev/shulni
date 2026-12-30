@@ -16,31 +16,72 @@ type Gap = (SpanKey, String);
 
 /// Adds an `Overflow` obligation to each claim whose overflow freedom is not
 /// proved. `reports` follows the order of `module.functions`.
-pub(crate) fn require_no_overflow(module: &ModuleIr, reports: &mut [FnVerifyReport]) {
+pub(crate) fn require_no_overflow(
+    module: &ModuleIr,
+    summaries: Option<&analyzer::ModuleSummaries>,
+    reports: &mut [FnVerifyReport],
+) {
     let claims = |f: &FnIr| {
         f.attrs.is_no_trap || f.contracts.iter().any(|c| c.kind == ContractKind::Ensures)
     };
-    if !module.functions.iter().any(claims) {
+    let is_opaque: Vec<bool> = module
+        .functions
+        .iter()
+        .map(|f| analyzer::is_opaque_secret_fn(module, f))
+        .collect();
+    if !module
+        .functions
+        .iter()
+        .zip(&is_opaque)
+        .any(|(f, &opaque)| !opaque && claims(f))
+    {
         return;
     }
-    let local = local_gaps(module);
-    let tainted = tainted_fns(module, &local);
-    for ((func, mut gaps), report) in module.functions.iter().zip(local).zip(reports) {
-        if !claims(func) {
+    let built_summaries;
+    let mod_sum = match summaries {
+        Some(s) => s,
+        None => {
+            built_summaries = analyzer::build_module_summaries(module);
+            &built_summaries
+        }
+    };
+    let local = local_gaps(module, &is_opaque, mod_sum);
+    let overflow_tainted = tainted_fns(module, &local);
+    let trap_seeds: Vec<&str> = module
+        .functions
+        .iter()
+        .zip(&is_opaque)
+        .zip(reports.iter())
+        .filter(|((_, opaque), report)| !**opaque && has_unproved_trap(report))
+        .map(|((f, _), _)| f.name.as_str())
+        .collect();
+    let trap_tainted = tainted_fns_from(module, trap_seeds);
+    for (((func, &opaque), mut gaps), report) in module
+        .functions
+        .iter()
+        .zip(&is_opaque)
+        .zip(local)
+        .zip(reports)
+    {
+        if opaque || !claims(func) {
             continue;
         }
         let callees: BTreeSet<&String> = func.body_callees.iter().collect();
-        gaps.extend(
-            callees
-                .into_iter()
-                .filter(|name| tainted.contains(name.as_str()))
-                .map(|name| {
-                    (
-                        span_key(func.span),
-                        format!("integer overflow is not proved absent in callee '{name}'"),
-                    )
-                }),
-        );
+        gaps.extend(callees.into_iter().filter_map(|name| {
+            if overflow_tainted.contains(name.as_str()) {
+                Some((
+                    span_key(func.span),
+                    format!("integer overflow is not proved absent in callee '{name}'"),
+                ))
+            } else if trap_tainted.contains(name.as_str()) {
+                Some((
+                    span_key(func.span),
+                    format!("runtime trap is not proved absent in callee '{name}'"),
+                ))
+            } else {
+                None
+            }
+        }));
         if gaps.is_empty() {
             continue;
         }
@@ -63,15 +104,47 @@ pub(crate) fn require_no_overflow(module: &ModuleIr, reports: &mut [FnVerifyRepo
     }
 }
 
+fn has_unproved_trap(report: &FnVerifyReport) -> bool {
+    if matches!(
+        report.verdict,
+        VerifyVerdict::Proved | VerifyVerdict::Unsupported
+    ) {
+        return false;
+    }
+    if !report.obligations.is_empty() {
+        return report.obligations.iter().any(|o| {
+            o.status != ObligationStatus::Proved
+                && matches!(
+                    o.kind,
+                    ObligationKind::Bounds
+                        | ObligationKind::DivZero
+                        | ObligationKind::DivOverflow
+                        | ObligationKind::ShiftRange
+                        | ObligationKind::Overflow
+                        | ObligationKind::VacuousRequires
+                )
+        });
+    }
+    // Fail closed when obligations are omitted on a non-proved cached/unavailable report.
+    true
+}
+
 /// For each function, the sites and the calls in its own body that can end in an
 /// overflow trap.
-fn local_gaps(module: &ModuleIr) -> Vec<Vec<Gap>> {
-    let summaries = analyzer::build_module_summaries(module);
+fn local_gaps(
+    module: &ModuleIr,
+    is_opaque: &[bool],
+    summaries: &analyzer::ModuleSummaries,
+) -> Vec<Vec<Gap>> {
     module
         .functions
         .iter()
-        .map(|func| {
-            let walk = analyzer::walk_overflow(module, func, &summaries);
+        .zip(is_opaque)
+        .map(|(func, &opaque)| {
+            if opaque {
+                return Vec::new();
+            }
+            let walk = analyzer::walk_overflow(module, func, summaries);
             let sites = func
                 .arith_sites
                 .keys()
@@ -91,19 +164,27 @@ fn local_gaps(module: &ModuleIr) -> Vec<Vec<Gap>> {
 /// The functions that have a gap or reach one through calls. A worklist over the
 /// reversed call graph, so a long chain needs no deep stack.
 fn tainted_fns<'a>(module: &'a ModuleIr, local: &[Vec<Gap>]) -> BTreeSet<&'a str> {
-    let mut callers: BTreeMap<&str, Vec<&'a str>> = BTreeMap::new();
-    for func in &module.functions {
-        for callee in &func.body_callees {
-            callers.entry(callee).or_default().push(&func.name);
-        }
-    }
-    let mut tainted: BTreeSet<&'a str> = module
+    let seeds = module
         .functions
         .iter()
         .zip(local)
         .filter(|(_, gaps)| !gaps.is_empty())
         .map(|(f, _)| f.name.as_str())
         .collect();
+    tainted_fns_from(module, seeds)
+}
+
+fn tainted_fns_from<'a>(module: &'a ModuleIr, seeds: Vec<&'a str>) -> BTreeSet<&'a str> {
+    if seeds.is_empty() {
+        return BTreeSet::new();
+    }
+    let mut callers: BTreeMap<&str, Vec<&'a str>> = BTreeMap::new();
+    for func in &module.functions {
+        for callee in &func.body_callees {
+            callers.entry(callee).or_default().push(&func.name);
+        }
+    }
+    let mut tainted: BTreeSet<&'a str> = seeds.iter().copied().collect();
     let mut work: Vec<&str> = tainted.iter().copied().collect();
     while let Some(name) = work.pop() {
         for &caller in callers.get(name).into_iter().flatten() {

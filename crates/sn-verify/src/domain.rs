@@ -1738,10 +1738,254 @@ impl RelEnv {
         }
     }
 
+    /// Returns the exact unclipped `i128` interval for `Add`, `Sub`, or `Mul`,
+    /// tightened with relational facts in `self`, plus whether either child traps.
+    pub(crate) fn exact_arith_interval(
+        &self,
+        op: BinOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        consts: &BTreeMap<String, i128>,
+    ) -> (Interval, bool) {
+        let (li, lf, l_traps) = self.eval_interval_checked(lhs, consts);
+        let (ri, rf, r_traps) = self.eval_interval_checked(rhs, consts);
+        let mut iv = match op {
+            BinOp::Add => li.iv_add(ri),
+            BinOp::Sub => li.iv_sub(ri),
+            _ => li.iv_mul(ri),
+        };
+        let apply_add_const_diffs = |iv: &mut Interval, p: &str, k: i128| {
+            for ((a, b), &d) in &self.diffs {
+                if a == p
+                    && let Some(b_iv) = self.vars.get(b).copied()
+                    && b_iv.hi < i128::MAX / 4
+                    && let Some(upper) = b_iv.hi.checked_add(d).and_then(|v| v.checked_add(k))
+                {
+                    *iv = iv.intersect(Interval::new(i128::MIN / 4, upper));
+                }
+                if b == p
+                    && let Some(a_iv) = self.vars.get(a).copied()
+                    && a_iv.lo > i128::MIN / 4
+                    && let Some(lower) = a_iv.lo.checked_sub(d).and_then(|v| v.checked_add(k))
+                {
+                    *iv = iv.intersect(Interval::new(lower, i128::MAX / 4));
+                }
+            }
+        };
+        match op {
+            BinOp::Add => {
+                if let (Some(LinearForm::Alias(a)), Some(LinearForm::Alias(b))) = (&lf, &rf)
+                    && let Some(cap) = self.get_sum_upper(a, b)
+                {
+                    iv = iv.intersect(Interval::new(i128::MIN / 4, cap));
+                }
+                if let (Some(LinearForm::Alias(p)), None) = (&lf, &rf)
+                    && ri.lo == ri.hi
+                {
+                    apply_add_const_diffs(&mut iv, p, ri.lo);
+                } else if let (None, Some(LinearForm::Alias(p))) = (&lf, &rf)
+                    && li.lo == li.hi
+                {
+                    apply_add_const_diffs(&mut iv, p, li.lo);
+                }
+            }
+            BinOp::Sub => {
+                if let (Some(LinearForm::Alias(p)), None) = (&lf, &rf)
+                    && ri.lo == ri.hi
+                    && let Some(k) = ri.lo.checked_neg()
+                {
+                    apply_add_const_diffs(&mut iv, p, k);
+                } else if let (Some(LinearForm::Alias(a)), Some(LinearForm::Alias(b))) = (&lf, &rf)
+                {
+                    if let Some(&d_hi) = self.diffs.get(&(a.clone(), b.clone())) {
+                        iv = iv.intersect(Interval::new(i128::MIN / 4, d_hi));
+                    }
+                    if let Some(&d_lo) = self.diffs.get(&(b.clone(), a.clone()))
+                        && let Some(lower) = d_lo.checked_neg()
+                    {
+                        iv = iv.intersect(Interval::new(lower, i128::MAX / 4));
+                    }
+                }
+            }
+            _ => {}
+        }
+        (iv, l_traps || r_traps)
+    }
+
+    /// Returns `true` when evaluating `expr` under `self` may trigger a runtime trap.
+    pub fn expr_may_trap(&self, expr: &Expr, consts: &BTreeMap<String, i128>) -> bool {
+        self.expr_may_trap_inner(expr, consts, false)
+    }
+
+    fn expr_may_trap_inner(
+        &self,
+        expr: &Expr,
+        consts: &BTreeMap<String, i128>,
+        allow_checked_index: bool,
+    ) -> bool {
+        if self.unreachable {
+            return false;
+        }
+        match expr {
+            Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) | Expr::Ident(_, _) => false,
+            Expr::Field { target, .. } | Expr::Borrow { target, .. } => {
+                self.expr_may_trap_inner(target, consts, allow_checked_index)
+            }
+            Expr::Index { target, index, .. } => {
+                if allow_checked_index {
+                    self.expr_may_trap_inner(target, consts, true)
+                        || self.expr_may_trap_inner(index, consts, true)
+                } else {
+                    true
+                }
+            }
+            Expr::Unary {
+                op, expr: inner, ..
+            } => {
+                if self.expr_may_trap_inner(inner, consts, allow_checked_index) {
+                    return true;
+                }
+                if *op == UnOp::Neg && !is_int_literal_expr(inner) {
+                    let Some(ty) = self.expr_int_ty(inner, consts) else {
+                        return true;
+                    };
+                    if is_signed_int_ir_ty(&ty) {
+                        let Some(ty_iv) = Interval::from_ir_ty(&ty) else {
+                            return true;
+                        };
+                        let (iv, _, traps) = self.eval_interval_checked(inner, consts);
+                        if traps {
+                            return true;
+                        }
+                        let exact = iv.iv_neg();
+                        return !exact.is_empty() && (exact.lo < ty_iv.lo || exact.hi > ty_iv.hi);
+                    }
+                }
+                false
+            }
+            Expr::Bin { op, lhs, rhs, .. } => match op {
+                BinOp::And => {
+                    if self.expr_may_trap_inner(lhs, consts, allow_checked_index) {
+                        return true;
+                    }
+                    let mut rhs_env = self.clone();
+                    rhs_env.refine_cond(lhs, true, consts);
+                    rhs_env.expr_may_trap_inner(rhs, consts, allow_checked_index)
+                }
+                BinOp::Or => {
+                    if self.expr_may_trap_inner(lhs, consts, allow_checked_index) {
+                        return true;
+                    }
+                    let mut rhs_env = self.clone();
+                    rhs_env.refine_cond(lhs, false, consts);
+                    rhs_env.expr_may_trap_inner(rhs, consts, allow_checked_index)
+                }
+                BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                    if self.expr_may_trap_inner(lhs, consts, allow_checked_index)
+                        || self.expr_may_trap_inner(rhs, consts, allow_checked_index)
+                    {
+                        return true;
+                    }
+                    let Some(ty_iv) = self
+                        .expr_int_ty(expr, consts)
+                        .and_then(|t| Interval::from_ir_ty(&t))
+                    else {
+                        return true;
+                    };
+                    let (exact, child_traps) = self.exact_arith_interval(*op, lhs, rhs, consts);
+                    child_traps
+                        || (!exact.is_empty() && (exact.lo < ty_iv.lo || exact.hi > ty_iv.hi))
+                }
+                BinOp::Div | BinOp::Rem => {
+                    if self.expr_may_trap_inner(lhs, consts, allow_checked_index)
+                        || self.expr_may_trap_inner(rhs, consts, allow_checked_index)
+                    {
+                        return true;
+                    }
+                    let (li, _, lt) = self.eval_interval_checked(lhs, consts);
+                    let (ri, _, rt) = self.eval_interval_checked(rhs, consts);
+                    if lt || rt || ri.contains(0) {
+                        return true;
+                    }
+                    if combine_signedness(
+                        self.expr_signedness(lhs, consts),
+                        self.expr_signedness(rhs, consts),
+                    ) != Some(false)
+                    {
+                        let min_val = self
+                            .expr_int_ty(expr, consts)
+                            .and_then(|t| Interval::from_ir_ty(&t))
+                            .map_or(i128::from(i64::MIN), |iv| iv.lo);
+                        if (li.contains(min_val) || li.contains(i128::from(i64::MIN)))
+                            && ri.contains(-1)
+                        {
+                            return true;
+                        }
+                    }
+                    false
+                }
+                BinOp::Shl | BinOp::Shr => {
+                    if self.expr_may_trap_inner(lhs, consts, allow_checked_index)
+                        || self.expr_may_trap_inner(rhs, consts, allow_checked_index)
+                    {
+                        return true;
+                    }
+                    let Some(width) = self.expr_int_ty(lhs, consts).and_then(|t| match t {
+                        IrTy::U8 | IrTy::I8 => Some(8_i128),
+                        IrTy::U16 | IrTy::I16 => Some(16),
+                        IrTy::U32 | IrTy::I32 => Some(32),
+                        IrTy::U64 | IrTy::I64 => Some(64),
+                        _ => None,
+                    }) else {
+                        return true;
+                    };
+                    let (ri, _, rt) = self.eval_interval_checked(rhs, consts);
+                    rt || ri.is_empty() || ri.lo < 0 || ri.hi >= width
+                }
+                _ => {
+                    self.expr_may_trap_inner(lhs, consts, allow_checked_index)
+                        || self.expr_may_trap_inner(rhs, consts, allow_checked_index)
+                }
+            },
+            Expr::Call { callee, args, .. } => {
+                if !self.shadowed_builtins.contains(callee)
+                    && parse_int_builtin(callee).is_some_and(|b| args.len() == b.arity())
+                {
+                    return args
+                        .iter()
+                        .any(|a| self.expr_may_trap_inner(a, consts, allow_checked_index));
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
     /// Returns `true` when `expr` is definitely satisfied under `self`.
     pub fn proves_cond(&self, expr: &Expr, consts: &BTreeMap<String, i128>) -> bool {
         if self.unreachable {
             return true;
+        }
+        if self.expr_may_trap(expr, consts) {
+            return false;
+        }
+        let mut negated = self.clone();
+        negated.refine_cond(expr, false, consts);
+        negated.unreachable
+    }
+
+    /// Like [`Self::proves_cond`], but permits array indexing whose bounds have
+    /// already been proved by the caller's obligation check.
+    pub(crate) fn proves_cond_with_checked_bounds(
+        &self,
+        expr: &Expr,
+        consts: &BTreeMap<String, i128>,
+    ) -> bool {
+        if self.unreachable {
+            return true;
+        }
+        if self.expr_may_trap_inner(expr, consts, true) {
+            return false;
         }
         let mut negated = self.clone();
         negated.refine_cond(expr, false, consts);

@@ -2283,8 +2283,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.45");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.42");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.46");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.43");
 
     let src = "\
 @trusted_extern
@@ -6511,5 +6511,227 @@ pub fn trapping_plain_requires(x: U8) -> U8 ! {} requires x == 255 requires (x +
             "expected Proved for {name}, got {f:#?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn v1_trapping_ensures_requires_and_clause_isolation() -> Result<(), String> {
+    let src = "\
+pub fn bad_add_le(x: U8) -> U8 ! {} ensures (x + 1) <= 255 {
+    0
+}
+
+pub fn bad_add_ge(x: U8) -> U8 ! {} ensures (x + 1) >= 1 {
+    0
+}
+
+pub fn bad_neg_i8(x: I8) -> I8 ! {} ensures -x >= -127 {
+    0
+}
+
+pub fn multi_partial(x: U8) -> U8 ! {} ensures (x + 1) <= 255 ensures result == 0 {
+    0
+}
+
+pub fn multi_leak(x: U8) -> U8 ! {} ensures (x + 1) >= 1 ensures (x & 255) < 255 {
+    x
+}
+
+fn callee_trap_req(a: U8) -> U8 ! {} requires (a + 1) <= 255 ensures result == 0 {
+    0
+}
+
+pub fn caller_unproved_trap_req(x: U8) -> U8 ! {} ensures result == 0 {
+    callee_trap_req(x)
+}
+
+pub fn ok_guarded_add(x: U8) -> U8 ! {} requires x < 255 ensures (x + 1) <= 255 {
+    0
+}
+
+pub fn ok_disj_add(x: U8) -> U8 ! {} ensures (x == 255) || ((x + 1) <= 255) {
+    0
+}
+
+pub fn ok_rel_sub(x: U8, y: U8) -> U8 ! {} requires y <= x ensures result <= 255 {
+    x - y
+}
+
+pub fn ok_rel_sub_ens(x: U8, y: U8) -> U8 ! {} requires y <= x ensures (x - y) <= 255 {
+    0
+}
+
+pub fn inc_default_ok(x: U8) -> U8 ! {} ensures result > x {
+    x + 1
+}
+";
+    let rep = verify_source("v1_ensures_trap.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "bad_add_le",
+        "bad_add_ge",
+        "bad_neg_i8",
+        "multi_partial",
+        "multi_leak",
+        "caller_unproved_trap_req",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Unknown,
+            "expected Unknown for {name}, got {f:#?}"
+        );
+    }
+
+    let mp = rep
+        .find_fn("multi_partial")
+        .ok_or("missing multi_partial")?;
+    assert_eq!(mp.proved, 1, "clause 2 should remain proved: {mp:#?}");
+    assert_eq!(mp.unknown, 1, "clause 1 should be unknown: {mp:#?}");
+
+    for name in [
+        "ok_guarded_add",
+        "ok_disj_add",
+        "ok_rel_sub",
+        "ok_rel_sub_ens",
+        "inc_default_ok",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected Proved for {name}, got {f:#?}"
+        );
+    }
+
+    let strict = VerifyConfig {
+        strict_no_trap: true,
+        ..VerifyConfig::default()
+    };
+    let srep = verify_source("v1_ensures_trap_strict.sn", src, &strict)
+        .map_err(|d| format!("strict check failed: {d:?}"))?;
+    assert_eq!(
+        srep.find_fn("ok_rel_sub")
+            .ok_or("missing ok_rel_sub")?
+            .verdict,
+        VerifyVerdict::Proved
+    );
+    let inc = srep
+        .find_fn("inc_default_ok")
+        .ok_or("missing inc_default_ok")?;
+    assert_eq!(inc.verdict, VerifyVerdict::Unknown, "{inc:#?}");
+    assert!(
+        inc.obligations
+            .iter()
+            .any(|o| o.kind == ObligationKind::Overflow),
+        "{inc:#?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn strict_no_trap_preserves_crypto_leaf_opacity_and_taints_non_overflow_traps() -> Result<(), String>
+{
+    let strict = VerifyConfig {
+        strict_no_trap: true,
+        ..VerifyConfig::default()
+    };
+
+    let leaf_src = "\
+@crypto_leaf
+fn secret_step(x: U8) -> U8 ! {} {
+    x + 1
+}
+
+pub fn wrap_secret(x: U8) -> U8 ! {} ensures result >= 0 {
+    let y: U8 = secret_step(x)
+    y + 1
+}
+";
+    let leaf_rep =
+        verify_source("leaf.sn", leaf_src, &strict).map_err(|d| format!("check failed: {d:?}"))?;
+    let wrap = leaf_rep
+        .find_fn("wrap_secret")
+        .ok_or("missing wrap_secret")?;
+    assert_eq!(wrap.verdict, VerifyVerdict::Unsupported, "{wrap:#?}");
+    assert_eq!(wrap.unknown, 0, "{wrap:#?}");
+    assert!(wrap.obligations.is_empty(), "{wrap:#?}");
+    assert!(!leaf_rep.has_strict_no_trap_failure(), "{leaf_rep:#?}");
+    let sarif = leaf_rep.to_sarif("leaf.sn");
+    assert!(
+        sarif.contains("\"results\":[]") && !sarif.contains("\"ruleId\":\"OBL_OVERFLOW\""),
+        "{sarif}"
+    );
+
+    let mut nt_module =
+        srx_sn::check_source("leaf.sn", leaf_src).map_err(|d| format!("check failed: {d:?}"))?;
+    let wrap_ir = nt_module
+        .functions
+        .iter_mut()
+        .find(|f| f.name == "wrap_secret")
+        .ok_or("missing wrap_secret ir")?;
+    wrap_ir.attrs.is_no_trap = true;
+    let nt_rep = sn_verify::verify_module_ir(&nt_module, &strict);
+    let f = nt_rep.find_fn("wrap_secret").ok_or("missing wrap_secret")?;
+    assert_eq!(f.verdict, VerifyVerdict::Unsupported, "{f:#?}");
+    assert_eq!(f.unknown, 0, "{f:#?}");
+    assert!(f.obligations.is_empty(), "{f:#?}");
+    assert!(nt_rep.has_strict_no_trap_failure(), "{nt_rep:#?}");
+
+    let trap_callee_src = "\
+fn div_risk(tag: U64, x: I64) -> I64 ! {} {
+    if tag == 123456 {
+        x / -1
+    } else {
+        0
+    }
+}
+
+fn shift_risk(tag: U64, s: U64) -> U64 ! {} {
+    if tag == 123456 {
+        1 << s
+    } else {
+        0
+    }
+}
+
+fn unproved_ens_only(x: U8) -> U8 ! {} ensures result < 10 {
+    x
+}
+
+pub fn call_div_risk(tag: U64, x: I64) -> I64 ! {} ensures result == 0 {
+    let _v = div_risk(tag, x)
+    0
+}
+
+pub fn call_shift_risk(tag: U64, s: U64) -> U64 ! {} ensures result == 0 {
+    let _v = shift_risk(tag, s)
+    0
+}
+
+pub fn call_ens_only(x: U8) -> U8 ! {} ensures result == 0 {
+    let _v = unproved_ens_only(x)
+    0
+}
+";
+    let trap_rep = verify_source("callee_traps.sn", trap_callee_src, &strict)
+        .map_err(|d| format!("check failed: {d:?}"))?;
+    for name in ["call_div_risk", "call_shift_risk"] {
+        let f = trap_rep
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(f.verdict, VerifyVerdict::Unknown, "{name}: {f:#?}");
+        assert!(
+            f.obligations
+                .iter()
+                .any(|o| o.kind == ObligationKind::Overflow && o.detail.contains("runtime trap")),
+            "{name}: {f:#?}"
+        );
+    }
+    let clean = trap_rep
+        .find_fn("call_ens_only")
+        .ok_or("missing call_ens_only")?;
+    assert_eq!(clean.verdict, VerifyVerdict::Proved, "{clean:#?}");
     Ok(())
 }

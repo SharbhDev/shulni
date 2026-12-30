@@ -1518,8 +1518,10 @@ impl<'a> SmtEmitter<'a> {
             if ct.kind != ContractKind::Ensures {
                 continue;
             }
+            let mut c_ctx = r_ctx.clone();
+            let guard_mark = c_ctx.trap_guards.len();
             let mutates = self.expr_has_mutation(&ct.expr);
-            self.walk_expr(&mut r_ctx, &ct.expr);
+            self.walk_expr(&mut c_ctx, &ct.expr);
             if !self.should_emit(ObligationKind::Ensures, ct.span.line, ct.span.col) {
                 continue;
             }
@@ -1527,11 +1529,21 @@ impl<'a> SmtEmitter<'a> {
                 self.record_skipped(ObligationKind::Ensures, ct.span.line, ct.span.col);
                 continue;
             }
-            match self.encode_expr(&mut r_ctx, &ct.expr) {
+            c_ctx.trap_guards.truncate(guard_mark);
+            match self.encode_expr(&mut c_ctx, &ct.expr) {
                 Some(et) if et.sort == SmtSort::Bool => {
-                    let neg = format!("(not {})", et.expr);
+                    let ensures_guards = c_ctx.trap_guards.split_off(guard_mark);
+                    let neg = if ensures_guards.is_empty() {
+                        format!("(not {})", et.expr)
+                    } else {
+                        format!(
+                            "(not (and {} {}))",
+                            conjoin_smt_bools(ensures_guards),
+                            et.expr
+                        )
+                    };
                     self.emit_query(
-                        &r_ctx,
+                        &c_ctx,
                         ObligationKind::Ensures,
                         ct.span.line,
                         ct.span.col,
