@@ -1450,3 +1450,52 @@ fn cli_pkg_lock_rejects_duplicate_flags_and_unsafe_paths() -> Result<(), String>
     }
     Ok(())
 }
+
+#[test]
+fn cli_pkg_check_rejects_duplicate_flags_and_unsafe_paths() -> Result<(), String> {
+    use std::process::Command;
+
+    let bin = env!("CARGO_BIN_EXE_srx-sn");
+    let cases: &[&[&str]] = &[
+        &["pkg-check", "--json", "--json", "sn.toml"],
+        &["pkg-check", "--locked", "--locked", "sn.toml"],
+        &["pkg-check", "--strict-caps", "--strict-caps", "sn.toml"],
+        &[
+            "pkg-check",
+            "--profile",
+            "host",
+            "--profile",
+            "rp2350",
+            "sn.toml",
+        ],
+        &[
+            "pkg-check",
+            "--cache-dir",
+            "a",
+            "--cache-dir",
+            "b",
+            "sn.toml",
+        ],
+        &["pkg-check", "--cache-dir", "../escape", "sn.toml"],
+        &["pkg-check", "--depot", "a", "--depot", "b", "sn.toml"],
+        &["pkg-check", "--depot=", "sn.toml"],
+        &["pkg-check", "--depot", "-evil", "sn.toml"],
+        &["pkg-check", "--depot", "../escape", "sn.toml"],
+        &["pkg-check", "../escape/sn.toml"],
+        &["pkg-check", "a/sn.toml", "b/sn.toml"],
+    ];
+    for args in cases {
+        let out = Command::new(bin)
+            .args(*args)
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            out.status.code(),
+            Some(3),
+            "expected exit code 3 for args {args:?}, got {:?}: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    Ok(())
+}

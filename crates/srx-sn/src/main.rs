@@ -920,6 +920,7 @@ fn cmd_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
 fn cmd_pkg_check(args: &[String]) -> Result<(), (u8, String)> {
     let mut json = false;
     let mut locked = false;
+    let mut profile_set = false;
     let mut diag_cap = cas::DiagCapConfig::default();
     let mut config = CompileConfig::default();
     let mut manifest: Option<PathBuf> = None;
@@ -931,10 +932,28 @@ fn cmd_pkg_check(args: &[String]) -> Result<(), (u8, String)> {
             continue;
         }
         match arg {
-            "--json" => json = true,
-            "--locked" => locked = true,
-            "--strict-caps" => config.strict_caps = true,
+            "--json" => {
+                if json {
+                    return Err((3, "Duplicate pkg-check --json flag.".to_owned()));
+                }
+                json = true;
+            }
+            "--locked" => {
+                if locked {
+                    return Err((3, "Duplicate pkg-check --locked flag.".to_owned()));
+                }
+                locked = true;
+            }
+            "--strict-caps" => {
+                if config.strict_caps {
+                    return Err((3, "Duplicate pkg-check --strict-caps flag.".to_owned()));
+                }
+                config.strict_caps = true;
+            }
             "--profile" => {
+                if profile_set {
+                    return Err((3, "Duplicate pkg-check --profile flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((
@@ -943,29 +962,64 @@ fn cmd_pkg_check(args: &[String]) -> Result<(), (u8, String)> {
                     ));
                 };
                 config.target_profile = parse_profile(val)?;
+                profile_set = true;
             }
             "--cache-dir" => {
+                if config.cache_dir.is_some() {
+                    return Err((3, "Duplicate pkg-check --cache-dir flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((3, "Missing value for --cache-dir.".to_owned()));
                 };
-                config.cache_dir = Some(PathBuf::from(val));
+                config.cache_dir = Some(validate_cli_path_arg(
+                    "pkg-check --cache-dir",
+                    val,
+                    true,
+                    false,
+                )?);
             }
             "--depot" => {
+                if config.depot_dir.is_some() {
+                    return Err((3, "Duplicate pkg-check --depot flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((3, "pkg-check --depot requires a directory path.".to_owned()));
                 };
-                config.depot_dir = Some(PathBuf::from(val));
+                config.depot_dir = Some(validate_cli_path_arg(
+                    "pkg-check --depot",
+                    val,
+                    true,
+                    false,
+                )?);
             }
             other if other.starts_with("--depot=") => {
+                if config.depot_dir.is_some() {
+                    return Err((3, "Duplicate pkg-check --depot flag.".to_owned()));
+                }
                 let val = other.strip_prefix("--depot=").unwrap_or("");
-                config.depot_dir = Some(PathBuf::from(val));
+                config.depot_dir = Some(validate_cli_path_arg(
+                    "pkg-check --depot",
+                    val,
+                    true,
+                    false,
+                )?);
             }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown pkg-check argument '{other}'.")));
             }
-            p => manifest = Some(PathBuf::from(p)),
+            p => {
+                if manifest.is_some() {
+                    return Err((3, "pkg-check accepts exactly one sn.toml path.".to_owned()));
+                }
+                manifest = Some(validate_cli_path_arg(
+                    "pkg-check manifest path",
+                    p,
+                    false,
+                    false,
+                )?);
+            }
         }
         i += 1;
     }
