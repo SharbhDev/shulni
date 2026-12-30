@@ -312,10 +312,12 @@ fn cargo_manifest(
 fn normalize(path: &Path) -> PathBuf {
     let mut result = PathBuf::new();
     for part in path.components() {
-        if part == Component::ParentDir {
-            result.pop();
-        } else {
-            result.push(part.as_os_str());
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                result.pop();
+            }
+            other => result.push(other.as_os_str()),
         }
     }
     result
@@ -395,4 +397,16 @@ fn markdown(rel: &Path, text: &str, version: &str) -> String {
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn normalize_collapses_curdir_and_parentdir() {
+        assert_eq!(normalize(Path::new("/a/./b/../c")), PathBuf::from("/a/c"));
+        assert_eq!(normalize(Path::new("./x/./y")), PathBuf::from("x/y"));
+    }
 }

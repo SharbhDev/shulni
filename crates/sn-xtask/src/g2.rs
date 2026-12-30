@@ -27,6 +27,18 @@ fn sanitize_g2_diag(raw: &str) -> String {
     crate::scrub_terminal_text(raw.trim(), MAX_G2_DIAG_BYTES, true)
 }
 
+fn sanitize_g2_token(raw: &str) -> String {
+    crate::scrub_terminal_text(raw, 128, false)
+}
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
     crate::read_regular_utf8_capped(path, max_bytes)
 }
@@ -107,7 +119,7 @@ impl Arm {
             "shulni_minimal" | "shulini_minimal" => Ok(Self::ShulniMinimal),
             "shulni_with_guide_pull" => Ok(Self::ShulniWithGuidePull),
             "blood_with_guide" => Ok(Self::BloodWithGuide),
-            other => Err(format!("Unknown G2 arm '{other}'.")),
+            other => Err(format!("Unknown G2 arm '{}'.", sanitize_g2_token(other))),
         }
     }
 
@@ -202,7 +214,10 @@ impl Backend {
         match raw.trim() {
             "ollama" => Ok(Self::Ollama),
             "llama-server" | "llamacpp" => Ok(Self::LlamaServer),
-            other => Err(format!("Unknown G2 backend '{other}'.")),
+            other => Err(format!(
+                "Unknown G2 backend '{}'.",
+                sanitize_g2_token(other)
+            )),
         }
     }
 }
@@ -219,7 +234,8 @@ impl Suite {
             "default" => Ok(Self::Default),
             "edit-xyz" | "edit_xyz" => Ok(Self::EditXyz),
             other => Err(format!(
-                "Unknown G2 suite '{other}'. Expected 'default' or 'edit-xyz'."
+                "Unknown G2 suite '{}'. Expected 'default' or 'edit-xyz'.",
+                sanitize_g2_token(other)
             )),
         }
     }
@@ -280,13 +296,17 @@ fn default_arms() -> Vec<Arm> {
 }
 
 fn parse_strict_usize(raw: &str, flag: &str) -> Result<usize, String> {
-    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+    if raw.is_empty()
+        || (raw.len() > 1 && raw.starts_with('0'))
+        || !raw.bytes().all(|b| b.is_ascii_digit())
+    {
         return Err(format!(
-            "Bad {flag} '{raw}': expected unsigned ASCII digits."
+            "Bad {flag} '{}': expected unsigned ASCII digits without leading zeros.",
+            sanitize_g2_token(raw)
         ));
     }
     raw.parse::<usize>()
-        .map_err(|e| format!("Bad {flag} '{raw}': {e}"))
+        .map_err(|e| format!("Bad {flag} '{}': {e}", sanitize_g2_token(raw)))
 }
 
 fn validate_arg_value(raw: &str, flag: &str) -> Result<(), String> {
@@ -525,7 +545,12 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                 validate_arg_value(raw, "--out-json")?;
                 cfg.out_json = Some(PathBuf::from(raw));
             }
-            other => return Err(format!("Unknown g2 argument '{other}'.")),
+            other => {
+                return Err(format!(
+                    "Unknown g2 argument '{}'.",
+                    sanitize_g2_token(other)
+                ));
+            }
         }
         i += 1;
     }
@@ -703,7 +728,10 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
     let selected: Vec<TaskSpec> = if let Some(ids) = &cfg.task_filter {
         for id in ids {
             if !all_tasks.iter().any(|task| &task.id == id) {
-                return Err(format!("Unknown G2 task ID '{id}' in --tasks filter."));
+                return Err(format!(
+                    "Unknown G2 task ID '{}' in --tasks filter.",
+                    sanitize_g2_token(id)
+                ));
             }
         }
         all_tasks
@@ -782,7 +810,7 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
                     "{{\"status\":\"unmeasured\",\"reason\":\"{}\"}}",
                     crate::json_escape(&format!(
                         "Model '{}' not found in local Ollama tags.",
-                        cfg.model
+                        sanitize_g2_token(&cfg.model)
                     ))
                 );
                 return Ok(());
@@ -833,7 +861,8 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
 
     let rustc_bin = find_in_path("rustc");
     let blood_bin = find_in_path("blood");
-    let tmp_dir = make_temp_dir("g2-run")?;
+    let tmp_dir_guard = TempDirGuard(make_temp_dir("g2-run")?);
+    let tmp_dir = tmp_dir_guard.0.as_path();
     let mut trials = Vec::with_capacity(cfg.arms.len() * selected.len() * cfg.seeds);
     let wall_start = Instant::now();
     for &arm in &cfg.arms {
@@ -855,7 +884,7 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
                     rustc_bin.as_deref(),
                     blood_bin.as_deref(),
                     sn_grammar,
-                    &tmp_dir,
+                    tmp_dir,
                     arm,
                     task,
                     &stdlib_index,
@@ -868,7 +897,7 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
             }
         }
     }
-    let _ = fs::remove_dir_all(&tmp_dir);
+    drop(tmp_dir_guard);
     let wall_ms = u64::try_from(wall_start.elapsed().as_millis()).unwrap_or(0);
 
     let mut summaries = Vec::with_capacity(cfg.arms.len());
@@ -897,12 +926,33 @@ fn write_output_file(path: &Path, content: &str) -> Result<(), String> {
         .map_err(|e| format!("Failed writing '{}': {e}", path.display()))
 }
 
+fn is_safe_regular_bin(path: &Path) -> Result<bool, String> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        crate::reject_symlink_ancestors(parent)?;
+    }
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!(
+            "Failed inspecting srx-sn binary '{}': {e}",
+            sanitize_g2_token(&path.display().to_string())
+        )),
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => Err(format!(
+            "srx-sn binary '{}' must be a regular non-symlink file.",
+            sanitize_g2_token(&path.display().to_string())
+        )),
+        Ok(_) => Ok(true),
+    }
+}
+
 fn resolve_srx_sn_bin(repo_root: &Path, explicit: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(p) = explicit {
-        if p.is_file() {
+        if is_safe_regular_bin(p)? {
             return Ok(p.to_path_buf());
         }
-        return Err(format!("srx-sn binary not found at '{}'.", p.display()));
+        return Err(format!(
+            "srx-sn binary not found at '{}'.",
+            sanitize_g2_token(&p.display().to_string())
+        ));
     }
     let ext = std::env::consts::EXE_SUFFIX;
     for rel in [
@@ -910,7 +960,7 @@ fn resolve_srx_sn_bin(repo_root: &Path, explicit: Option<&Path>) -> Result<PathB
         format!("target/debug/srx-sn{ext}"),
     ] {
         let cand = repo_root.join(rel);
-        if cand.is_file() {
+        if is_safe_regular_bin(&cand)? {
             return Ok(cand);
         }
     }
@@ -2112,16 +2162,17 @@ struct Endpoint {
 
 impl Endpoint {
     fn parse(raw: &str) -> Result<Self, String> {
+        let scrubbed = sanitize_g2_token(raw);
         if raw.is_empty()
             || raw
                 .chars()
                 .any(|c| crate::is_control_or_invisible(c) || c.is_ascii_whitespace())
         {
-            return Err(format!("Invalid endpoint URL '{raw}'."));
+            return Err(format!("Invalid endpoint URL '{scrubbed}'."));
         }
         let rest = raw
             .strip_prefix("http://")
-            .ok_or_else(|| format!("Only http:// endpoints supported, got '{raw}'."))?;
+            .ok_or_else(|| format!("Only http:// endpoints supported, got '{scrubbed}'."))?;
         let authority = rest.split('/').next().unwrap_or(rest);
         if authority.is_empty()
             || authority.contains('@')
@@ -2129,31 +2180,31 @@ impl Endpoint {
             || authority.contains('#')
             || authority.contains('\\')
         {
-            return Err(format!("Invalid endpoint authority in '{raw}'."));
+            return Err(format!("Invalid endpoint authority in '{scrubbed}'."));
         }
         let (host, port_str, is_ipv6) = if let Some(after_open) = authority.strip_prefix('[') {
             let (inner, tail) = after_open
                 .split_once(']')
-                .ok_or_else(|| format!("Unterminated IPv6 literal in '{raw}'."))?;
+                .ok_or_else(|| format!("Unterminated IPv6 literal in '{scrubbed}'."))?;
             if inner.is_empty()
                 || inner.len() > 64
                 || !inner
                     .bytes()
                     .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
             {
-                return Err(format!("Invalid IPv6 host in '{raw}'."));
+                return Err(format!("Invalid IPv6 host in '{scrubbed}'."));
             }
             let p = if tail.is_empty() {
                 "80"
             } else if let Some(port_part) = tail.strip_prefix(':') {
                 port_part
             } else {
-                return Err(format!("Invalid port suffix in '{raw}'."));
+                return Err(format!("Invalid port suffix in '{scrubbed}'."));
             };
             (inner, p, true)
         } else {
             if authority.contains('[') || authority.contains(']') {
-                return Err(format!("Invalid bracket in endpoint '{raw}'."));
+                return Err(format!("Invalid bracket in endpoint '{scrubbed}'."));
             }
             if let Some((h, p)) = authority.rsplit_once(':') {
                 (h, p, false)
@@ -2162,23 +2213,28 @@ impl Endpoint {
             }
         };
         if host.is_empty() || host.len() > 253 {
-            return Err(format!("Invalid host in '{raw}'."));
+            return Err(format!("Invalid host in '{scrubbed}'."));
         }
         if !is_ipv6
             && !host
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
         {
-            return Err(format!("Invalid host characters in '{raw}'."));
+            return Err(format!("Invalid host characters in '{scrubbed}'."));
         }
-        if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(format!("Bad port in '{raw}': expected ASCII digits."));
+        if port_str.is_empty()
+            || (port_str.len() > 1 && port_str.starts_with('0'))
+            || !port_str.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(format!(
+                "Bad port in '{scrubbed}': expected ASCII digits without leading zeros."
+            ));
         }
         let port = port_str
             .parse::<u16>()
-            .map_err(|e| format!("Bad port in '{raw}': {e}"))?;
+            .map_err(|e| format!("Bad port in '{scrubbed}': {e}"))?;
         if port == 0 {
-            return Err(format!("Bad port in '{raw}': port must be >= 1."));
+            return Err(format!("Bad port in '{scrubbed}': port must be >= 1."));
         }
         Ok(Self {
             host: host.to_owned(),
@@ -3364,6 +3420,64 @@ mod tests {
         let huge = "é".repeat(MAX_G2_DIAG_BYTES);
         let trunc = sanitize_g2_diag(&huge);
         assert!(trunc.ends_with(" ... [truncated]"), "{trunc:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn cli_and_endpoint_errors_scrub_secrets_and_reject_leading_zeros() {
+        let dirty = "--bogus=\x1b[31m\u{202E}SRX-SECRET:g2_cli_canary";
+        let err = parse_args(&[dirty.to_owned()]).err().unwrap_or_default();
+        assert!(err.contains("[REDACTED:K-INV-12]"), "unexpected: {err}");
+        assert!(!err.contains("g2_cli_canary"), "leaked secret: {err}");
+        assert!(!err.contains('\x1b') && !err.contains('\u{202E}'));
+
+        let seeds_err = parse_args(&["--seeds".to_owned(), "01".to_owned()])
+            .err()
+            .unwrap_or_default();
+        assert!(
+            seeds_err.contains("leading zeros"),
+            "unexpected: {seeds_err}"
+        );
+
+        let ep_err = Endpoint::parse("http://127.0.0.1:080")
+            .err()
+            .unwrap_or_default();
+        assert!(ep_err.contains("leading zeros"), "unexpected: {ep_err}");
+
+        let ep_dirty = Endpoint::parse("ftp://\x1b[31m\u{202E}SRX-SECRET:g2_ep_canary")
+            .err()
+            .unwrap_or_default();
+        assert!(
+            ep_dirty.contains("[REDACTED:K-INV-12]"),
+            "unexpected: {ep_dirty}"
+        );
+        assert!(
+            !ep_dirty.contains("g2_ep_canary"),
+            "leaked secret: {ep_dirty}"
+        );
+        assert!(!ep_dirty.contains('\x1b') && !ep_dirty.contains('\u{202E}'));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_srx_sn_bin_rejects_symlink_binary_and_symlink_target() -> Result<(), String> {
+        use std::os::unix::fs::symlink;
+        let dir = make_temp_dir("g2-resolve-sym")?;
+        let real_dir = dir.join("real");
+        assert!(fs::create_dir_all(&real_dir).is_ok());
+        let exe = format!("srx-sn{}", std::env::consts::EXE_SUFFIX);
+        let real_bin = real_dir.join(&exe);
+        assert!(fs::write(&real_bin, b"stub").is_ok());
+
+        let sym_bin = dir.join("sym_srx_sn");
+        assert!(symlink(&real_bin, &sym_bin).is_ok());
+        assert!(resolve_srx_sn_bin(&dir, Some(&sym_bin)).is_err());
+
+        let sym_target = dir.join("target");
+        assert!(symlink(&real_dir, &sym_target).is_ok());
+        assert!(resolve_srx_sn_bin(&dir, None).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
 }
