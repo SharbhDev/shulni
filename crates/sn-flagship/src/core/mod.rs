@@ -29,6 +29,7 @@ pub mod roll;
 pub mod runner;
 pub mod scene;
 pub mod sim;
+pub mod slice;
 pub mod stack;
 pub mod star;
 pub mod tank;

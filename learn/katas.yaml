@@ -60,3 +60,5 @@ kata: 29-barrel-jump-bonus|developer|beginner|rustc_test|main.rs|scores_barrel_j
 hint: 29-barrel-jump-bonus|Match streak on 0, 1, 2, 3, and _ => 800.
 kata: 30-hulk-knockback-clamp|developer|beginner|rustc_test|main.rs|applies_hulk_knockback_clamped|Apply Clamped Hulk Knockback|Return None if half_bound_mm <= 0, else add delta_mm to pos_mm via i64 and clamp to [-half_bound_mm, half_bound_mm].
 hint: 30-hulk-knockback-clamp|Convert pos_mm, delta_mm, and half_bound_mm to i64 before adding, clamping, and converting with i32::try_from.
+kata: 31-perimeter-walk-step|developer|beginner|rustc_test|main.rs|wraps_perimeter_index_both_ways|Wrap Perimeter Walk Index|Return None if perim is 0 or idx is out of bounds, else step clockwise or counter-clockwise modulo perim.
+hint: 31-perimeter-walk-step|Return None if perim == 0 or idx >= perim, then return (idx + 1) % perim for cw or (idx + perim - 1) % perim.
