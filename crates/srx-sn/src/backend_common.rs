@@ -577,17 +577,7 @@ pub(crate) fn reject_symlink_or_nonfile(path: &Path) -> Result<(), String> {
     }
 }
 
-pub(crate) fn write_regular_atomic(
-    path: &Path,
-    bytes: &[u8],
-    fallback_stem: &str,
-) -> Result<(), String> {
-    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-    reject_symlink_or_nonfile(path)?;
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+fn verify_regular_parent_dir(parent: &Path) -> Result<(), String> {
     reject_symlink_dir(parent)?;
     let parent_ok = if is_system_root_symlink(parent) {
         fs::metadata(parent).is_ok_and(|m| m.file_type().is_dir())
@@ -600,6 +590,21 @@ pub(crate) fn write_regular_atomic(
             parent.display()
         ));
     }
+    Ok(())
+}
+
+pub(crate) fn write_regular_atomic(
+    path: &Path,
+    bytes: &[u8],
+    fallback_stem: &str,
+) -> Result<(), String> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    reject_symlink_or_nonfile(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    verify_regular_parent_dir(parent)?;
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -655,6 +660,10 @@ pub(crate) fn write_regular_atomic(
         return Err(format!("Failed writing '{}': {e}", path.display()));
     }
     drop(file);
+    if let Err(e) = verify_regular_parent_dir(parent) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
     if let Err(e) = reject_symlink_or_nonfile(path) {
         let _ = fs::remove_file(&tmp);
         return Err(e);

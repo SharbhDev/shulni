@@ -237,13 +237,7 @@ fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, io::E
     String::from_utf8(buf).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
-fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), io::Error> {
-    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-    reject_symlink_or_nonfile(path)?;
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
+fn verify_parent_dir_nofollow(parent: &Path) -> Result<(), io::Error> {
     check_safe_ancestors_nofollow(parent)?;
     let pmeta = fs::symlink_metadata(parent)?;
     if pmeta.file_type().is_symlink() || !pmeta.file_type().is_dir() {
@@ -252,6 +246,17 @@ fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), io::Error> {
             "output parent directory must be a regular non-symlink directory",
         ));
     }
+    Ok(())
+}
+
+fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), io::Error> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    reject_symlink_or_nonfile(path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    verify_parent_dir_nofollow(parent)?;
     let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("sn");
     let pid = std::process::id();
     let mut opened = None;
@@ -304,6 +309,10 @@ fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), io::Error> {
     }
     drop(file);
 
+    if let Err(err) = verify_parent_dir_nofollow(parent) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
     if let Err(err) = reject_symlink_or_nonfile(path) {
         let _ = fs::remove_file(&tmp);
         return Err(err);

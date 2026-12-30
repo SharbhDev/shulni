@@ -1028,6 +1028,10 @@ pub fn write_sidecar(
     let tmp_path = leases_dir.join(format!(".{final_name}.tmp.{}.{seq}", process::id()));
     let body = render_sidecar_yaml(sidecar);
     write_new_temp_file(&tmp_path, body.as_bytes(), true)?;
+    if let Err(e) = backend_common::reject_symlink_dir(&leases_dir) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
     if let Err(e) = backend_common::reject_symlink_or_nonfile(&final_path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(e);

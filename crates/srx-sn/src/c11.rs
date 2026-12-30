@@ -5282,6 +5282,26 @@ fn find_bearer_prefix(haystack: &str) -> Option<(usize, usize)> {
     None
 }
 
+fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return Some(0);
+    }
+    if n.len() > h.len() {
+        return None;
+    }
+    h.windows(n.len()).position(|w| w.eq_ignore_ascii_case(n))
+}
+
+fn find_prefix_match(haystack: &str, prefix: &str) -> Option<usize> {
+    if prefix == "-----BEGIN " {
+        find_ascii_case_insensitive(haystack, prefix)
+    } else {
+        haystack.find(prefix)
+    }
+}
+
 /// Rejects diagnostic payloads containing any `K-INV-12` secret prefix (`G7`).
 pub fn scrub_source_map_for_diagnostics(text: &str) -> Result<(), String> {
     if find_bearer_prefix(text).is_some() {
@@ -5290,7 +5310,7 @@ pub fn scrub_source_map_for_diagnostics(text: &str) -> Result<(), String> {
         );
     }
     for prefix in SECRET_DIAGNOSTIC_PREFIXES {
-        if *prefix != "Bearer " && text.contains(prefix) {
+        if *prefix != "Bearer " && find_prefix_match(text, prefix).is_some() {
             return Err(format!(
                 "K-INV-12 scrub rejected diagnostic containing secret prefix '{prefix}'."
             ));
@@ -5306,7 +5326,7 @@ pub fn scrub_source_map_for_diagnostics(text: &str) -> Result<(), String> {
             );
         }
         for prefix in SECRET_DIAGNOSTIC_PREFIXES {
-            if *prefix != "Bearer " && stripped.contains(prefix) {
+            if *prefix != "Bearer " && find_prefix_match(&stripped, prefix).is_some() {
                 return Err(format!(
                     "K-INV-12 scrub rejected diagnostic containing secret prefix '{prefix}'."
                 ));
@@ -5332,7 +5352,7 @@ pub(crate) fn redact_secret_spans_impl(raw: &str, strip_plain: bool) -> String {
             if *prefix == "Bearer " {
                 None
             } else {
-                raw.find(prefix)
+                find_prefix_match(raw, prefix)
             }
         })
         .collect();
@@ -5348,7 +5368,7 @@ pub(crate) fn redact_secret_spans_impl(raw: &str, strip_plain: bool) -> String {
             if let Some(pos) = *slot
                 && pos < cursor
             {
-                *slot = rest.find(prefix).map(|rel| cursor + rel);
+                *slot = find_prefix_match(rest, prefix).map(|rel| cursor + rel);
             }
             if let Some(pos) = *slot {
                 match earliest {
@@ -5380,7 +5400,7 @@ pub(crate) fn redact_secret_spans_impl(raw: &str, strip_plain: bool) -> String {
         push_plain(&mut out, &rest[..rel_start], strip_plain);
         let after_prefix = &rest[rel_start + prefix_len..];
         let span_end_rel = if prefix == "-----BEGIN " {
-            if let Some(end_marker) = after_prefix.find("-----END ") {
+            if let Some(end_marker) = find_ascii_case_insensitive(after_prefix, "-----END ") {
                 let tail = &after_prefix[end_marker + "-----END ".len()..];
                 if let Some(close_dashes) = tail.find("-----") {
                     rel_start
@@ -5397,7 +5417,7 @@ pub(crate) fn redact_secret_spans_impl(raw: &str, strip_plain: bool) -> String {
             }
         } else if prefix == "Bearer "
             && (find_bearer_prefix(after_prefix).is_some_and(|(p, _)| p == 0)
-                || after_prefix.starts_with("-----BEGIN "))
+                || find_ascii_case_insensitive(after_prefix, "-----BEGIN ") == Some(0))
         {
             rel_start + prefix_len
         } else {
@@ -5791,7 +5811,7 @@ mod tests {
                 if *prefix == "Bearer " {
                     continue;
                 }
-                if let Some(pos) = rest.find(prefix) {
+                if let Some(pos) = find_prefix_match(rest, prefix) {
                     match earliest {
                         None => earliest = Some((pos, prefix, prefix.len())),
                         Some((best, _, _)) if pos < best => {
@@ -5815,7 +5835,7 @@ mod tests {
             out.push_str(&rest[..rel_start]);
             let after_prefix = &rest[rel_start + prefix_len..];
             let span_end_rel = if prefix == "-----BEGIN " {
-                if let Some(end_marker) = after_prefix.find("-----END ") {
+                if let Some(end_marker) = find_ascii_case_insensitive(after_prefix, "-----END ") {
                     let tail = &after_prefix[end_marker + "-----END ".len()..];
                     if let Some(close_dashes) = tail.find("-----") {
                         rel_start
@@ -5832,7 +5852,7 @@ mod tests {
                 }
             } else if prefix == "Bearer "
                 && (find_bearer_prefix(after_prefix).is_some_and(|(p, _)| p == 0)
-                    || after_prefix.starts_with("-----BEGIN "))
+                    || find_ascii_case_insensitive(after_prefix, "-----BEGIN ") == Some(0))
             {
                 rel_start + prefix_len
             } else {
@@ -5872,6 +5892,8 @@ mod tests {
         "-----",
         "-----BEGIN ",
         "-----END ",
+        "-----begin ",
+        "-----end ",
         "Bearer ",
         "Bearer  ",
         "Bearer\t",
@@ -5992,6 +6014,30 @@ mod tests {
         assert!(
             !chained_pem.contains("MIIE") && chained_pem.contains("[REDACTED:K-INV-12]"),
             "leaked in {chained_pem:?}"
+        );
+        for bad_pem in [
+            "-----begin private key-----\nMIIE\n-----end private key-----",
+            "-----BeGiN RSA PRIVATE KEY-----\nMIIE\n-----EnD RSA PRIVATE KEY-----",
+            "-----be\x1b[31mgin private key-----",
+        ] {
+            assert!(
+                scrub_source_map_for_diagnostics(bad_pem).is_err(),
+                "expected PEM rejection for {bad_pem:?}"
+            );
+        }
+        assert_eq!(
+            redact_secret_spans(
+                "pre -----begin private key-----\nMIIE_CANARY\n-----end private key----- post"
+            ),
+            "pre [REDACTED:K-INV-12] post"
+        );
+        let lower_chained_pem = redact_secret_spans(
+            "Authorization: Bearer -----begin private key-----\nMIIE_CANARY\n-----end private key-----",
+        );
+        assert!(
+            !lower_chained_pem.contains("MIIE_CANARY")
+                && lower_chained_pem.contains("[REDACTED:K-INV-12]"),
+            "leaked in {lower_chained_pem:?}"
         );
     }
 
