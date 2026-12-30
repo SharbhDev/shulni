@@ -853,7 +853,8 @@ int main(int argc, char **argv) {
                 && emitted_s26.contains("uint64_t sn_f_data[4];")
                 && emitted_s26.contains("void sn_push_val")
                 && emitted_s26.contains("return;")
-                && emitted_s26.contains("sn_v_r->sn_f_data[sn_v_i] = sn_v_v;")
+                && emitted_s26
+                    .contains("sn_v_r->sn_f_data[srx_sn_idx_chk(sn_v_i, 4ULL)] = sn_v_v;")
                 && emitted_s26.contains("const uint64_t *sn_v_a")
                 && emitted_s26.contains("sn_ring_total")
                 && emitted_s27.contains("#define SRX_math__K 3ULL")
@@ -6861,6 +6862,233 @@ int main(int argc, char **argv) {
             assert!(
                 !stderr.contains("runtime error:"),
                 "UBSan runtime error on trapping arithmetic mode {mode}: {stderr}"
+            );
+        }
+    }
+
+    // Verify UB-free signed << (srx_sn_shl_i64), signed-count unsigned shifts, and checked fixed-array indexing (srx_sn_idx_chk)
+    {
+        let si_sn = out_dir.join("shl_and_idx_chk.sn");
+        let si_c1 = out_dir.join("shl_and_idx_chk_1.c");
+        let si_c2 = out_dir.join("shl_and_idx_chk_2.c");
+        let si_harness = out_dir.join("shl_and_idx_chk_harness.c");
+        let si_bin = out_dir.join(if cfg!(windows) {
+            "shl_and_idx_chk_bin.exe"
+        } else {
+            "shl_and_idx_chk_bin"
+        });
+        fs::write(
+            &si_sn,
+            r#"
+pub struct Box4 {
+    data: [U64; 4],
+}
+pub fn shl_i64(a: I64, b: U64) -> I64 ! {} { a << b }
+pub fn shl_lit(a: I64) -> I64 ! {} { a << 1 }
+pub fn shl_neg_cnt(a: I64) -> I64 ! {} { a << -1 }
+@no_trap
+pub fn shl_no_trap(a: I64) -> I64 ! {} { a << 1 }
+pub fn ushl_s(a: U64, b: I64) -> U64 ! {} { a << b }
+pub fn ushr_s(a: U64, b: I64) -> U64 ! {} { a >> b }
+pub fn arr_read(i: U64) -> U64 ! {} {
+    let a: [U64; 4] = [10, 20, 30, 40]
+    a[i]
+}
+pub fn arr_read_neg(i: I64) -> U64 ! {} {
+    let a: [U64; 4] = [10, 20, 30, 40]
+    a[i]
+}
+pub fn arr_write(i: U64, v: U64) -> U64 ! {} {
+    let a: [U64; 4] = [10, 20, 30, 40]
+    a[i] = v
+    a[0]
+}
+pub fn arr_in_bounds_amp(i: U64) -> U64 ! {} {
+    let a: [U64; 4] = [10, 20, 30, 40]
+    a[i & 3]
+}
+pub fn arr_in_bounds_mod(i: U64) -> U64 ! {} {
+    let a: [U64; 4] = [10, 20, 30, 40]
+    a[i % 4]
+}
+pub fn arr_in_bounds_lit() -> U64 ! {} {
+    let a: [U64; 4] = [10, 20, 30, 40]
+    a[2]
+}
+@no_trap
+pub fn arr_no_trap(i: U64) -> U64 ! {} {
+    let a: [U64; 4] = [10, 20, 30, 40]
+    a[i]
+}
+pub fn field_read(b: &Box4, i: U64) -> U64 ! {} { b.data[i] }
+pub fn field_write(b: &mut Box4, i: U64, v: U64) -> U64 ! {} {
+    b.data[i] = v
+    b.data[0]
+}
+"#,
+        )
+        .map_err(|e| e.to_string())?;
+        for out_c in [&si_c1, &si_c2] {
+            let r = Command::new(&host_bin)
+                .arg(&si_sn)
+                .arg(out_c)
+                .output()
+                .map_err(|e| format!("run host stage2 on shl_and_idx_chk: {e}"))?;
+            assert!(
+                r.status.success(),
+                "self-compile shl_and_idx_chk failed ({:?}): {}",
+                r.status.code(),
+                String::from_utf8_lossy(&r.stderr)
+            );
+        }
+        let b1 = fs::read(&si_c1).map_err(|e| e.to_string())?;
+        let b2 = fs::read(&si_c2).map_err(|e| e.to_string())?;
+        assert_eq!(
+            srx_sn::sha256::sha256_hex(&b1),
+            srx_sn::sha256::sha256_hex(&b2),
+            "non-deterministic SHA-256 on shl_and_idx_chk"
+        );
+        let c_text = String::from_utf8_lossy(&b1);
+        for required in [
+            "#include <stdlib.h>",
+            "srx_sn_wrap_s",
+            "srx_sn_shl_i64",
+            "srx_sn_shl_u64",
+            "srx_sn_shr_u64",
+            "srx_sn_idx_chk",
+        ] {
+            assert!(
+                c_text.contains(required),
+                "missing `{required}` in shl_and_idx_chk C11:\n{c_text}"
+            );
+        }
+        let extract_body = |fn_sig: &str| -> Result<String, String> {
+            let start = c_text
+                .rfind(fn_sig)
+                .and_then(|p| c_text[p..].find('{').map(|q| p + q))
+                .ok_or_else(|| format!("missing body for {fn_sig} in shl_and_idx_chk C11"))?;
+            let mut depth = 0usize;
+            for (off, ch) in c_text[start..].char_indices() {
+                if ch == '{' {
+                    depth += 1;
+                } else if ch == '}' {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Ok(c_text[start..=start + off].to_owned());
+                    }
+                }
+            }
+            Err(format!("unclosed body for {fn_sig} in shl_and_idx_chk C11"))
+        };
+        let shl_nt_body = extract_body("int64_t sn_shl_no_trap(")?;
+        assert!(
+            shl_nt_body.contains("srx_sn_shl_i64("),
+            "expected UB-free srx_sn_shl_i64 even inside @no_trap: {shl_nt_body}"
+        );
+        for fn_sig in [
+            "uint64_t sn_arr_in_bounds_amp(",
+            "uint64_t sn_arr_in_bounds_mod(",
+            "uint64_t sn_arr_in_bounds_lit(",
+            "uint64_t sn_arr_no_trap(",
+        ] {
+            let body = extract_body(fn_sig)?;
+            assert!(
+                !body.contains("srx_sn_idx_chk("),
+                "expected srx_sn_idx_chk elision in {fn_sig}: {body}"
+            );
+        }
+        fs::write(
+            &si_harness,
+            r#"
+#include <stdint.h>
+#include <stdlib.h>
+typedef struct srx_Box4 { uint64_t sn_f_data[4]; } srx_Box4_t;
+int64_t sn_shl_i64(int64_t a, uint64_t b);
+int64_t sn_shl_lit(int64_t a);
+int64_t sn_shl_neg_cnt(int64_t a);
+int64_t sn_shl_no_trap(int64_t a);
+uint64_t sn_ushl_s(uint64_t a, int64_t b);
+uint64_t sn_ushr_s(uint64_t a, int64_t b);
+uint64_t sn_arr_read(uint64_t i);
+uint64_t sn_arr_read_neg(int64_t i);
+uint64_t sn_arr_write(uint64_t i, uint64_t v);
+uint64_t sn_arr_in_bounds_amp(uint64_t i);
+uint64_t sn_arr_in_bounds_mod(uint64_t i);
+uint64_t sn_arr_in_bounds_lit(void);
+uint64_t sn_arr_no_trap(uint64_t i);
+uint64_t sn_field_read(const srx_Box4_t *b, uint64_t i);
+uint64_t sn_field_write(srx_Box4_t *b, uint64_t i, uint64_t v);
+int main(int argc, char **argv) {
+    int mode = (argc > 1) ? atoi(argv[1]) : 0;
+    int64_t imin = (-9223372036854775807LL - 1LL);
+    srx_Box4_t b = { .sn_f_data = { 100ULL, 200ULL, 300ULL, 400ULL } };
+    if (mode == 0) {
+        if (sn_shl_i64(-1LL, 1ULL) != -2LL) return 1;
+        if (sn_shl_i64(1LL, 63ULL) != imin) return 2;
+        if (sn_shl_i64(-1LL, 63ULL) != imin) return 3;
+        if (sn_shl_i64(imin, 1ULL) != 0LL) return 4;
+        if (sn_shl_i64(-5LL, 0ULL) != -5LL) return 5;
+        if (sn_shl_lit(-1LL) != -2LL) return 6;
+        if (sn_shl_no_trap(-1LL) != -2LL) return 7;
+        if (sn_ushl_s(1ULL, 5LL) != 32ULL) return 8;
+        if (sn_ushr_s(32ULL, 5LL) != 1ULL) return 9;
+        if (sn_arr_read(2ULL) != 30ULL) return 10;
+        if (sn_arr_write(0ULL, 77ULL) != 77ULL) return 11;
+        if (sn_arr_in_bounds_amp(7ULL) != 40ULL) return 12;
+        if (sn_arr_in_bounds_mod(5ULL) != 20ULL) return 13;
+        if (sn_arr_in_bounds_lit() != 30ULL) return 14;
+        if (sn_arr_no_trap(1ULL) != 20ULL) return 15;
+        if (sn_field_read(&b, 3ULL) != 400ULL) return 16;
+        if (sn_field_write(&b, 0ULL, 999ULL) != 999ULL) return 17;
+        return 0;
+    }
+    if (mode == 1) return (int)sn_shl_i64(-1LL, 64ULL);
+    if (mode == 2) return (int)sn_shl_neg_cnt(1LL);
+    if (mode == 3) return (int)sn_ushl_s(1ULL, -1LL);
+    if (mode == 4) return (int)sn_ushl_s(1ULL, 64LL);
+    if (mode == 5) return (int)sn_ushr_s(1ULL, -1LL);
+    if (mode == 6) return (int)sn_arr_read(4ULL);
+    if (mode == 7) return (int)sn_arr_read_neg(-1LL);
+    if (mode == 8) return (int)sn_arr_write(4ULL, 99ULL);
+    if (mode == 9) return (int)sn_field_read(&b, 4ULL);
+    if (mode == 10) return (int)sn_field_write(&b, 4ULL, 99ULL);
+    return 99;
+}
+"#,
+        )
+        .map_err(|e| e.to_string())?;
+        compile_c11(
+            &cc,
+            is_msvc,
+            &out_dir,
+            &out_dir,
+            &["shl_and_idx_chk_1.c", "shl_and_idx_chk_harness.c"],
+            &si_bin,
+            true,
+        )?;
+        let ok_run = Command::new(&si_bin)
+            .arg("0")
+            .output()
+            .map_err(|e| format!("run shl_and_idx_chk mode 0: {e}"))?;
+        let ok_err = String::from_utf8_lossy(&ok_run.stderr);
+        assert!(
+            ok_run.status.success() && !ok_err.contains("runtime error:"),
+            "shl_and_idx_chk mode 0 failed ({:?}): {ok_err}",
+            ok_run.status.code()
+        );
+        for mode in 1..=10 {
+            let trap_run = Command::new(&si_bin)
+                .arg(mode.to_string())
+                .output()
+                .map_err(|e| format!("run shl_and_idx_chk mode {mode}: {e}"))?;
+            let stderr = String::from_utf8_lossy(&trap_run.stderr);
+            assert!(
+                !trap_run.status.success(),
+                "expected shift/bounds trap abort for mode {mode}, got exit 0"
+            );
+            assert!(
+                !stderr.contains("runtime error:"),
+                "UBSan runtime error on shift/bounds trap mode {mode}: {stderr}"
             );
         }
     }

@@ -1560,8 +1560,162 @@ fn put_tarith_ret(o: &mut OutBuf, op_b: U8) -> Unit {
     put_bytes_u64(o, 11532527952416, 6)
 }
 
+fn emit_var_arr_len(a: &AstBuf, fi: U32, cur_gfi: U32, ln: U32, h: U64) -> U32 {
+    let found: U32 = 0
+    let pst = a.fn_p_st[fi % FN_CAP]
+    let pcnt = a.fn_p_cnt[fi % FN_CAP]
+    let pi: U32 = 0
+    while pi < pcnt {
+        let gp = (pst + pi) % PARAM_CAP
+        if a.p_name_ln[gp] == ln && a.p_name_h[gp] == h {
+            let plen: U32 = if a.p_arr_len[gp] == GEN_CONST_SENTINEL {
+                if cur_gfi != 255 {
+                    a.gf_n[cur_gfi % GEN_FN_CAP]
+                } else {
+                    0
+                }
+            } else {
+                a.p_arr_len[gp]
+            }
+            if plen > 0 {
+                if found != 0 && found != plen {
+                    return 0
+                }
+                found = plen
+            }
+        }
+        pi += 1
+    }
+    let sst = a.fn_s_st[fi % FN_CAP]
+    let scnt = a.fn_s_cnt[fi % FN_CAP]
+    let si: U32 = 0
+    while si < scnt {
+        let gs: U32 = (sst + si) % STMT_CAP
+        if a.st_kind[gs] == ST_LET && a.st_name_ln[gs] == ln && a.st_name_h[gs] == h {
+            let slen: U32 = if a.st_arr_len[gs] == GEN_CONST_SENTINEL {
+                if cur_gfi != 255 {
+                    a.gf_n[cur_gfi % GEN_FN_CAP]
+                } else {
+                    0
+                }
+            } else {
+                a.st_arr_len[gs]
+            }
+            if slen == 0 {
+                let exi: U32 = a.st_expr[gs] % EXPR_CAP
+                if a.ex_kind[exi] == EX_ARR_REPEAT {
+                    slen = if a.ex_op[exi] == 1 && cur_gfi != 255 {
+                        a.gf_n[cur_gfi % GEN_FN_CAP]
+                    } else {
+                        a.ex_val[exi] & 4294967295
+                    }
+                } else {
+                    if a.ex_kind[exi] == EX_ARR_LIT {
+                        slen = a.ex_argc[exi]
+                    }
+                }
+            }
+            if slen > 0 {
+                if found != 0 && found != slen {
+                    return 0
+                }
+                found = slen
+            }
+        }
+        si += 1
+    }
+    found
+}
+
+fn emit_field_arr_len(a: &AstBuf, fsi: U32, fln: U32, fh: U64) -> U32 {
+    if fsi == 255 {
+        return 0
+    }
+    let sfi = emit_find_struct_field(a, fsi, fln, fh)
+    if sfi == 255 {
+        return 0
+    }
+    let gfi = (a.sd_f_st[fsi % STRUCT_CAP] + sfi) % FIELD_CAP
+    if a.sf_arr_len[gfi] > 0 && a.sf_arr_len[gfi] != GEN_CONST_SENTINEL {
+        return a.sf_arr_len[gfi]
+    }
+    0
+}
+
+fn emit_expr_arr_len(a: &AstBuf, fi: U32, cur_gfi: U32, base: U32, lvln: &[U32; 64], lvh: &[U64; 64], lvsty: &[U32; 64], lvety: &[U32; 64], lvcnt: U32, cur_bln: U32, cur_bh: U64, cur_bsc: U32) -> U32 {
+    let bi: U32 = base % EXPR_CAP
+    if a.ex_kind[bi] == EX_VAR {
+        return emit_var_arr_len(a, fi, cur_gfi, a.ex_name_ln[bi], a.ex_name_h[bi])
+    }
+    if a.ex_kind[bi] == EX_FIELD {
+        let fbase = a.ex_lhs[bi]
+        let fbi: U32 = fbase % EXPR_CAP
+        let fsi: U32 = if a.ex_kind[fbi] == EX_VAR && cur_bln > 0 && a.ex_name_ln[fbi] == cur_bln && a.ex_name_h[fbi] == cur_bh && cur_bsc >= 65536 {
+            emit_match_bind_struct_ty(a, a.fn_mod[fi], cur_bsc)
+        } else {
+            emit_expr_struct_ty(a, a.fn_mod[fi], fbase, lvln, lvh, lvsty, lvety, lvcnt)
+        }
+        return emit_field_arr_len(a, fsi, a.ex_name_ln[bi], a.ex_name_h[bi])
+    }
+    0
+}
+
+fn emit_idx_in_bounds(a: &AstBuf, m: U32, idx: U32, arr_len: U32, lvln: &[U32; 64], lvh: &[U64; 64], lvsty: &[U32; 64], lvety: &[U32; 64], lvsigned: U64, lvfloat: U64, lvcnt: U32) -> Bool {
+    let ii: U32 = idx % EXPR_CAP
+    let k = a.ex_kind[ii]
+    if k == EX_INT {
+        return a.ex_val[ii] < arr_len
+    }
+    if k == EX_VAR {
+        let rci = emit_resolve_const(a, m, a.ex_name_ln[ii], a.ex_name_h[ii])
+        if rci != 255 && a.cn_signed[rci] == 0 {
+            return a.cn_val[rci] < arr_len
+        }
+        return false
+    }
+    if k == EX_BIN {
+        let op = a.ex_op[ii]
+        let ri: U32 = a.ex_rhs[ii] % EXPR_CAP
+        if op == TK_AMP && a.ex_kind[ri] == EX_INT && a.ex_val[ri] < arr_len {
+            if emit_expr_num_kind(a, m, a.ex_lhs[ii], lvln, lvh, lvsty, lvety, lvsigned, lvfloat, lvcnt) == 0 {
+                return true
+            }
+        }
+        if op == TK_PERCENT {
+            if emit_expr_num_kind(a, m, a.ex_lhs[ii], lvln, lvh, lvsty, lvety, lvsigned, lvfloat, lvcnt) == 0 {
+                if a.ex_kind[ri] == EX_INT && a.ex_val[ri] > 0 && a.ex_val[ri] <= arr_len {
+                    return true
+                }
+                if a.ex_kind[ri] == EX_VAR {
+                    let rci = emit_resolve_const(a, m, a.ex_name_ln[ri], a.ex_name_h[ri])
+                    if rci != 255 && a.cn_signed[rci] == 0 && a.cn_val[rci] > 0 && a.cn_val[rci] <= arr_len {
+                        return true
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn put_assign_index(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, bi: U32, cur_gfi: U32, idx_ex: U32, arr_len: U32, try_ex: &[U32; 16], try_tmp: &[U32; 16], try_cnt: U32, ms_ex: &[U32; 16], ms_tmp: &[U32; 16], ms_cnt: U32, lvln: &[U32; 64], lvh: &[U64; 64], lvsty: &[U32; 64], lvety: &[U32; 64], lvcnt: U32, frame_mask: U64, lvsigned: U64, lvfloat: U64, used_traps: &mut [U32; 1]) -> Unit {
+    if !a.fn_is_no_trap[bi % FN_CAP] && arr_len > 0 && !emit_idx_in_bounds(a, a.fn_mod[bi], idx_ex, arr_len, lvln, lvh, lvsty, lvety, lvsigned, lvfloat, lvcnt) {
+        used_traps[0] = used_traps[0] | 262144
+        put_bytes_u64(o, 6876560534921179995, 8)
+        put_bytes_u64(o, 2912536360037934185, 8)
+        put_expr(o, s, a, bi, cur_gfi, idx_ex, try_ex, try_tmp, try_cnt, ms_ex, ms_tmp, ms_cnt, lvln, lvh, lvsty, lvety, lvcnt, frame_mask, lvsigned, lvfloat, used_traps)
+        put_bytes_u64(o, 8236, 2)
+        put_u32_dec(o, arr_len)
+        put_bytes_u64(o, 2323048567289957461, 8)
+        return
+    }
+    put_byte(o, 91)
+    put_expr(o, s, a, bi, cur_gfi, idx_ex, try_ex, try_tmp, try_cnt, ms_ex, ms_tmp, ms_cnt, lvln, lvh, lvsty, lvety, lvcnt, frame_mask, lvsigned, lvfloat, used_traps)
+    put_bytes_u64(o, 540876893, 4)
+}
+
 fn put_trap_bin_call_pfx(o: &mut OutBuf, trap_fn: U32) -> Unit {
-    if trap_fn >= 8 {
+    if trap_fn >= 8 && trap_fn <= 13 {
         put_bytes_u64(o, 8385542472989176435, 8)
         let k: U32 = (trap_fn - 8) % 3
         if k == 0 {
@@ -1600,7 +1754,11 @@ fn put_trap_bin_call_pfx(o: &mut OutBuf, trap_fn: U32) -> Unit {
                         if trap_fn == 6 {
                             put_bytes_u64(o, 8457604418162880115, 8)
                         } else {
-                            put_bytes_u64(o, 7592913259642973811, 8)
+                            if trap_fn == 14 {
+                                put_bytes_u64(o, 7592906692637978227, 8)
+                            } else {
+                                put_bytes_u64(o, 7592913259642973811, 8)
+                            }
                         }
                     }
                 }
@@ -1821,6 +1979,36 @@ fn put_trap_helpers(o: &mut OutBuf, mask: U32) -> Unit {
         put_bytes_u64(o, 8223710496963504244, 8)
         put_bytes_u64(o, 7002288654369780837, 8)
         put_bytes_u64(o, 175972411, 4)
+    }
+    if mask & 131072 != 0 {
+        put_trap_pfx_i64(o)
+        put_bytes_u64(o, 2897000286506477683, 8)
+        put_bytes_u64(o, 2338598784368668265, 8)
+        put_bytes_u64(o, 3923882574562208865, 8)
+        put_bytes_u64(o, 8872136767347908404, 8)
+        put_bytes_u64(o, 4476685954088069408, 8)
+        put_bytes_u64(o, 8872136849283751997, 8)
+        put_bytes_u64(o, 2965748389467283744, 8)
+        put_bytes_u64(o, 8463501140581752891, 8)
+        put_bytes_u64(o, 8313495870102335090, 8)
+        put_bytes_u64(o, 8313487000983789422, 8)
+        put_bytes_u64(o, 3923882574562732072, 8)
+        put_bytes_u64(o, 4332508338814476084, 8)
+        put_bytes_u64(o, 7451613976710357052, 8)
+        put_bytes_u64(o, 3900166077415712110, 8)
+        put_bytes_u64(o, 2952327152104756, 7)
+    }
+    if mask & 262144 != 0 {
+        put_trap_pfx_u64(o)
+        put_bytes_u64(o, 2912536360037934185, 8)
+        put_bytes_u64(o, 8385478439673424245, 8)
+        put_bytes_u64(o, 8389759107609684256, 8)
+        put_bytes_u64(o, 2317504568929236022, 8)
+        put_bytes_u64(o, 2335442001390542971, 8)
+        put_bytes_u64(o, 2340499793662459198, 8)
+        put_bytes_u64(o, 4262983002884104801, 8)
+        put_bytes_u64(o, 8247626271654182176, 8)
+        put_bytes_u64(o, 2952327156277358, 7)
     }
 }
 
@@ -2424,6 +2612,17 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
             put_u64_cast(o, false)
             continue
         }
+        if tag == 38 {
+            put_bytes_u64(o, 8236, 2)
+            put_u32_dec(o, val)
+            put_bytes_u64(o, 400124824661, 5)
+            continue
+        }
+        if tag == 39 {
+            put_bytes_u64(o, 6876560534921179995, 8)
+            put_bytes_u64(o, 2912536360037934185, 8)
+            continue
+        }
         if tag == 24 {
             put_bytes_u64(o, 696066089, 4)
             continue
@@ -2916,15 +3115,32 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
             }
             if uk == EX_INDEX {
                 if sp + 6 <= 768 {
-                    tags[sp] = 1
-                    vals[sp] = 93
-                    tags[sp + 1] = 0
-                    vals[sp + 1] = a.ex_rhs[val]
-                    b_ln[sp + 1] = cur_bln
-                    b_h[sp + 1] = cur_bh
-                    b_sc[sp + 1] = cur_bsc
-                    tags[sp + 2] = 1
-                    vals[sp + 2] = 91
+                    let arr_len: U32 = 0
+                    if !a.fn_is_no_trap[fi % FN_CAP] {
+                        arr_len = emit_expr_arr_len(a, fi, cur_gfi, a.ex_lhs[val], lvln, lvh, lvsty, lvety, lvcnt, cur_bln, cur_bh, cur_bsc)
+                    }
+                    if arr_len > 0 && !emit_idx_in_bounds(a, a.fn_mod[fi], a.ex_rhs[val], arr_len, lvln, lvh, lvsty, lvety, lvsigned, lvfloat, lvcnt) {
+                        used_traps[0] = used_traps[0] | 262144
+                        tags[sp] = 38
+                        vals[sp] = arr_len
+                        tags[sp + 1] = 0
+                        vals[sp + 1] = a.ex_rhs[val]
+                        b_ln[sp + 1] = cur_bln
+                        b_h[sp + 1] = cur_bh
+                        b_sc[sp + 1] = cur_bsc
+                        tags[sp + 2] = 39
+                        vals[sp + 2] = 0
+                    } else {
+                        tags[sp] = 1
+                        vals[sp] = 93
+                        tags[sp + 1] = 0
+                        vals[sp + 1] = a.ex_rhs[val]
+                        b_ln[sp + 1] = cur_bln
+                        b_h[sp + 1] = cur_bh
+                        b_sc[sp + 1] = cur_bsc
+                        tags[sp + 2] = 1
+                        vals[sp + 2] = 91
+                    }
                     tags[sp + 3] = 1
                     vals[sp + 3] = 41
                     tags[sp + 4] = 0
@@ -2995,50 +3211,54 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                         if bop == TK_SHR && lhs_s {
                             trap_fn = 7
                         } else {
-                            if !a.fn_is_no_trap[fi % FN_CAP] {
-                                if bop == TK_SLASH {
-                                    if lhs_s || rhs_s {
-                                        trap_fn = 2
-                                    } else {
-                                        if !rhs_nz_int {
-                                            trap_fn = 1
-                                        }
-                                    }
-                                } else {
-                                    if bop == TK_PERCENT {
+                            if bop == TK_SHL && lhs_s {
+                                trap_fn = 14
+                            } else {
+                                if !a.fn_is_no_trap[fi % FN_CAP] {
+                                    if bop == TK_SLASH {
                                         if lhs_s || rhs_s {
-                                            trap_fn = 4
+                                            trap_fn = 2
                                         } else {
                                             if !rhs_nz_int {
-                                                trap_fn = 3
+                                                trap_fn = 1
                                             }
                                         }
                                     } else {
-                                        if bop == TK_SHL && !lhs_s && !rhs_s && !rhs_sh_int {
-                                            trap_fn = 5
-                                        } else {
-                                            if bop == TK_SHR && !lhs_s && !rhs_s && !rhs_sh_int {
-                                                trap_fn = 6
+                                        if bop == TK_PERCENT {
+                                            if lhs_s || rhs_s {
+                                                trap_fn = 4
                                             } else {
-                                                if bop == TK_PLUS {
-                                                    trap_fn = if lhs_s || rhs_s {
-                                                        11
-                                                    } else {
-                                                        8
-                                                    }
+                                                if !rhs_nz_int {
+                                                    trap_fn = 3
+                                                }
+                                            }
+                                        } else {
+                                            if bop == TK_SHL && !lhs_s && !rhs_sh_int {
+                                                trap_fn = 5
+                                            } else {
+                                                if bop == TK_SHR && !lhs_s && !rhs_sh_int {
+                                                    trap_fn = 6
                                                 } else {
-                                                    if bop == TK_MINUS {
+                                                    if bop == TK_PLUS {
                                                         trap_fn = if lhs_s || rhs_s {
-                                                            12
+                                                            11
                                                         } else {
-                                                            9
+                                                            8
                                                         }
                                                     } else {
-                                                        if bop == TK_STAR {
+                                                        if bop == TK_MINUS {
                                                             trap_fn = if lhs_s || rhs_s {
-                                                                13
+                                                                12
                                                             } else {
-                                                                10
+                                                                9
+                                                            }
+                                                        } else {
+                                                            if bop == TK_STAR {
+                                                                trap_fn = if lhs_s || rhs_s {
+                                                                    13
+                                                                } else {
+                                                                    10
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -3054,18 +3274,26 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                                 used_traps[0] = used_traps[0] | 576
                                 rtag = 0
                             } else {
-                                let one_t: U32 = 1
-                                let tbit: U32 = if trap_fn >= 8 {
-                                    trap_fn + 2
+                                if trap_fn == 14 {
+                                    used_traps[0] = used_traps[0] | 131136
+                                    rtag = 0
                                 } else {
-                                    trap_fn - 1
+                                    if trap_fn == 5 || trap_fn == 6 {
+                                        ltag = 0
+                                    }
+                                    let one_t: U32 = 1
+                                    let tbit: U32 = if trap_fn >= 8 {
+                                        trap_fn + 2
+                                    } else {
+                                        trap_fn - 1
+                                    }
+                                    used_traps[0] = used_traps[0] | one_t << (tbit & 31)
                                 }
-                                used_traps[0] = used_traps[0] | one_t << (tbit & 31)
                             }
                             put_trap_bin_call_pfx(o, trap_fn)
                             tags[sp] = 1
                             vals[sp] = 41
-                            if trap_fn == 7 && rhs_s {
+                            if (trap_fn == 5 || trap_fn == 6 || trap_fn == 7 || trap_fn == 14) && rhs_s {
                                 tags[sp + 1] = 1
                                 vals[sp + 1] = 41
                                 tags[sp + 2] = rtag
@@ -5189,9 +5417,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     let fia_si = find_local_struct_ty(&lvln, &lvh, &lvsty, lvcnt, a.st_name_ln[gs], a.st_name_h[gs])
                     let fia_pub: Bool = fia_si == 255 || a.sd_is_pub[fia_si % STRUCT_CAP]
                     put_field_ident(o, s, a.st_ty_st[gs], a.st_ty_ln[gs], fia_pub)
-                    put_byte(o, 91)
-                    put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
-                    put_bytes_u64(o, 540876893, 4)
+                    put_assign_index(o, s, a, bi, cur_gfi, a.st_expr[gs], emit_field_arr_len(a, fia_si, a.st_ty_ln[gs], a.st_ty_h[gs]), &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                     put_expr(o, s, a, bi, cur_gfi, a.st_expr2[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                     put_byte(o, 59)
                     put_byte(o, 10)
@@ -5561,9 +5787,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                         }
                     }
                     put_var_ident(o, s, a.st_name_st[gs], a.st_name_ln[gs])
-                    put_byte(o, 91)
-                    put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
-                    put_bytes_u64(o, 540876893, 4)
+                    put_assign_index(o, s, a, bi, cur_gfi, a.st_expr[gs], emit_var_arr_len(a, bi, cur_gfi, a.st_name_ln[gs], a.st_name_h[gs]), &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                     put_expr(o, s, a, bi, cur_gfi, a.st_expr2[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &mut used_traps)
                     put_byte(o, 59)
                     put_byte(o, 10)
@@ -5934,7 +6158,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
     put_iface_dispatchers(o, s, a, false)
     if used_traps[0] != 0 {
         let body_end: U32 = o.len
-        if !any_ens && used_traps[0] & 130623 != 0 {
+        if !any_ens && used_traps[0] & 523839 != 0 {
             put_bytes_u64(o, 7306093603886885155, 8)
             put_bytes_u64(o, 7091318266977795104, 8)
             put_bytes_u64(o, 43121535022, 5)
