@@ -193,6 +193,23 @@ fn find_bootstrap_srx_sn(repo_root: &Path, exe_name: &str) -> Result<Option<Path
     Ok(Some(candidate))
 }
 
+fn verify_local_srx_sn_candidate(candidate: &Path) -> Result<Option<PathBuf>, SiteError> {
+    if let Some(parent) = candidate.parent().filter(|p| !p.as_os_str().is_empty()) {
+        crate::reject_symlink_ancestors(parent)?;
+    }
+    match fs::symlink_metadata(candidate) {
+        Ok(meta) if !meta.file_type().is_symlink() && meta.file_type().is_file() => {
+            Ok(Some(candidate.to_path_buf()))
+        }
+        Ok(_) => Err(SiteError::CompilerError(format!(
+            "Local srx-sn candidate '{}' is not a regular non-symlink file.",
+            candidate.display()
+        ))),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(SiteError::Io(err)),
+    }
+}
+
 /// Resolves or builds the `srx-sn` CLI binary once per process.
 pub fn srx_sn_bin(repo_root: &Path) -> Result<PathBuf, SiteError> {
     static WARNED_RUST_BACKEND: AtomicBool = AtomicBool::new(false);
@@ -236,9 +253,9 @@ pub fn srx_sn_bin(repo_root: &Path) -> Result<PathBuf, SiteError> {
         match status {
             Ok(st) if st.success() => {
                 let built = target_dir.join("debug").join(&exe_name);
-                if built.is_file() {
-                    *guard = Some(built.clone());
-                    return Ok(built);
+                if let Some(verified) = verify_local_srx_sn_candidate(&built)? {
+                    *guard = Some(verified.clone());
+                    return Ok(verified);
                 }
                 return Err(SiteError::CompilerError(format!(
                     "cargo built srx-sn, but binary is missing at '{}'.",
@@ -265,9 +282,9 @@ pub fn srx_sn_bin(repo_root: &Path) -> Result<PathBuf, SiteError> {
         repo_root.join("target/release").join(&exe_name),
         repo_root.join("target/debug").join(&exe_name),
     ] {
-        if candidate.is_file() {
-            *guard = Some(candidate.clone());
-            return Ok(candidate);
+        if let Some(verified) = verify_local_srx_sn_candidate(&candidate)? {
+            *guard = Some(verified.clone());
+            return Ok(verified);
         }
     }
 
@@ -706,8 +723,12 @@ impl<'a> JsonParser<'a> {
         self.pos += 4;
         let hex = std::str::from_utf8(slice)
             .map_err(|_| "Invalid UTF-8 in \\uXXXX escape.".to_owned())?;
-        u16::from_str_radix(hex, 16)
-            .map_err(|_| format!("Invalid hex escape '\\u{hex}' in JSON string."))
+        u16::from_str_radix(hex, 16).map_err(|_| {
+            format!(
+                "Invalid hex escape '\\u{}' in JSON string.",
+                hex.escape_default()
+            )
+        })
     }
 
     fn parse_string(&mut self) -> Result<String, String> {
@@ -762,7 +783,7 @@ impl<'a> JsonParser<'a> {
                             out.push(ch);
                         }
                     }
-                    _ => return Err(format!("Invalid JSON escape '\\{}'.", esc as char)),
+                    _ => return Err(format!("Invalid JSON escape byte 0x{esc:02x}.")),
                 }
                 continue;
             }
@@ -1057,6 +1078,51 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&base);
+        Ok(())
+    }
+
+    #[test]
+    fn verify_local_srx_sn_candidate_and_json_escape_errors_are_hardened() -> Result<(), SiteError>
+    {
+        let base = std::env::temp_dir().join(format!("sn-site-local-bin-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let debug_dir = base.join("target/debug");
+        fs::create_dir_all(&debug_dir)?;
+        let bin = debug_dir.join("srx-sn");
+        assert_eq!(verify_local_srx_sn_candidate(&bin)?, None);
+        fs::write(&bin, b"stub")?;
+        assert_eq!(verify_local_srx_sn_candidate(&bin)?, Some(bin.clone()));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            let outside = base.join("outside-bin");
+            fs::write(&outside, b"x")?;
+            fs::remove_file(&bin)?;
+            symlink(&outside, &bin)?;
+            assert!(verify_local_srx_sn_candidate(&bin).is_err());
+
+            let sym_root = base.join("sym_target");
+            symlink(&debug_dir, &sym_root)?;
+            assert!(verify_local_srx_sn_candidate(&sym_root.join("srx-sn")).is_err());
+        }
+        let _ = fs::remove_dir_all(&base);
+
+        let bad_esc_err = parse_json("\"\\\x1b\"")
+            .err()
+            .ok_or_else(|| SiteError::CompilerError("expected escape error".to_owned()))?;
+        assert!(
+            !bad_esc_err.contains('\x1b'),
+            "raw ESC leaked: {bad_esc_err:?}"
+        );
+        let bad_hex_err = parse_json("\"\\u\x1b[31\"")
+            .err()
+            .ok_or_else(|| SiteError::CompilerError("expected hex error".to_owned()))?;
+        assert!(
+            !bad_hex_err.contains('\x1b'),
+            "raw ESC leaked: {bad_hex_err:?}"
+        );
         Ok(())
     }
 }
