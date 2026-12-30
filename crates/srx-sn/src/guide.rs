@@ -839,10 +839,10 @@ pub fn render_guide_card(topic: &str) -> Result<String, String> {
 schema_version: 1
 topic: base
 crate: sn-base
-summary: \"Core sn-base (SRX_ABI_VERSION=1).\"
+summary: \"Zero-Alloc core package (stdlib/sn-base, sn.lock, SRX_ABI_VERSION=1).\"
 apis: [math, slice, lease, crypto, inline_buf, inline_str]
 types: [InlineBuf<T, N>, InlineStr<N>, CapacityError]
-invariants: \"No heap/GC; Secret<T> banned inline. Put requires/ensures after ! {} before { body }; index [U8; N] directly; return Err(LeaseError::StaleGeneration); arena_read_byte (3 args); slab_acquire(&mut p) (1 arg).\"
+invariants: \"No heap allocation, no exceptions, no hidden GC; Secret<T> banned inline (SN-MEM-04). Place requires/ensures on the fn header after ! {} before { body }; index [U8; N] directly (never slice_get/arr_get); return Err(LeaseError::StaleGeneration) from pure ! {} helpers. Call arena_read_byte with 3 args.\"
 example: |
   use sn_base::math::TrapKind
   use sn_base::math::trap_add_u64
@@ -850,13 +850,9 @@ example: |
   use sn_base::slice::ArenaSlice
   use sn_base::slice::SliceError
   use sn_base::slice::arena_read_byte
-  use sn_base::lease::SlabPool16
-  use sn_base::lease::LeaseError
-  use sn_base::lease::slab_acquire
   pub fn demo() -> Result<U64, TrapKind> ! {} { trap_add_u64(40, 2) }
   pub fn get_byte(buf: [U8; 4], idx: U32) -> U8 ! {} requires idx < 4 else 0 ensures result <= 255 { buf[idx] }
   pub fn read_one(arena: &FrameArena256, s: ArenaSlice, i: U32) -> Result<U8, SliceError> ! {} { arena_read_byte(&arena, s, i) }
-  pub fn acq(p: &mut SlabPool16) -> Result<Handle<U64>, LeaseError> ! {} { slab_acquire(p) }
 "
             .to_owned()
         }
@@ -1306,6 +1302,11 @@ pub fn suggest_unknown_ident_hint(name: &str) -> Option<String> {
             "Hint: 'Unit' is a type, not a value; omit the trailing expression for '-> Unit' or return 'Result<U32, E>' with 'Ok(0)'."
                 .to_owned(),
         ),
+        "U8" | "U16" | "U32" | "U64" | "I8" | "I16" | "I32" | "I64" | "F32" | "F64" | "Bool" => {
+            Some(format!(
+                "Hint: '{name}' is a primitive type, not a value; use a typed literal (e.g. '0' or 'false') or variable."
+            ))
+        }
         "unimplemented" | "todo" => Some(
             "Hint: Shulni has no 'unimplemented' macro; return a concrete value or 'Err(...)'."
                 .to_owned(),
@@ -1688,7 +1689,11 @@ pub fn suggest_unknown_type_hint(name: &str) -> Option<String> {
             "Hint: '{name}' is an effect name for '! {{{name}}}', not a type."
         ));
     }
-    if matches!(name, "Fn" | "FnMut" | "FnOnce") {
+    if matches!(name, "Fn" | "FnMut" | "FnOnce")
+        || name.starts_with("FnMut")
+        || name.starts_with("FnOnce")
+        || name.starts_with("FnPtr")
+    {
         return Some(
             "Hint: Shulni bans closures and function pointers (SN-IR-02); call a concrete function directly or dispatch via 'match' on an enum."
                 .to_owned(),
@@ -1936,6 +1941,10 @@ pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
     match callee {
         "min" | "max" => Some(
             "Hint: Shulni has no builtin 'min'/'max'; write 'if a < b { a } else { b }' or define a local helper function."
+                .to_owned(),
+        ),
+        "return" => Some(
+            "Hint: 'return' is a statement, not a function call or 'match' arm expression; write 'return x' with a space, or return the value directly from a 'match' arm."
                 .to_owned(),
         ),
         "Handle::invalid" => Some(
@@ -2330,7 +2339,17 @@ mod tests {
         assert!(minmax_hint.contains("no builtin 'min'/'max'"));
 
         let base_card = render_guide_card("base").unwrap_or_default();
-        assert!(base_card.contains("slab_acquire(&mut p)"));
+        assert!(base_card.contains("LeaseError::StaleGeneration"));
+        assert!(!base_card.contains("slab_acquire"));
+
+        let bare_prim_hint = suggest_unknown_ident_hint("U8").unwrap_or_default();
+        assert!(bare_prim_hint.contains("primitive type, not a value"));
+
+        let fn_mut_hint = suggest_unknown_type_hint("FnMutResult").unwrap_or_default();
+        assert!(fn_mut_hint.contains("bans closures"));
+
+        let ret_fn_hint = suggest_unknown_fn_hint("return").unwrap_or_default();
+        assert!(ret_fn_hint.contains("not a function call"));
 
         let rules = validate_gbnf_grammar(render_llama_gbnf()).unwrap_or(0);
         assert!(rules >= 35);
