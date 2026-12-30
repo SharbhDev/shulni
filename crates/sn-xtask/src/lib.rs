@@ -4,6 +4,7 @@ pub mod agent_edit;
 pub mod agents;
 pub mod agents_core;
 pub mod bench;
+pub mod bench_asset_gen;
 pub mod bench_devloop;
 pub mod bench_llg;
 pub mod cc_driver;

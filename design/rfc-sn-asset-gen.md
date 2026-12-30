@@ -259,6 +259,7 @@ No compiler, IR, ABI, or lockfile changes land in `v1`. Before Phase 2A, run **P
 * [C23 Backend Design](./c23-backend.md) — Phase 1 probed ISO C23 `#embed` specification and `>= 2%` gain gate.
 * [Oracle Retirement Design](./rfc-oracle-retirement.md) — `ADR-0009` authority and `crates/srx-sn/` retirement schedule.
 * [Goldfish Review Report](./rfc-sn-asset-gen-review.md) — Consolidated 5-stage review and resolution ledger.
+* [Phase 1.5 Benchmark Receipt](./rfc-sn-asset-gen-bench.md) — Empirical `macos-aarch64` timings, `Tier 1`/`Tier 2` findings, and Gate A/B/C `go` verdict.
 
 ## Future Improvements
 
@@ -312,7 +313,7 @@ Implementation starts only after `G8` (`SN-DEF-008`) and `SN-DEF-007` close. All
 * **`design/c23-backend.md` (Modify):** Cross-reference `rfc-sn-asset-gen.md` from Phase 1 `#embed` item 11 (`line 245`).
 * **`specs/sn.md` §6.1 (Modify):** Document standalone `sn-asset-gen` flags and exit-code difference (`exit 2` = CLI arg error vs. `srx-sn` stale `edit-CAS`).
 * **`.github/workflows/ci.yml` (Modify):** Add `crates/sn-asset-gen` `fmt`, `clippy`, and `test` on both Linux and Windows (exercising reserved-name and reparse-point checks).
-* **Phase 1.5 Benchmark Receipt:** Record benchmark results in `design/rfc-sn-asset-gen-bench.md` before drafting Phase 2A.
+* **Phase 1.5 Benchmark Receipt:** Recorded in [rfc-sn-asset-gen-bench.md](./rfc-sn-asset-gen-bench.md) (`macos-aarch64` Gate A/B/C `go`; `gcc_15` and `msvc` `unmeasured`).
 
 ### Verification Plan
 
