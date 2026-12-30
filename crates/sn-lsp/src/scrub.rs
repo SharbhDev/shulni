@@ -86,6 +86,25 @@ fn push_plain(out: &mut String, chunk: &str, strip_plain: bool) {
     }
 }
 
+fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return Some(0);
+    }
+    haystack
+        .as_bytes()
+        .windows(n.len())
+        .position(|w| w.eq_ignore_ascii_case(n))
+}
+
+fn find_prefix_match(haystack: &str, prefix: &str) -> Option<usize> {
+    if prefix == "-----BEGIN " {
+        find_ascii_case_insensitive(haystack, prefix)
+    } else {
+        haystack.find(prefix)
+    }
+}
+
 fn redact_secret_spans_impl(raw: &str, strip_plain: bool) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut next_match: Vec<Option<usize>> = SECRET_DIAGNOSTIC_PREFIXES
@@ -94,7 +113,7 @@ fn redact_secret_spans_impl(raw: &str, strip_plain: bool) -> String {
             if *prefix == "Bearer " {
                 None
             } else {
-                raw.find(prefix)
+                find_prefix_match(raw, prefix)
             }
         })
         .collect();
@@ -110,7 +129,7 @@ fn redact_secret_spans_impl(raw: &str, strip_plain: bool) -> String {
             if let Some(pos) = *slot
                 && pos < cursor
             {
-                *slot = rest.find(prefix).map(|rel| cursor + rel);
+                *slot = find_prefix_match(rest, prefix).map(|rel| cursor + rel);
             }
             if let Some(pos) = *slot {
                 match earliest {
@@ -142,7 +161,7 @@ fn redact_secret_spans_impl(raw: &str, strip_plain: bool) -> String {
         push_plain(&mut out, &rest[..rel_start], strip_plain);
         let after_prefix = &rest[rel_start + prefix_len..];
         let span_end_rel = if prefix == "-----BEGIN " {
-            if let Some(end_marker) = after_prefix.find("-----END ") {
+            if let Some(end_marker) = find_ascii_case_insensitive(after_prefix, "-----END ") {
                 let tail = &after_prefix[end_marker + "-----END ".len()..];
                 if let Some(close_dashes) = tail.find("-----") {
                     rel_start
@@ -159,7 +178,7 @@ fn redact_secret_spans_impl(raw: &str, strip_plain: bool) -> String {
             }
         } else if prefix == "Bearer "
             && (find_bearer_prefix(after_prefix).is_some_and(|(p, _)| p == 0)
-                || after_prefix.starts_with("-----BEGIN "))
+                || find_ascii_case_insensitive(after_prefix, "-----BEGIN ") == Some(0))
         {
             rel_start + prefix_len
         } else {
@@ -469,6 +488,14 @@ mod tests {
                 "Authorization: Bearer -----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----",
                 "MIIE",
             ),
+            (
+                "-----begin private key-----\nLOWER_CANARY\n-----end private key----- tail",
+                "LOWER_CANARY",
+            ),
+            (
+                "Authorization: Bearer -----BeGiN OPENSSH PRIVATE KEY-----\nCHAIN_CANARY\n-----EnD OPENSSH PRIVATE KEY-----",
+                "CHAIN_CANARY",
+            ),
         ] {
             let s1 = scrub_secret_text(sample);
             assert!(
@@ -481,5 +508,11 @@ mod tests {
                 "scrub_and_strip_terminal_escapes leaked {leak:?} in {s2:?}"
             );
         }
+        assert_eq!(
+            scrub_secret_text(
+                "pre -----begin private key-----\nSECRET\n-----end private key----- post"
+            ),
+            "pre [REDACTED:K-INV-12] post"
+        );
     }
 }

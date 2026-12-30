@@ -20,7 +20,7 @@ fn has_disallowed_doc_char(raw: &str) -> bool {
 }
 
 fn is_windows_reserved_device_name(seg: &str) -> bool {
-    let stem = seg.split('.').next().unwrap_or(seg);
+    let stem = seg.split('.').next().unwrap_or(seg).trim_end_matches(' ');
     let upper = stem.to_ascii_uppercase();
     matches!(
         upper.as_str(),
@@ -28,6 +28,9 @@ fn is_windows_reserved_device_name(seg: &str) -> bool {
             | "PRN"
             | "AUX"
             | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
+            | "COM0"
             | "COM1"
             | "COM2"
             | "COM3"
@@ -37,6 +40,7 @@ fn is_windows_reserved_device_name(seg: &str) -> bool {
             | "COM7"
             | "COM8"
             | "COM9"
+            | "LPT0"
             | "LPT1"
             | "LPT2"
             | "LPT3"
@@ -1062,6 +1066,24 @@ mod tests {
             assert!(
                 parse_depot_index(&y).is_err(),
                 "expected rejection for dir_name={bad_dir:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn windows_reserved_device_names_cover_conin_conout_zero_ports_and_trailing_spaces() {
+        for bad in [
+            "CONIN$",
+            "conin$.txt",
+            "CONOUT$",
+            "COM0",
+            "LPT0",
+            "con .txt",
+            "nul   .sn",
+        ] {
+            assert!(
+                super::is_windows_reserved_device_name(bad),
+                "expected reserved rejection for {bad:?}"
             );
         }
     }

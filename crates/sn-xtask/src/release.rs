@@ -85,7 +85,7 @@ fn read_dir_bounded(dir: &Path, max_entries: usize) -> Result<Vec<DirEntry>, Str
 }
 
 fn is_windows_reserved_stem(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or(name);
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
     let lower = stem.to_ascii_lowercase();
     matches!(
         lower.as_str(),
@@ -93,6 +93,9 @@ fn is_windows_reserved_stem(name: &str) -> bool {
             | "prn"
             | "aux"
             | "nul"
+            | "conin$"
+            | "conout$"
+            | "com0"
             | "com1"
             | "com2"
             | "com3"
@@ -102,6 +105,7 @@ fn is_windows_reserved_stem(name: &str) -> bool {
             | "com7"
             | "com8"
             | "com9"
+            | "lpt0"
             | "lpt1"
             | "lpt2"
             | "lpt3"
@@ -2256,5 +2260,27 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn windows_reserved_stem_covers_conin_conout_zero_ports_and_trailing_spaces() {
+        for bad in [
+            "CONIN$",
+            "conin$.txt",
+            "CONOUT$",
+            "COM0",
+            "LPT0",
+            "con .txt",
+            "nul  .tar.gz",
+        ] {
+            assert!(
+                is_windows_reserved_stem(bad),
+                "expected reserved rejection for {bad:?}"
+            );
+            assert!(
+                !is_safe_artifact_filename(bad),
+                "expected unsafe artifact rejection for {bad:?}"
+            );
+        }
     }
 }

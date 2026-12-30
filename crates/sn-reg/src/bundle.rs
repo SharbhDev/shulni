@@ -59,7 +59,7 @@ pub struct BundleSummary {
 }
 
 fn is_windows_reserved_device_name(seg: &str) -> bool {
-    let stem = seg.split('.').next().unwrap_or(seg);
+    let stem = seg.split('.').next().unwrap_or(seg).trim_end_matches(' ');
     let upper = stem.to_ascii_uppercase();
     matches!(
         upper.as_str(),
@@ -67,6 +67,9 @@ fn is_windows_reserved_device_name(seg: &str) -> bool {
             | "PRN"
             | "AUX"
             | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
+            | "COM0"
             | "COM1"
             | "COM2"
             | "COM3"
@@ -76,6 +79,7 @@ fn is_windows_reserved_device_name(seg: &str) -> bool {
             | "COM7"
             | "COM8"
             | "COM9"
+            | "LPT0"
             | "LPT1"
             | "LPT2"
             | "LPT3"
@@ -929,5 +933,22 @@ mod tests {
         assert!(!path_err.contains('\x1b'));
         assert!(!path_err.contains('\u{202E}'));
         Ok(())
+    }
+
+    #[test]
+    fn validate_safe_rel_path_blocks_conin_conout_zero_ports_and_trailing_spaces() {
+        for bad in [
+            "src/CONIN$.sn",
+            "src/conout$.sn",
+            "src/COM0.sn",
+            "src/lpt0.sn",
+            "src/con .sn",
+            "src/nul  .sn",
+        ] {
+            assert!(
+                validate_safe_rel_path(bad).is_err(),
+                "expected reserved rejection for {bad:?}"
+            );
+        }
     }
 }

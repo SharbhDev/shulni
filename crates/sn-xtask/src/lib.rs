@@ -722,6 +722,10 @@ pub(crate) fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), Str
         return Err(e);
     }
 
+    if let Err(e) = reject_symlink_ancestors(parent) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
     if let Err(e) = reject_symlink_or_nonfile(path) {
         let _ = fs::remove_file(&tmp);
         return Err(e);
