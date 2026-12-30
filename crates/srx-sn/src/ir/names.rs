@@ -26,24 +26,24 @@ use std::collections::BTreeSet;
 
 const BUILTIN_CALLEES: [&str; 6] = ["Some", "Ok", "Err", "ct_eq", "handle_new", "Handle::new"];
 
-pub(super) struct NameCheck<'a> {
+pub(super) struct NameCheck<'a, 'b> {
     pub(super) ty_ctx: &'a IrTypeCtx,
     /// Local names that `use` declarations bind. Package builds resolve them.
     pub(super) imports: &'a BTreeSet<String>,
     pub(super) file: &'a str,
     pub(super) fn_name: &'a str,
-    pub(super) scopes: Vec<BTreeSet<String>>,
-    pub(super) errs: &'a mut Vec<Diagnostic>,
+    pub(super) scopes: Vec<BTreeSet<&'a str>>,
+    pub(super) errs: &'b mut Vec<Diagnostic>,
 }
 
-impl NameCheck<'_> {
+impl<'a> NameCheck<'a, '_> {
     /// Checks the body of one function. `scopes` holds the parameters.
-    pub(super) fn check_body(&mut self, body: &[Stmt]) {
+    pub(super) fn check_body(&mut self, body: &'a [Stmt]) {
         self.block(body);
     }
 
     /// Checks one `const` initializer.
-    pub(super) fn check_const(&mut self, value: &Expr) {
+    pub(super) fn check_const(&mut self, value: &'a Expr) {
         self.expr(value);
     }
 
@@ -114,13 +114,13 @@ impl NameCheck<'_> {
         ));
     }
 
-    fn bind(&mut self, name: &str) {
+    fn bind(&mut self, name: &'a str) {
         if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name.to_owned());
+            scope.insert(name);
         }
     }
 
-    fn block(&mut self, stmts: &[Stmt]) {
+    fn block(&mut self, stmts: &'a [Stmt]) {
         self.scopes.push(BTreeSet::new());
         for st in stmts {
             self.stmt(st);
@@ -146,7 +146,7 @@ impl NameCheck<'_> {
         }
     }
 
-    fn stmt(&mut self, st: &Stmt) {
+    fn stmt(&mut self, st: &'a Stmt) {
         match st {
             Stmt::Let { name, value, .. } => {
                 self.expr(value);
@@ -182,7 +182,7 @@ impl NameCheck<'_> {
             } => {
                 self.expr(start);
                 self.expr(end);
-                self.scopes.push(BTreeSet::from([var.clone()]));
+                self.scopes.push(BTreeSet::from([var.as_str()]));
                 self.block(body);
                 self.scopes.pop();
             }
@@ -196,7 +196,7 @@ impl NameCheck<'_> {
         }
     }
 
-    fn expr(&mut self, e: &Expr) {
+    fn expr(&mut self, e: &'a Expr) {
         match e {
             Expr::Int(..) | Expr::Bool(..) | Expr::Str(..) => {}
             Expr::Ident(name, span) => {
@@ -340,7 +340,7 @@ impl NameCheck<'_> {
                         self.unknown(crate::catalog::DIAG_IR_UNKNOWN_IDENT, *span, msg);
                     }
                     self.scopes
-                        .push(arm.binding.iter().cloned().collect::<BTreeSet<_>>());
+                        .push(arm.binding.iter().map(String::as_str).collect());
                     self.expr(&arm.expr);
                     self.scopes.pop();
                 }

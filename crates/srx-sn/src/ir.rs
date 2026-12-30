@@ -6,7 +6,8 @@ use crate::frontend::{
 };
 use crate::sha256::sha256_hex;
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Write as _;
 
 mod float_check;
 mod int_narrow;
@@ -1574,14 +1575,36 @@ pub fn lower_and_check_with_config(
         }
     }
 
-    let mut functions = Vec::new();
-    let mut fn_let_candidates: BTreeMap<String, Vec<(String, Span, IrTy)>> = BTreeMap::new();
+    let empty_sha256 = sha256_hex(b"");
+    let mut canonical_buf = String::new();
+    canonical_contracts_into(ItemAttrs::default(), &[], &mut canonical_buf);
+    let empty_contract_hash = sha256_hex(canonical_buf.as_bytes());
+    let zero_eff_sha256 = sha256_hex(&0u32.to_le_bytes());
+
+    let mut functions = Vec::with_capacity(module.functions.len());
+    let mut fn_let_candidates: Vec<Vec<(String, Span, IrTy)>> =
+        Vec::with_capacity(module.functions.len());
     let mut dep_edges = Vec::new();
+    let mut secrets: BTreeSet<String> = BTreeSet::new();
+    let mut ref_params: BTreeMap<String, bool> = BTreeMap::new();
+    let mut locals_scope: Vec<BTreeMap<String, IrTy>> = vec![BTreeMap::new()];
+    let mut lock_scopes: Vec<BTreeSet<String>> = vec![BTreeSet::new()];
+    let mut param_name_set: BTreeSet<String> = BTreeSet::new();
+    let mut ensures_params: BTreeSet<String> = BTreeSet::new();
+    let mut fc_scopes: Vec<BTreeMap<String, IrTy>> = vec![BTreeMap::new()];
+    let mut fc_bindings: Vec<BTreeMap<String, int_narrow::Binding>> = vec![BTreeMap::new()];
+    let mut nc_scopes: Vec<BTreeSet<&str>> = vec![BTreeSet::new()];
+    let mut sig_buf = String::new();
     for (idx, f) in module.functions.iter().enumerate() {
-        let mut secrets = BTreeSet::new();
-        let mut ref_params: BTreeMap<String, bool> = BTreeMap::new();
-        let mut params = Vec::new();
-        let mut locals_scope: Vec<BTreeMap<String, IrTy>> = vec![BTreeMap::new()];
+        secrets.clear();
+        ref_params.clear();
+        let mut params = Vec::with_capacity(f.params.len());
+        locals_scope.truncate(1);
+        if locals_scope.is_empty() {
+            locals_scope.push(BTreeMap::new());
+        } else {
+            locals_scope[0].clear();
+        }
         if f.ret_ty.contains_ref() {
             errs.push(make_diag(
                 crate::catalog::DIAG_SN_MEM_01,
@@ -1663,7 +1686,12 @@ pub fn lower_and_check_with_config(
             .as_deref()
             .map(EffectSet::from_slice)
             .unwrap_or_default();
-        let mut lock_scopes: Vec<BTreeSet<String>> = vec![BTreeSet::new()];
+        lock_scopes.truncate(1);
+        if lock_scopes.is_empty() {
+            lock_scopes.push(BTreeSet::new());
+        } else {
+            lock_scopes[0].clear();
+        }
         let mut instrs = Vec::new();
         let mut next_val = 0u32;
         let mut let_candidates: Vec<(String, Span, IrTy)> = Vec::new();
@@ -1717,8 +1745,13 @@ pub fn lower_and_check_with_config(
                 FixKind::Mechanical,
             ));
         }
-        let param_name_set: BTreeSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
-        let mut ensures_params: BTreeSet<String> = BTreeSet::new();
+        param_name_set.clear();
+        if has_ensures {
+            for p in &f.params {
+                param_name_set.insert(p.name.clone());
+            }
+        }
+        ensures_params.clear();
         for c in &f.contracts {
             let kind = if c.is_ensures {
                 ContractKind::Ensures
@@ -1738,11 +1771,14 @@ pub fn lower_and_check_with_config(
                     FixKind::Mechanical,
                 ));
             }
-            let mut c_scope = BTreeMap::new();
-            if c.is_ensures && !matches!(fn_ret_ir, IrTy::Unit) {
+            let pushed_c_scope = if c.is_ensures && !matches!(fn_ret_ir, IrTy::Unit) {
+                let mut c_scope = BTreeMap::new();
                 c_scope.insert("result".to_owned(), fn_ret_ir.clone());
-            }
-            locals_scope.push(c_scope);
+                locals_scope.push(c_scope);
+                true
+            } else {
+                false
+            };
             let prev_errs_len = errs.len();
             validate_contract_ir_expr(
                 &c.expr,
@@ -1904,7 +1940,9 @@ pub fn lower_and_check_with_config(
                     ));
                 }
             }
-            locals_scope.pop();
+            if pushed_c_scope {
+                locals_scope.pop();
+            }
             checked_contracts.push(ContractIr {
                 kind,
                 expr: c.expr.clone(),
@@ -2368,30 +2406,53 @@ pub fn lower_and_check_with_config(
             }
         }
 
-        float_check::FloatCheck {
+        fc_scopes.truncate(1);
+        if fc_scopes.is_empty() {
+            fc_scopes.push(BTreeMap::new());
+        } else {
+            fc_scopes[0].clear();
+        }
+        fc_bindings.truncate(1);
+        if fc_bindings.is_empty() {
+            fc_bindings.push(BTreeMap::new());
+        } else {
+            fc_bindings[0].clear();
+        }
+        for (name, ty, _) in &params {
+            fc_scopes[0].insert(name.clone(), ty.clone());
+        }
+        let mut fc = float_check::FloatCheck {
             ty_ctx: &ty_ctx,
             file: &module.file,
             fn_name: &f.name,
             ret_ty: &fn_ret_ir,
-            scopes: vec![
-                params
-                    .iter()
-                    .map(|(name, ty, _)| (name.clone(), ty.clone()))
-                    .collect(),
-            ],
-            bindings: vec![BTreeMap::new()],
+            scopes: std::mem::take(&mut fc_scopes),
+            bindings: std::mem::take(&mut fc_bindings),
             errs: &mut errs,
+        };
+        fc.check_body(&f.body);
+        fc_scopes = fc.scopes;
+        fc_bindings = fc.bindings;
+
+        nc_scopes.truncate(1);
+        if nc_scopes.is_empty() {
+            nc_scopes.push(BTreeSet::new());
+        } else {
+            nc_scopes[0].clear();
         }
-        .check_body(&f.body);
-        names::NameCheck {
+        for p in &f.params {
+            nc_scopes[0].insert(p.name.as_str());
+        }
+        let mut nc = names::NameCheck {
             ty_ctx: &ty_ctx,
             imports: &imports,
             file: &module.file,
             fn_name: &f.name,
-            scopes: vec![params.iter().map(|(name, _, _)| name.clone()).collect()],
+            scopes: std::mem::take(&mut nc_scopes),
             errs: &mut errs,
-        }
-        .check_body(&f.body);
+        };
+        nc.check_body(&f.body);
+        nc_scopes = nc.scopes;
 
         let declared = declared_map.get(&f.name).copied().unwrap_or_default();
         if f.is_pub && (inferred.0 & !declared.0) != 0 {
@@ -2418,24 +2479,39 @@ pub fn lower_and_check_with_config(
             dep_edges.push((f.name.clone(), c.clone()));
         }
 
-        let contract_text = canonical_contracts(f.attrs, &checked_contracts);
-        let contract_hash = sha256_hex(contract_text.as_bytes());
-        let body_text = canonical_stmts(&f.body);
-        let attrs_csv = f.attrs.canonical_names().join(",");
-        let sig_text = format!(
-            "pub={}|attrs={attrs_csv}|name={}|params=[{}]|ret={}|eff={}|contract={}",
-            f.is_pub,
-            f.name,
-            params
-                .iter()
-                .map(|(n, t, _)| format!("{n}:{}", t.mangle()))
-                .collect::<Vec<_>>()
-                .join(","),
-            IrTy::from_surface(&f.ret_ty).mangle(),
-            inferred.0,
-            contract_hash
+        let contract_hash = if checked_contracts.is_empty() && f.attrs == ItemAttrs::default() {
+            empty_contract_hash.clone()
+        } else {
+            canonical_buf.clear();
+            canonical_contracts_into(f.attrs, &checked_contracts, &mut canonical_buf);
+            sha256_hex(canonical_buf.as_bytes())
+        };
+        canonical_buf.clear();
+        canonical_stmts_into(&f.body, &mut canonical_buf);
+        let body_hash = sha256_hex(canonical_buf.as_bytes());
+        sig_buf.clear();
+        let attrs_names = f.attrs.canonical_names();
+        let _ = write!(&mut sig_buf, "pub={}|attrs=", f.is_pub);
+        for (ai, aname) in attrs_names.iter().enumerate() {
+            if ai > 0 {
+                sig_buf.push(',');
+            }
+            sig_buf.push_str(aname);
+        }
+        let _ = write!(&mut sig_buf, "|name={}|params=[", f.name);
+        for (pi, (n, t, _)) in params.iter().enumerate() {
+            if pi > 0 {
+                sig_buf.push(',');
+            }
+            let _ = write!(&mut sig_buf, "{n}:{}", t.mangle());
+        }
+        let _ = write!(
+            &mut sig_buf,
+            "]|ret={}|eff={}|contract={contract_hash}",
+            fn_ret_ir.mangle(),
+            inferred.0
         );
-        let dep_text = callees.join(",");
+        let sig_hash = sha256_hex(sig_buf.as_bytes());
         let has_yield = inferred.has_yielding();
         if profile.is_mcu() && inferred.contains(Effect::Alloc) {
             errs.push(make_diag(
@@ -2519,7 +2595,7 @@ pub fn lower_and_check_with_config(
             })
         };
 
-        fn_let_candidates.insert(f.name.clone(), let_candidates);
+        fn_let_candidates.push(let_candidates);
         functions.push(FnIr {
             id: u32::try_from(idx).unwrap_or(0),
             is_pub: f.is_pub,
@@ -2527,8 +2603,8 @@ pub fn lower_and_check_with_config(
             origin_module: f.origin_module.clone(),
             name: f.name.clone(),
             params,
-            ret_ty: IrTy::from_surface(&f.ret_ty),
-            ret_is_secret: f.ret_ty.contains_secret(),
+            ret_ty: fn_ret_ir,
+            ret_is_secret: fn_ret_is_secret,
             declared_effects: declared,
             inferred_effects: inferred,
             instrs,
@@ -2538,9 +2614,9 @@ pub fn lower_and_check_with_config(
             contract_hash,
             frame_layout: FrameLayout::default(),
             span: f.span,
-            body_hash: sha256_hex(body_text.as_bytes()),
-            sig_hash: sha256_hex(sig_text.as_bytes()),
-            dep_env_hash: sha256_hex(dep_text.as_bytes()),
+            body_hash,
+            sig_hash,
+            dep_env_hash: String::new(),
             has_yield,
             body_callees: callees,
             proven_arith: BTreeSet::new(),
@@ -2548,21 +2624,18 @@ pub fn lower_and_check_with_config(
     }
 
     // SN-IR-02: Tarjan SCC check rejecting recursion across effectful functions (G11).
-    let sccs = tarjan_sccs(&functions);
-    let mut fn_idx_map: BTreeMap<String, usize> = BTreeMap::new();
-    for (idx, f) in functions.iter().enumerate() {
-        fn_idx_map.insert(f.name.clone(), idx);
+    let sccs_idx = tarjan_sccs_idx(&functions);
+    let mut fn_idx_map: HashMap<&str, usize> = HashMap::with_capacity(module.functions.len());
+    for (idx, f) in module.functions.iter().enumerate() {
+        fn_idx_map.insert(f.name.as_str(), idx);
     }
 
     // Pass 2: resolve exact FrameLayout sizes in reverse topological SCC order (callees before callers).
     // Valid because SN-IR-02 guarantees effectful/yielding call graphs are acyclic DAGs.
-    let mut resolved_yield_frames: BTreeMap<String, usize> = BTreeMap::new();
-    for scc in &sccs {
-        for name in scc {
-            let Some(&idx) = fn_idx_map.get(name) else {
-                continue;
-            };
-            let candidates = fn_let_candidates.remove(name).unwrap_or_default();
+    let mut resolved_yield_frames: Vec<usize> = vec![0; functions.len()];
+    for scc in &sccs_idx {
+        for &idx in scc {
+            let candidates = std::mem::take(&mut fn_let_candidates[idx]);
             let f = &functions[idx];
             let layout = if !f.has_yield {
                 let mut offset = 0usize;
@@ -2665,8 +2738,10 @@ pub fn lower_and_check_with_config(
                 let mut subframe_unions = Vec::new();
                 let mut yield_points = Vec::new();
                 for callee in &f.body_callees {
-                    let sub_bytes = if let Some(&callee_bytes) = resolved_yield_frames.get(callee) {
-                        callee_bytes
+                    let sub_bytes = if let Some(&callee_idx) = fn_idx_map.get(callee.as_str())
+                        && resolved_yield_frames[callee_idx] > 0
+                    {
+                        resolved_yield_frames[callee_idx]
                     } else if let Some(&ex) = extern_by_name.get(callee.as_str())
                         && ex.effects.has_yielding()
                     {
@@ -2692,7 +2767,7 @@ pub fn lower_and_check_with_config(
                 let state_count = u32::try_from(yield_points.len())
                     .unwrap_or(0)
                     .saturating_add(1);
-                resolved_yield_frames.insert(f.name.clone(), frame_bytes);
+                resolved_yield_frames[idx] = frame_bytes;
                 FrameLayout {
                     frame_bytes,
                     align: max_align,
@@ -2742,143 +2817,169 @@ pub fn lower_and_check_with_config(
             format!("enum:{}:{}:{}:{vars}", en.name, en.size, en.align),
         );
     }
-    let mut resolved_sig_hashes: BTreeMap<String, String> = BTreeMap::new();
-    let mut resolved_dep_hashes: BTreeMap<String, String> = BTreeMap::new();
-    for f in &functions {
-        resolved_sig_hashes.insert(f.name.clone(), f.sig_hash.clone());
-    }
-    for scc in &sccs {
-        let member_set: BTreeSet<&str> = scc.iter().map(String::as_str).collect();
-        let mut scc_sig_concat = String::new();
-        for name in scc {
-            if let Some(sh) = resolved_sig_hashes.get(name) {
-                scc_sig_concat.push_str(sh);
+    let has_type_fingerprints = !struct_fingerprints.is_empty() || !enum_fingerprints.is_empty();
+    let mut dep_parts: Vec<String> = Vec::new();
+    let mut ref_types: BTreeSet<String> = BTreeSet::new();
+    for scc in &sccs_idx {
+        let (member_set, scc_cycle_digest) = if scc.len() > 1 {
+            let mset: BTreeSet<usize> = scc.iter().copied().collect();
+            let mut scc_sig_concat = String::new();
+            for &idx in scc {
+                scc_sig_concat.push_str(&functions[idx].sig_hash);
             }
-        }
-        let scc_cycle_digest = sha256_hex(scc_sig_concat.as_bytes());
-        for name in scc {
-            let Some(&idx) = fn_idx_map.get(name) else {
-                continue;
+            (mset, sha256_hex(scc_sig_concat.as_bytes()))
+        } else {
+            (BTreeSet::new(), String::new())
+        };
+        for &idx in scc {
+            dep_parts.clear();
+            let dep_hash = {
+                let f = &functions[idx];
+                if !f.body_callees.is_empty() {
+                    let mut unique_callees: BTreeSet<&str> =
+                        f.body_callees.iter().map(String::as_str).collect();
+                    unique_callees.remove(f.name.as_str());
+                    for callee in unique_callees {
+                        if let Some(&c_idx) = fn_idx_map.get(callee) {
+                            if member_set.contains(&c_idx) {
+                                dep_parts.push(format!("cycle:{scc_cycle_digest}"));
+                            } else {
+                                let cf = &functions[c_idx];
+                                dep_parts.push(format!(
+                                    "fn:{callee}:{}:{}",
+                                    cf.sig_hash, cf.dep_env_hash
+                                ));
+                            }
+                        } else if let Some(&ex) = extern_by_name.get(callee) {
+                            let ep = ex
+                                .params
+                                .iter()
+                                .map(|(pn, pt)| format!("{pn}:{}", pt.mangle()))
+                                .collect::<Vec<_>>()
+                                .join(",");
+                            dep_parts.push(format!(
+                                "ext:{}:({ep})->{}:{}:{}",
+                                ex.name,
+                                ex.ret_ty.mangle(),
+                                ex.effects.0,
+                                ex.attrs.canonical_names().join(",")
+                            ));
+                        }
+                    }
+                }
+                if has_type_fingerprints {
+                    ref_types.clear();
+                    for (_, pty, _) in &f.params {
+                        collect_ir_named_types(pty, &mut ref_types);
+                    }
+                    collect_ir_named_types(&f.ret_ty, &mut ref_types);
+                    collect_stmts_named_types(&f.body, &mut ref_types);
+                    for ct in &f.contracts {
+                        collect_expr_named_types(&ct.expr, &mut ref_types);
+                        if let Some(ref fb) = ct.fallback {
+                            collect_expr_named_types(fb, &mut ref_types);
+                        }
+                    }
+                    for tname in &ref_types {
+                        if let Some(fp) = struct_fingerprints.get(tname) {
+                            dep_parts.push(fp.clone());
+                        } else if let Some(fp) = enum_fingerprints.get(tname) {
+                            dep_parts.push(fp.clone());
+                        }
+                    }
+                }
+                if dep_parts.is_empty() {
+                    empty_sha256.clone()
+                } else {
+                    dep_parts.sort();
+                    dep_parts.dedup();
+                    sha256_hex(dep_parts.join("|").as_bytes())
+                }
             };
-            let f = &functions[idx];
-            let mut dep_parts = Vec::new();
-            let mut unique_callees: BTreeSet<&str> =
-                f.body_callees.iter().map(String::as_str).collect();
-            unique_callees.remove(name.as_str());
-            for callee in unique_callees {
-                if member_set.contains(callee) {
-                    dep_parts.push(format!("cycle:{scc_cycle_digest}"));
-                } else if let Some(csig) = resolved_sig_hashes.get(callee) {
-                    let cdep = resolved_dep_hashes
-                        .get(callee)
-                        .map(String::as_str)
-                        .unwrap_or("");
-                    dep_parts.push(format!("fn:{callee}:{csig}:{cdep}"));
-                } else if let Some(&ex) = extern_by_name.get(callee) {
-                    let ep = ex
-                        .params
-                        .iter()
-                        .map(|(pn, pt)| format!("{pn}:{}", pt.mangle()))
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    dep_parts.push(format!(
-                        "ext:{}:({ep})->{}:{}:{}",
-                        ex.name,
-                        ex.ret_ty.mangle(),
-                        ex.effects.0,
-                        ex.attrs.canonical_names().join(",")
-                    ));
-                }
-            }
-            let mut ref_types = BTreeSet::new();
-            for (_, pty, _) in &f.params {
-                collect_ir_named_types(pty, &mut ref_types);
-            }
-            collect_ir_named_types(&f.ret_ty, &mut ref_types);
-            collect_stmts_named_types(&f.body, &mut ref_types);
-            for ct in &f.contracts {
-                collect_expr_named_types(&ct.expr, &mut ref_types);
-                if let Some(ref fb) = ct.fallback {
-                    collect_expr_named_types(fb, &mut ref_types);
-                }
-            }
-            for tname in ref_types {
-                if let Some(fp) = struct_fingerprints.get(&tname) {
-                    dep_parts.push(fp.clone());
-                } else if let Some(fp) = enum_fingerprints.get(&tname) {
-                    dep_parts.push(fp.clone());
-                }
-            }
-            dep_parts.sort();
-            dep_parts.dedup();
-            let dep_hash = sha256_hex(dep_parts.join("|").as_bytes());
-            functions[idx].dep_env_hash = dep_hash.clone();
-            resolved_dep_hashes.insert(name.clone(), dep_hash);
+            functions[idx].dep_env_hash = dep_hash;
         }
     }
 
-    let fn_map: BTreeMap<String, &FnIr> = functions.iter().map(|f| (f.name.clone(), f)).collect();
-    let mut scc_summaries = Vec::new();
-    for scc in sccs {
+    let mut scc_summaries = Vec::with_capacity(sccs_idx.len());
+    for scc in sccs_idx {
         let is_recursive = scc.len() > 1
-            || scc.first().is_some_and(|name| {
-                fn_map
-                    .get(name)
-                    .is_some_and(|f| f.body_callees.iter().any(|c| c == name))
+            || scc.first().is_some_and(|&idx| {
+                let f = &functions[idx];
+                f.body_callees.iter().any(|c| c == &f.name)
             });
         let any_effectful = scc
             .iter()
-            .filter_map(|n| fn_map.get(n))
-            .any(|f| !f.inferred_effects.is_empty());
+            .any(|&idx| !functions[idx].inferred_effects.is_empty());
         if is_recursive && any_effectful {
-            let lead = scc.first().cloned().unwrap_or_default();
-            let span = fn_map
-                .get(&lead)
-                .map(|f| f.span)
+            let lead_idx = scc.first().copied();
+            let lead = lead_idx.map(|i| functions[i].name.as_str()).unwrap_or("");
+            let span = lead_idx
+                .map(|i| functions[i].span)
                 .unwrap_or_else(|| Span::single(1, 1));
+            let joined = scc
+                .iter()
+                .map(|&i| functions[i].name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
             errs.push(make_diag(
                 crate::catalog::DIAG_SN_IR_02,
                 &module.file,
                 span,
-                &lead,
+                lead,
                 format!(
-                    "Effectful recursion is forbidden in SCC: {}. Hint: replace recursive calls in an effectful fn with a bounded 'for'/'while' loop or delegate the effect to a bodyless 'extern fn'.",
-                    scc.join(", ")
+                    "Effectful recursion is forbidden in SCC: {joined}. Hint: replace recursive calls in an effectful fn with a bounded 'for'/'while' loop or delegate the effect to a bodyless 'extern fn'."
                 ),
                 FixKind::SplitRequired,
             ));
         } else if is_recursive && profile.is_mcu() {
-            let lead = scc.first().cloned().unwrap_or_default();
-            let span = fn_map
-                .get(&lead)
-                .map(|f| f.span)
+            let lead_idx = scc.first().copied();
+            let lead = lead_idx.map(|i| functions[i].name.as_str()).unwrap_or("");
+            let span = lead_idx
+                .map(|i| functions[i].span)
                 .unwrap_or_else(|| Span::single(1, 1));
+            let joined = scc
+                .iter()
+                .map(|&i| functions[i].name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
             errs.push(make_diag(
                 crate::catalog::DIAG_MCU_REC,
                 &module.file,
                 span,
-                &lead,
+                lead,
                 format!(
-                    "Recursion is forbidden on RP2350 McuRp2350 profile in SCC: {} (G5).",
-                    scc.join(", ")
+                    "Recursion is forbidden on RP2350 McuRp2350 profile in SCC: {joined} (G5)."
                 ),
                 FixKind::Mechanical,
             ));
         }
         let mut combined_eff = EffectSet::default();
         let mut max_frame = 0usize;
-        let mut sig_concat = String::new();
-        for name in &scc {
-            if let Some(f) = fn_map.get(name) {
+        let sig_hash = if scc.len() == 1 {
+            let f = &functions[scc[0]];
+            combined_eff.union_with(f.inferred_effects);
+            max_frame = f.frame_layout.frame_bytes;
+            sha256_hex(f.sig_hash.as_bytes())
+        } else {
+            let mut sig_concat = String::new();
+            for &idx in &scc {
+                let f = &functions[idx];
                 combined_eff.union_with(f.inferred_effects);
                 max_frame = max_frame.max(f.frame_layout.frame_bytes);
                 sig_concat.push_str(&f.sig_hash);
             }
-        }
+            sha256_hex(sig_concat.as_bytes())
+        };
+        let inferred_effect_hash = if combined_eff.0 == 0 {
+            zero_eff_sha256.clone()
+        } else {
+            sha256_hex(&combined_eff.0.to_le_bytes())
+        };
+        let members = scc.into_iter().map(|i| functions[i].name.clone()).collect();
         scc_summaries.push(SccSummary {
-            members: scc,
-            sig_hash: sha256_hex(sig_concat.as_bytes()),
-            inferred_effect_hash: sha256_hex(&combined_eff.0.to_le_bytes()),
+            members,
+            sig_hash,
+            inferred_effect_hash,
             inferred_frame_bytes: max_frame,
         });
     }
@@ -5842,14 +5943,14 @@ fn canonical_expr(expr: &Expr, out: &mut String) {
             out.push_str("if:(");
             canonical_expr(cond, out);
             out.push_str("){");
-            out.push_str(&canonical_stmts(then_body));
+            canonical_stmts_into(then_body, out);
             out.push_str("}{");
-            out.push_str(&canonical_stmts(else_body));
+            canonical_stmts_into(else_body, out);
             out.push('}');
         }
         Expr::Loop { body, .. } => {
             out.push_str("loop:{");
-            out.push_str(&canonical_stmts(body));
+            canonical_stmts_into(body, out);
             out.push('}');
         }
         Expr::Match {
@@ -5876,8 +5977,7 @@ fn canonical_expr(expr: &Expr, out: &mut String) {
     }
 }
 
-fn canonical_stmts(stmts: &[Stmt]) -> String {
-    let mut out = String::new();
+fn canonical_stmts_into(stmts: &[Stmt], out: &mut String) {
     for (i, st) in stmts.iter().enumerate() {
         if i > 0 {
             out.push(';');
@@ -5890,10 +5990,10 @@ fn canonical_stmts(stmts: &[Stmt]) -> String {
                 out.push_str(name);
                 if let Some(t) = ty {
                     out.push(':');
-                    canonical_ty(t, &mut out);
+                    canonical_ty(t, out);
                 }
                 out.push('=');
-                canonical_expr(value, &mut out);
+                canonical_expr(value, out);
             }
             Stmt::Assign {
                 name,
@@ -5909,7 +6009,7 @@ fn canonical_stmts(stmts: &[Stmt]) -> String {
                     out.push_str(f);
                 }
                 out.push_str(op.as_str());
-                canonical_expr(value, &mut out);
+                canonical_expr(value, out);
             }
             Stmt::IndexAssign {
                 name,
@@ -5926,16 +6026,16 @@ fn canonical_stmts(stmts: &[Stmt]) -> String {
                     out.push_str(f);
                 }
                 out.push('[');
-                canonical_expr(index, &mut out);
+                canonical_expr(index, out);
                 out.push(']');
                 out.push_str(op.as_str());
-                canonical_expr(value, &mut out);
+                canonical_expr(value, out);
             }
             Stmt::While { cond, body, .. } => {
                 out.push_str("while:(");
-                canonical_expr(cond, &mut out);
+                canonical_expr(cond, out);
                 out.push_str("){");
-                out.push_str(&canonical_stmts(body));
+                canonical_stmts_into(body, out);
                 out.push('}');
             }
             Stmt::ForRange {
@@ -5948,28 +6048,27 @@ fn canonical_stmts(stmts: &[Stmt]) -> String {
                 out.push_str("for:");
                 out.push_str(var);
                 out.push('=');
-                canonical_expr(start, &mut out);
+                canonical_expr(start, out);
                 out.push_str("..");
-                canonical_expr(end, &mut out);
+                canonical_expr(end, out);
                 out.push('{');
-                out.push_str(&canonical_stmts(body));
+                canonical_stmts_into(body, out);
                 out.push('}');
             }
             Stmt::Return { value, .. } => {
                 out.push_str("ret:");
                 if let Some(v) = value {
-                    canonical_expr(v, &mut out);
+                    canonical_expr(v, out);
                 }
             }
             Stmt::Break(_) => out.push_str("brk"),
             Stmt::Continue(_) => out.push_str("cnt"),
             Stmt::Expr(e) => {
                 out.push_str("expr:");
-                canonical_expr(e, &mut out);
+                canonical_expr(e, out);
             }
         }
     }
-    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6417,8 +6516,15 @@ fn check_stmts_for_mutated_ensures_params(
     }
 }
 
-fn canonical_contracts(attrs: ItemAttrs, contracts: &[ContractIr]) -> String {
-    let mut out = format!("attrs={}|", attrs.canonical_names().join(","));
+fn canonical_contracts_into(attrs: ItemAttrs, contracts: &[ContractIr], out: &mut String) {
+    out.push_str("attrs=");
+    for (ai, aname) in attrs.canonical_names().iter().enumerate() {
+        if ai > 0 {
+            out.push(',');
+        }
+        out.push_str(aname);
+    }
+    out.push('|');
     for (i, c) in contracts.iter().enumerate() {
         if i > 0 {
             out.push(';');
@@ -6427,13 +6533,12 @@ fn canonical_contracts(attrs: ItemAttrs, contracts: &[ContractIr]) -> String {
             ContractKind::Requires => "req:",
             ContractKind::Ensures => "ens:",
         });
-        canonical_expr(&c.expr, &mut out);
+        canonical_expr(&c.expr, out);
         if let Some(ref fb) = c.fallback {
             out.push_str("|else:");
-            canonical_expr(fb, &mut out);
+            canonical_expr(fb, out);
         }
     }
-    out
 }
 
 fn compute_extern_attrs_hash(externs: &[ExternIr]) -> String {
@@ -9105,78 +9210,87 @@ fn check_no_trap_module(
     total_sites
 }
 
-fn tarjan_sccs(functions: &[FnIr]) -> Vec<Vec<String>> {
+fn tarjan_sccs_idx(functions: &[FnIr]) -> Vec<Vec<usize>> {
     struct State<'a> {
-        adj: BTreeMap<&'a str, Vec<&'a str>>,
+        functions: &'a [FnIr],
+        adj: Vec<Vec<usize>>,
         index: usize,
-        indices: BTreeMap<&'a str, usize>,
-        lowlink: BTreeMap<&'a str, usize>,
-        stack: Vec<&'a str>,
-        on_stack: BTreeSet<&'a str>,
-        sccs: Vec<Vec<String>>,
+        indices: Vec<usize>,
+        lowlink: Vec<usize>,
+        stack: Vec<usize>,
+        on_stack: Vec<bool>,
+        sccs: Vec<Vec<usize>>,
     }
 
-    impl<'a> State<'a> {
-        fn strongconnect(&mut self, v: &'a str) {
-            self.indices.insert(v, self.index);
-            self.lowlink.insert(v, self.index);
+    impl State<'_> {
+        fn strongconnect(&mut self, v: usize) {
             self.index += 1;
+            let my_idx = self.index;
+            self.indices[v] = my_idx;
+            self.lowlink[v] = my_idx;
             self.stack.push(v);
-            self.on_stack.insert(v);
+            self.on_stack[v] = true;
 
-            let neighbors = self.adj.get(v).cloned().unwrap_or_default();
-            for w in neighbors {
-                if !self.indices.contains_key(w) {
+            let n_neighbors = self.adj[v].len();
+            for ni in 0..n_neighbors {
+                let w = self.adj[v][ni];
+                if self.indices[w] == 0 {
                     self.strongconnect(w);
-                    let lw = self.lowlink.get(w).copied().unwrap_or(0);
-                    let lv = self.lowlink.get(v).copied().unwrap_or(0);
-                    self.lowlink.insert(v, lv.min(lw));
-                } else if self.on_stack.contains(w) {
-                    let iw = self.indices.get(w).copied().unwrap_or(0);
-                    let lv = self.lowlink.get(v).copied().unwrap_or(0);
-                    self.lowlink.insert(v, lv.min(iw));
+                    self.lowlink[v] = self.lowlink[v].min(self.lowlink[w]);
+                } else if self.on_stack[w] {
+                    self.lowlink[v] = self.lowlink[v].min(self.indices[w]);
                 }
             }
 
-            if self.lowlink.get(v) == self.indices.get(v) {
+            if self.lowlink[v] == self.indices[v] {
                 let mut comp = Vec::new();
                 while let Some(w) = self.stack.pop() {
-                    self.on_stack.remove(w);
-                    comp.push(w.to_owned());
+                    self.on_stack[w] = false;
+                    comp.push(w);
                     if w == v {
                         break;
                     }
                 }
-                comp.sort();
+                if comp.len() > 1 {
+                    let fns = self.functions;
+                    comp.sort_by(|&a, &b| fns[a].name.cmp(&fns[b].name));
+                }
                 self.sccs.push(comp);
             }
         }
     }
 
-    let names: BTreeSet<&str> = functions.iter().map(|f| f.name.as_str()).collect();
-    let mut adj = BTreeMap::new();
-    for f in functions {
-        let edges: Vec<&str> = f
-            .body_callees
-            .iter()
-            .map(String::as_str)
-            .filter(|c| names.contains(c))
-            .collect();
-        adj.insert(f.name.as_str(), edges);
+    let n = functions.len();
+    let mut name_to_idx: HashMap<&str, usize> = HashMap::with_capacity(n);
+    for (i, f) in functions.iter().enumerate() {
+        name_to_idx.insert(f.name.as_str(), i);
     }
+    let mut adj: Vec<Vec<usize>> = Vec::with_capacity(n);
+    for f in functions {
+        let mut edges = Vec::new();
+        for c in &f.body_callees {
+            if let Some(&w) = name_to_idx.get(c.as_str()) {
+                edges.push(w);
+            }
+        }
+        adj.push(edges);
+    }
+    let mut sorted_order: Vec<usize> = (0..n).collect();
+    sorted_order.sort_by(|&a, &b| functions[a].name.cmp(&functions[b].name));
 
     let mut st = State {
+        functions,
         adj,
         index: 0,
-        indices: BTreeMap::new(),
-        lowlink: BTreeMap::new(),
+        indices: vec![0; n],
+        lowlink: vec![0; n],
         stack: Vec::new(),
-        on_stack: BTreeSet::new(),
+        on_stack: vec![false; n],
         sccs: Vec::new(),
     };
-    for name in &names {
-        if !st.indices.contains_key(name) {
-            st.strongconnect(name);
+    for v in sorted_order {
+        if st.indices[v] == 0 {
+            st.strongconnect(v);
         }
     }
     st.sccs
