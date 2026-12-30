@@ -210,6 +210,7 @@ pub(crate) fn parse_u64_flag(val: &str, flag: &str) -> Result<u64, String> {
 }
 
 const MAX_BENCH_PATH_BYTES: usize = 4_096;
+const MAX_ERR_TOKEN_BYTES: usize = 64;
 
 fn is_windows_reserved_device_name(seg: &str) -> bool {
     let stem = seg.split('.').next().unwrap_or(seg).trim_end_matches(' ');
@@ -321,7 +322,8 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
         }
         other => {
             print_bench_usage();
-            Err(format!("Unknown bench subcommand: '{other}'."))
+            let safe = crate::scrub_terminal_text(other, MAX_ERR_TOKEN_BYTES, false);
+            Err(format!("Unknown bench subcommand: '{safe}'."))
         }
     }
 }
@@ -474,6 +476,7 @@ fn run_verify(repo_root: &Path, args: &[String]) -> Result<(), String> {
                     return Err("Duplicate verify flag: '--check-tasks'".to_owned());
                 }
                 let raw = next_flag_value(args, &mut i, "--check-tasks")?;
+                validate_bench_input_path(flag, &raw)?;
                 check_tasks = Some(resolve_input_path(repo_root, &raw));
             }
             "--verifier" => {
@@ -487,6 +490,7 @@ fn run_verify(repo_root: &Path, args: &[String]) -> Result<(), String> {
                     return Err("Duplicate verify flag: '--file'".to_owned());
                 }
                 let raw = next_flag_value(args, &mut i, "--file")?;
+                validate_bench_input_path(flag, &raw)?;
                 file_path = Some(resolve_input_path(repo_root, &raw));
             }
             "--srx-sn" => {
@@ -494,6 +498,7 @@ fn run_verify(repo_root: &Path, args: &[String]) -> Result<(), String> {
                     return Err("Duplicate verify flag: '--srx-sn'".to_owned());
                 }
                 let raw = next_flag_value(args, &mut i, "--srx-sn")?;
+                validate_bench_input_path(flag, &raw)?;
                 srx_sn = Some(resolve_input_path(repo_root, &raw));
             }
             "-h" | "--help" => {
@@ -502,7 +507,10 @@ fn run_verify(repo_root: &Path, args: &[String]) -> Result<(), String> {
                 );
                 return Ok(());
             }
-            other => return Err(format!("Unknown verify flag: '{other}'")),
+            other => {
+                let safe = crate::scrub_terminal_text(other, MAX_ERR_TOKEN_BYTES, false);
+                return Err(format!("Unknown verify flag: '{safe}'"));
+            }
         }
         i += 1;
     }
@@ -538,6 +546,10 @@ fn run_verify(repo_root: &Path, args: &[String]) -> Result<(), String> {
             && let Some(bin) = srx_sn
             && target.extension().and_then(|e| e.to_str()) == Some("sn")
         {
+            if let Some(parent) = bin.parent().filter(|p| !p.as_os_str().is_empty()) {
+                crate::reject_symlink_ancestors(parent)?;
+            }
+            reject_symlink_or_nonfile(&bin)?;
             let out = Command::new(&bin)
                 .arg("check")
                 .arg(&target)
@@ -639,7 +651,9 @@ fn run_bpe(repo_root: &Path, args: &[String]) -> Result<(), String> {
                 if !seen.insert(flag) {
                     return Err("Duplicate bpe flag: '--srx-sn'".to_owned());
                 }
-                srx_sn = Some(next_flag_value(args, &mut i, "--srx-sn")?);
+                let raw = next_flag_value(args, &mut i, "--srx-sn")?;
+                validate_bench_input_path("--srx-sn", &raw)?;
+                srx_sn = Some(raw);
             }
             "-h" | "--help" => {
                 println!(
@@ -647,7 +661,10 @@ fn run_bpe(repo_root: &Path, args: &[String]) -> Result<(), String> {
                 );
                 return Ok(());
             }
-            other => return Err(format!("Unknown bpe flag: '{other}'")),
+            other => {
+                let safe = crate::scrub_terminal_text(other, MAX_ERR_TOKEN_BYTES, false);
+                return Err(format!("Unknown bpe flag: '{safe}'"));
+            }
         }
         i += 1;
     }
@@ -752,7 +769,9 @@ fn run_fixtures(args: &[String]) -> Result<(), String> {
                 if !seen.insert(flag) {
                     return Err("Duplicate fixtures flag: '--out'".to_owned());
                 }
-                out_path = Some(PathBuf::from(next_flag_value(args, &mut i, "--out")?));
+                let raw = next_flag_value(args, &mut i, "--out")?;
+                validate_bench_output_path("--out", &raw)?;
+                out_path = Some(PathBuf::from(raw));
             }
             "-h" | "--help" => {
                 println!(
@@ -760,7 +779,10 @@ fn run_fixtures(args: &[String]) -> Result<(), String> {
                 );
                 return Ok(());
             }
-            other => return Err(format!("Unknown fixtures flag: '{other}'")),
+            other => {
+                let safe = crate::scrub_terminal_text(other, MAX_ERR_TOKEN_BYTES, false);
+                return Err(format!("Unknown fixtures flag: '{safe}'"));
+            }
         }
         i += 1;
     }
@@ -1067,13 +1089,17 @@ fn run_sram(args: &[String]) -> Result<(), String> {
                 if !seen.insert(flag) {
                     return Err("Duplicate sram flag: '--c-file'".to_owned());
                 }
-                c_file = Some(PathBuf::from(next_flag_value(args, &mut i, "--c-file")?));
+                let raw = next_flag_value(args, &mut i, "--c-file")?;
+                validate_bench_input_path(flag, &raw)?;
+                c_file = Some(PathBuf::from(raw));
             }
             "--abi-dir" => {
                 if !seen.insert(flag) {
                     return Err("Duplicate sram flag: '--abi-dir'".to_owned());
                 }
-                abi_dir = Some(PathBuf::from(next_flag_value(args, &mut i, "--abi-dir")?));
+                let raw = next_flag_value(args, &mut i, "--abi-dir")?;
+                validate_bench_input_path(flag, &raw)?;
+                abi_dir = Some(PathBuf::from(raw));
             }
             "--spsc-ring-bytes" => {
                 if !seen.insert(flag) {
@@ -1088,7 +1114,10 @@ fn run_sram(args: &[String]) -> Result<(), String> {
                 );
                 return Ok(());
             }
-            other => return Err(format!("Unknown sram flag: '{other}'")),
+            other => {
+                let safe = crate::scrub_terminal_text(other, MAX_ERR_TOKEN_BYTES, false);
+                return Err(format!("Unknown sram flag: '{safe}'"));
+            }
         }
         i += 1;
     }
@@ -1294,13 +1323,16 @@ fn run_g0(repo_root: &Path, args: &[String]) -> Result<(), String> {
                 if !seen.insert(flag) {
                     return Err("Duplicate g0 flag: '--json-out'".to_owned());
                 }
-                json_out = Some(PathBuf::from(next_flag_value(args, &mut i, "--json-out")?));
+                let raw = next_flag_value(args, &mut i, "--json-out")?;
+                validate_bench_output_path("--json-out", &raw)?;
+                json_out = Some(PathBuf::from(raw));
             }
             "--srx-sn" => {
                 if !seen.insert(flag) {
                     return Err("Duplicate g0 flag: '--srx-sn'".to_owned());
                 }
                 let raw = next_flag_value(args, &mut i, "--srx-sn")?;
+                validate_bench_input_path("--srx-sn", &raw)?;
                 srx_sn_explicit = Some(resolve_input_path(repo_root, &raw));
             }
             "-h" | "--help" => {
@@ -1309,7 +1341,10 @@ fn run_g0(repo_root: &Path, args: &[String]) -> Result<(), String> {
                 );
                 return Ok(());
             }
-            other => return Err(format!("Unknown g0 flag: '{other}'")),
+            other => {
+                let safe = crate::scrub_terminal_text(other, MAX_ERR_TOKEN_BYTES, false);
+                return Err(format!("Unknown g0 flag: '{safe}'"));
+            }
         }
         i += 1;
     }
@@ -1769,6 +1804,92 @@ mod tests {
         std::os::unix::fs::symlink(&real, &link).map_err(|e| e.to_string())?;
         assert!(locate_or_build_srx_sn(tmp.path(), Some(&real)).is_ok());
         assert!(locate_or_build_srx_sn(tmp.path(), Some(&link)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn remaining_bench_subcommands_validate_paths_and_scrub_unknown_tokens() {
+        let s = |xs: &[&str]| xs.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
+        let root = Path::new(".");
+
+        for bad in [
+            s(&["--out", "../escape.sn"]),
+            s(&["--out", "CON.sn"]),
+            s(&["--out", "--seed"]),
+        ] {
+            assert!(
+                run_fixtures(&bad).is_err(),
+                "fixtures should reject {bad:?}"
+            );
+        }
+        for bad in [
+            s(&["--json-out", "../escape.json"]),
+            s(&["--json-out", "CONIN$"]),
+            s(&["--srx-sn", "--self-test"]),
+        ] {
+            assert!(run_g0(root, &bad).is_err(), "g0 should reject {bad:?}");
+        }
+        for bad in [
+            s(&["--check-tasks", "--self-test"]),
+            s(&["--file", "--self-test"]),
+            s(&["--srx-sn", "--self-test"]),
+        ] {
+            assert!(
+                run_verify(root, &bad).is_err(),
+                "verify should reject {bad:?}"
+            );
+        }
+        assert!(run_bpe(root, &s(&["--srx-sn", "--self-test"])).is_err());
+        assert!(run_sram(&s(&["--c-file", "--self-test"])).is_err());
+        assert!(run_sram(&s(&["--abi-dir", "--self-test"])).is_err());
+
+        let dirty = "--\x1b[31mSRX-SECRET:b_tok";
+        for (label, err) in [
+            ("run", run(root, &s(&[dirty])).err().unwrap_or_default()),
+            (
+                "verify",
+                run_verify(root, &s(&[dirty])).err().unwrap_or_default(),
+            ),
+            ("bpe", run_bpe(root, &s(&[dirty])).err().unwrap_or_default()),
+            (
+                "fixtures",
+                run_fixtures(&s(&[dirty])).err().unwrap_or_default(),
+            ),
+            ("sram", run_sram(&s(&[dirty])).err().unwrap_or_default()),
+            ("g0", run_g0(root, &s(&[dirty])).err().unwrap_or_default()),
+        ] {
+            assert!(!err.contains('\x1b'), "{label} leaked ESC: {err}");
+            assert!(!err.contains("b_tok"), "{label} leaked secret: {err}");
+            assert!(
+                err.contains("[REDACTED:K-INV-12]"),
+                "{label} missing redaction: {err}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_verify_rejects_symlink_srx_sn_binary() -> Result<(), String> {
+        let tmp = TempDirGuard::create("sn-bench-verify-sym")?;
+        let sn_file = tmp.path().join("ok.sn");
+        write_atomic_nofollow(&sn_file, b"pub fn encode() -> U64 ! {} { 0 }\n")?;
+        let real = tmp.path().join("srx-sn-real");
+        let link = tmp.path().join("srx-sn-link");
+        fs::write(&real, b"#!/bin/sh\nexit 0\n").map_err(|e| e.to_string())?;
+        std::os::unix::fs::symlink(&real, &link).map_err(|e| e.to_string())?;
+
+        let err = run_verify(
+            tmp.path(),
+            &[
+                "--verifier".to_owned(),
+                "unit_roundtrip".to_owned(),
+                "--file".to_owned(),
+                sn_file.to_string_lossy().into_owned(),
+                "--srx-sn".to_owned(),
+                link.to_string_lossy().into_owned(),
+            ],
+        );
+        assert!(err.is_err());
         Ok(())
     }
 }

@@ -18,7 +18,8 @@ use std::time::Instant;
 use crate::bench::{
     TempDirGuard, ensure_real_parent_dir, generate_corpus, json_str, locate_or_build_srx_sn,
     next_flag_value, parse_u64_flag, parse_usize_flag, percentile_ns, reject_symlink_or_nonfile,
-    resolve_input_path, run_cmd_first_line, write_atomic_nofollow,
+    resolve_input_path, run_cmd_first_line, validate_bench_input_path, validate_bench_output_path,
+    write_atomic_nofollow,
 };
 
 const MAX_DEVLOOP_ITERS: usize = 200;
@@ -460,9 +461,7 @@ pub(crate) fn parse_devloop_args(
                     return Err("Duplicate c11-devloop flag: '--ftlc-bin'".to_owned());
                 }
                 let raw = next_flag_value(args, &mut i, "--ftlc-bin")?;
-                if raw.len() > MAX_DEVLOOP_ARG_BYTES || raw.starts_with('-') {
-                    return Err("invalid --ftlc-bin path value".to_owned());
-                }
+                validate_bench_input_path(flag, &raw)?;
                 parsed.ftlc_bin = Some(PathBuf::from(raw));
             }
             "--srx-sn" => {
@@ -470,9 +469,7 @@ pub(crate) fn parse_devloop_args(
                     return Err("Duplicate c11-devloop flag: '--srx-sn'".to_owned());
                 }
                 let raw = next_flag_value(args, &mut i, "--srx-sn")?;
-                if raw.len() > MAX_DEVLOOP_ARG_BYTES || raw.starts_with('-') {
-                    return Err("invalid --srx-sn path value".to_owned());
-                }
+                validate_bench_input_path(flag, &raw)?;
                 parsed.srx_sn = Some(resolve_input_path(repo_root, &raw));
             }
             "--json-out" => {
@@ -480,12 +477,13 @@ pub(crate) fn parse_devloop_args(
                     return Err("Duplicate c11-devloop flag: '--json-out'".to_owned());
                 }
                 let raw = next_flag_value(args, &mut i, "--json-out")?;
-                if raw.len() > MAX_DEVLOOP_ARG_BYTES || raw.starts_with('-') {
-                    return Err("invalid --json-out path value".to_owned());
-                }
+                validate_bench_output_path("--json-out", &raw)?;
                 parsed.json_out = Some(PathBuf::from(raw));
             }
-            other => return Err(format!("Unknown c11-devloop flag: '{other}'")),
+            other => {
+                let safe = crate::scrub_terminal_text(other, 64, false);
+                return Err(format!("Unknown c11-devloop flag: '{safe}'"));
+            }
         }
         i += 1;
     }
@@ -1869,6 +1867,22 @@ mod tests {
         );
         assert!(parse_devloop_args(root, &[], Some("ftlc\n")).is_err());
         assert!(parse_devloop_args(root, &["--bogus".to_owned()], None).is_err());
+        for bad_out in ["../escape.json", "CON.json", "dir/COM0.json"] {
+            assert!(
+                parse_devloop_args(root, &["--json-out".to_owned(), bad_out.to_owned()], None)
+                    .is_err(),
+                "expected rejection for --json-out {bad_out:?}"
+            );
+        }
+        let flag_err = parse_devloop_args(root, &["--\x1b[31mSRX-SECRET:dl_tok".to_owned()], None)
+            .err()
+            .unwrap_or_default();
+        assert!(!flag_err.contains('\x1b'), "raw ESC leaked: {flag_err}");
+        assert!(!flag_err.contains("dl_tok"), "secret leaked: {flag_err}");
+        assert!(
+            flag_err.contains("[REDACTED:K-INV-12]"),
+            "expected redaction: {flag_err}"
+        );
 
         let env_ok = parse_devloop_args(root, &[], Some("/opt/bin/ftlc")).ok();
         assert_eq!(
