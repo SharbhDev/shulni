@@ -6,19 +6,20 @@ use crate::core::breaker::BreakerGame;
 use crate::core::burst::BurstGame;
 use crate::core::cross::CrossGame;
 use crate::core::cycle::CycleGame;
+use crate::core::dash::DashGame;
 use crate::core::match3::Match3Game;
 use crate::core::math::{Mat4, TICK_US};
 use crate::core::mesh::{MeshData, build_all_meshes};
 use crate::core::protocol::{
     CMD_FRAME_CAP, CMD_INIT_CAP, CmdOp, FLAGSHIP_ABI_VERSION, FLAGSHIP_MAGIC, FlagshipHeader,
     GAME_ID_BLITZ, GAME_ID_BOMBER, GAME_ID_BOWL, GAME_ID_BREAKER, GAME_ID_BURST, GAME_ID_CLIMB,
-    GAME_ID_CROSS, GAME_ID_CYCLE, GAME_ID_DEFEND, GAME_ID_DIG, GAME_ID_DRIFT, GAME_ID_GOLF,
-    GAME_ID_HOCKEY, GAME_ID_HOP, GAME_ID_INVADE, GAME_ID_JOUST, GAME_ID_LANDER, GAME_ID_MAZE,
-    GAME_ID_METEOR, GAME_ID_METRO, GAME_ID_MISSILE, GAME_ID_PINBALL, GAME_ID_POOL, GAME_ID_ROLL,
-    GAME_ID_SLICE, GAME_ID_STACK, GAME_ID_STAR, GAME_ID_TANK, GAME_ID_TOWER, GAME_ID_VAULT,
-    GAME_ID_VIPER, GAME_ID_VORTEX, HEADER_SIZE, InputState, MAX_AUDIO_EVENTS, MESH_COUNT, MeshId,
-    OPT_CVD_SAFE, OPT_HIGH_CONTRAST, OPT_REDUCED_MOTION, OPT_RESTART, RC_INVALID_GAME, RC_OK,
-    RC_OVERFLOW, push_f32, push_mat4, push_u32,
+    GAME_ID_CROSS, GAME_ID_CYCLE, GAME_ID_DASH, GAME_ID_DEFEND, GAME_ID_DIG, GAME_ID_DRIFT,
+    GAME_ID_GOLF, GAME_ID_HOCKEY, GAME_ID_HOP, GAME_ID_INVADE, GAME_ID_JOUST, GAME_ID_LANDER,
+    GAME_ID_MAZE, GAME_ID_METEOR, GAME_ID_METRO, GAME_ID_MISSILE, GAME_ID_PINBALL, GAME_ID_POOL,
+    GAME_ID_ROLL, GAME_ID_SLICE, GAME_ID_STACK, GAME_ID_STAR, GAME_ID_TANK, GAME_ID_TOWER,
+    GAME_ID_VAULT, GAME_ID_VIPER, GAME_ID_VORTEX, HEADER_SIZE, InputState, MAX_AUDIO_EVENTS,
+    MESH_COUNT, MeshId, OPT_CVD_SAFE, OPT_HIGH_CONTRAST, OPT_REDUCED_MOTION, OPT_RESTART,
+    RC_INVALID_GAME, RC_OK, RC_OVERFLOW, push_f32, push_mat4, push_u32,
 };
 
 const ALL_INIT_OPT_FLAGS: u32 = OPT_CVD_SAFE | OPT_HIGH_CONTRAST | OPT_REDUCED_MOTION;
@@ -87,6 +88,7 @@ enum ActiveGame<W: WorldPack> {
     Blitz(Box<BlitzGame<W>>),
     Slice(Box<SliceGame<W>>),
     Burst(Box<BurstGame<W>>),
+    Dash(Box<DashGame<W>>),
 }
 
 macro_rules! dispatch_game {
@@ -124,6 +126,7 @@ macro_rules! dispatch_game {
             Self::Blitz($g) => $body,
             Self::Slice($g) => $body,
             Self::Burst($g) => $body,
+            Self::Dash($g) => $body,
         }
     };
 }
@@ -252,6 +255,9 @@ impl<W: WorldPack> FlagshipEngine<W> {
             }
             GAME_ID_BURST => {
                 ActiveGame::Burst(Box::new(BurstGame::new(world, utc_day, 0, safe_flags)))
+            }
+            GAME_ID_DASH => {
+                ActiveGame::Dash(Box::new(DashGame::new(world, utc_day, 0, safe_flags)))
             }
             _ => return Err(RC_INVALID_GAME),
         };
@@ -650,11 +656,11 @@ mod tests {
     use crate::core::protocol::{AudioCue, IN_LEFT};
     use crate::core::sim::{
         BlitzMutator, BomberMutator, BowlMutator, BreakerMutator, BurstMutator, ClimbMutator,
-        CrossMutator, CycleMutator, DefendMutator, DigMutator, DriftMutator, GolfMutator,
-        HockeyMutator, HopMutator, InvadeMutator, JoustMutator, LanderMutator, Match3Mutator,
-        MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PoolMutator, RollMutator,
-        RunnerMutator, SliceMutator, StackMutator, StarMutator, TankMutator, TowerMutator,
-        ViperMutator, VortexMutator, WorldPack,
+        CrossMutator, CycleMutator, DashMutator, DefendMutator, DigMutator, DriftMutator,
+        GolfMutator, HockeyMutator, HopMutator, InvadeMutator, JoustMutator, LanderMutator,
+        Match3Mutator, MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PoolMutator,
+        RollMutator, RunnerMutator, SliceMutator, StackMutator, StarMutator, TankMutator,
+        TowerMutator, ViperMutator, VortexMutator, WorldPack,
     };
 
     #[derive(Clone, Copy)]
@@ -757,6 +763,9 @@ mod tests {
         fn burst_title(self) -> &'static str {
             "TEST"
         }
+        fn dash_title(self) -> &'static str {
+            "TEST"
+        }
         fn runner_mutator(self) -> RunnerMutator {
             RunnerMutator::SwitchTracks
         }
@@ -852,6 +861,9 @@ mod tests {
         }
         fn burst_mutator(self) -> BurstMutator {
             BurstMutator::CedarPrism
+        }
+        fn dash_mutator(self) -> DashMutator {
+            DashMutator::CedarAnchor
         }
         fn runner_bg_fog(self) -> [f32; 3] {
             [0.1; 3]
@@ -986,6 +998,9 @@ mod tests {
             "start"
         }
         fn burst_caption_start(self) -> &'static str {
+            "start"
+        }
+        fn dash_caption_start(self) -> &'static str {
             "start"
         }
         fn runner_easter_egg_label(self) -> &'static str {

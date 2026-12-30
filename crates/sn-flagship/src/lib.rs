@@ -765,4 +765,31 @@ mod tests {
         assert!(g.shot_active());
         assert!(g.mutator_active());
     }
+
+    #[test]
+    fn forge_dash_initializes_digs_mutates_and_renders() {
+        use crate::core::dash::DashGame;
+        use crate::core::protocol::{GAME_ID_DASH, IN_BOARD, IN_LEFT, InputState};
+        use crate::core::sim::FlagshipGame;
+        let mut e = match FlagshipEngine::new(ShulniWorld, GAME_ID_DASH, 20_816, 960, 540, 0) {
+            Ok(x) => x,
+            Err(_) => panic!("dash init failed"),
+        };
+        assert_eq!(e.tick(16_667), RC_OK);
+        assert!(e.render().is_ok_and(|n| n > 1_000));
+
+        let mut g = DashGame::new(ShulniWorld, 20_816, 0, 0);
+        let mut aud = Vec::new();
+        assert!(g.boulder_count() >= 6);
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_BOARD | IN_LEFT,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        assert!(g.gem_count() >= 1);
+        assert!(g.mutator_active());
+    }
 }

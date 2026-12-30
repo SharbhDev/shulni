@@ -355,6 +355,17 @@ pub enum BurstMutator {
     PrismLaser,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Gem Dash cavern game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DashMutator {
+    /// Sharbh `dash`: `B` freezes boulder gravity for 3.5s and clears adjacent dirt.
+    CedarAnchor,
+    /// Shulni `slagdash`: `B` shatters boulders within Manhattan distance 2 into gems.
+    SlagBlast,
+    /// Prangri `prismdash`: `B` crystallizes dirt tiles along the miner's row into gems.
+    PrismShift,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -389,6 +400,7 @@ pub trait WorldPack: Copy {
     fn blitz_title(self) -> &'static str;
     fn slice_title(self) -> &'static str;
     fn burst_title(self) -> &'static str;
+    fn dash_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -421,6 +433,7 @@ pub trait WorldPack: Copy {
     fn blitz_mutator(self) -> BlitzMutator;
     fn slice_mutator(self) -> SliceMutator;
     fn burst_mutator(self) -> BurstMutator;
+    fn dash_mutator(self) -> DashMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -466,6 +479,7 @@ pub trait WorldPack: Copy {
     fn blitz_caption_start(self) -> &'static str;
     fn slice_caption_start(self) -> &'static str;
     fn burst_caption_start(self) -> &'static str;
+    fn dash_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 
     /// Per-world cinema optics palette (`Sharbh` Legacy cyan, `Shulni` Ares crimson, `Prangri` ISO silver).

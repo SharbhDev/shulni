@@ -64,3 +64,5 @@ kata: 31-perimeter-walk-step|developer|beginner|rustc_test|main.rs|wraps_perimet
 hint: 31-perimeter-walk-step|Return None if perim == 0 or idx >= perim, then return (idx + 1) % perim for cw or (idx + perim - 1) % perim.
 kata: 32-wall-bounce-x|developer|beginner|rustc_test|main.rs|reflects_shot_x_between_walls|Reflect Shot X Between Side Walls|Return None for non-finite inputs or half_w <= 0, else reflect x across [-half_w, half_w] and flip vx sign.
 hint: 32-wall-bounce-x|Guard is_finite() on all three floats and half_w > 0.0 before clamping reflected positions and setting vx.abs() or -vx.abs().
+kata: 33-push-boulder-rule|developer|beginner|rustc_test|main.rs|validates_horizontal_boulder_push|Validate Horizontal Boulder Push|Return the destination cell when dx is -1 or 1, the adjacent tile is a boulder, and the cell behind it is empty.
+hint: 33-push-boulder-rule|Reject dx outside {-1, 1} and validate cols * rows == grid.len() with checked signed offsets before indexing.
