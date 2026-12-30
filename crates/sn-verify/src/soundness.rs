@@ -26,7 +26,7 @@ const CONST_K1: U64 = 1
 const CONST_FWD_ZERO: U64 = CONST_BIN_ZERO
 const CONST_BIN_ZERO: U64 = 1 - 1
 const CONST_U8_MAX: U8 = 255
-const CONST_U8_WRAP_ZERO: U8 = CONST_U8_MAX + 1
+const CONST_U8_WRAP_ZERO: U8 = wrap_add(CONST_U8_MAX, 1)
 
 pub struct BoxVal {
     val: U32,
@@ -138,7 +138,7 @@ fn id_lt4_i64(x: I64) -> I64 ! {} requires x < 4 ensures result < 4 {
 fn wrap_neg_ok(limit: I64) -> Result<U64, U32> ! {} requires limit >= 0 && limit <= 4 {
     let x: I64 = -1
     if x < limit {
-        return Ok(x)
+        return Ok(as_u64_wrap(x))
     }
     Err(1)
 }
@@ -691,7 +691,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
     let src = match idx % 16 {
         0 => (
             format!(
-                "pub fn {fn_name}(a: U64, b: U64) -> U64 ! {{}} requires b != 0 {{\n    (a / b) + {k}\n}}\n"
+                "pub fn {fn_name}(a: U64, b: U64) -> U64 ! {{}} requires b != 0 {{\n    wrap_add(a / b, {k})\n}}\n"
             ),
             CaseKind::DivU64Guarded,
         ),
@@ -822,7 +822,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             2 => (
                 format!(
-                    "pub fn {fn_name}() -> U64 ! {{}} {{\n    let m: U64 = 18446744073709551615 * 18446744073709551615\n    100 / (m - 1)\n}}\n"
+                    "pub fn {fn_name}() -> U64 ! {{}} {{\n    let m: U64 = wrap_mul(18446744073709551615, 18446744073709551615)\n    100 / wrap_sub(m, 1)\n}}\n"
                 ),
                 CaseKind::BuggyU64MaxMulWrapDiv,
             ),
@@ -900,7 +900,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             15 => (
                 format!(
-                    "pub fn {fn_name}() -> U64 ! {{}} {{\n    let big: U64 = 256\n    let v: U64 = need_u8_nz(big)\n    10 / v\n}}\n"
+                    "pub fn {fn_name}() -> U64 ! {{}} {{\n    let big: U64 = 256\n    let v: U64 = need_u8_nz(as_u8_wrap(big))\n    10 / v\n}}\n"
                 ),
                 CaseKind::BuggyNarrowArgCalleeReqDiv,
             ),
@@ -918,7 +918,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             18 => (
                 format!(
-                    "pub fn {fn_name}(x: I64, flag: Bool) -> I64 ! {{}} requires x < 0 {{\n    let CONST_U8_ONE = if flag {{ let t: I64 = x\n t }} else {{ let t: I64 = x\n t }}\n    let y = CONST_U8_ONE\n    100 / (y + 1)\n}}\n"
+                    "pub fn {fn_name}(x: I64, flag: Bool) -> I64 ! {{}} requires x < 0 {{\n    let CONST_U8_ONE = if flag {{ let _u: U64 = 0\n x }} else {{ let _u: U64 = 0\n x }}\n    let y = CONST_U8_ONE\n    100 / (y + 1)\n}}\n"
                 ),
                 CaseKind::BuggyShadowConstUntypedIfDiv,
             ),
@@ -930,7 +930,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             20 => (
                 format!(
-                    "pub fn {fn_name}(flag: Bool, x: I64) -> I64 ! {{}} requires x == 0 {{\n    let CONST_K1 = if flag {{ let t: I64 = x\n t }} else {{ let t: I64 = x\n t }}\n    if flag {{\n        let CONST_K1: U64 = 1\n    }}\n    100 / CONST_K1\n}}\n"
+                    "pub fn {fn_name}(flag: Bool, x: I64) -> I64 ! {{}} requires x == 0 {{\n    let CONST_K1 = if flag {{ let _u: U64 = 0\n x }} else {{ let _u: U64 = 0\n x }}\n    if flag {{\n        let CONST_K1: U64 = 1\n    }}\n    100 / CONST_K1\n}}\n"
                 ),
                 CaseKind::BuggyIfBlockShadowUntypedConstDiv,
             ),
@@ -1146,13 +1146,13 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             1 => (
                 format!(
-                    "pub fn {fn_name}(u: U64, s: I64) -> I64 ! {{}} {{\n    if u >= 10 && s == 2 {{\n        return 100 / (u / s)\n    }}\n    0\n}}\n"
+                    "pub fn {fn_name}(u: U64, s: I64) -> I64 ! {{}} {{\n    if u >= 10 && s == 2 {{\n        return 100 / (as_i64_wrap(u) / s)\n    }}\n    0\n}}\n"
                 ),
                 CaseKind::BuggyMixedU64I64DivZero,
             ),
             2 => (
                 format!(
-                    "pub fn {fn_name}(u: U64, s: I64) -> I64 ! {{}} {{\n    if s == -1 {{\n        return u / s\n    }}\n    0\n}}\n"
+                    "pub fn {fn_name}(u: U64, s: I64) -> I64 ! {{}} {{\n    if s == -1 {{\n        return as_i64_wrap(u) / s\n    }}\n    0\n}}\n"
                 ),
                 CaseKind::BuggyMixedU64DivNegOneMin,
             ),
@@ -1164,7 +1164,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             4 => (
                 format!(
-                    "pub fn {fn_name}(u: U64, s: I64) -> U64 ! {{}} {{\n    if u >= 10 && s == 2 {{\n        u /= s\n        return 100 / u\n    }}\n    0\n}}\n"
+                    "pub fn {fn_name}(u: U64, s: I64) -> I64 ! {{}} {{\n    if u >= 10 && s == 2 {{\n        let q: I64 = as_i64_wrap(u)\n        q /= s\n        return 100 / q\n    }}\n    0\n}}\n"
                 ),
                 CaseKind::BuggyMixedDivAssignZero,
             ),
@@ -1228,7 +1228,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             15 => (
                 format!(
-                    "pub fn {fn_name}() -> U64 ! {{}} {{\n    let big: U64 = 256\n    let v: U64 = echo_u8(big)\n    10 / v\n}}\n"
+                    "pub fn {fn_name}() -> U64 ! {{}} {{\n    let big: U64 = 256\n    let v: U64 = echo_u8(as_u8_wrap(big))\n    10 / v\n}}\n"
                 ),
                 CaseKind::BuggyNarrowArgCalleeEnsDiv,
             ),
@@ -1240,7 +1240,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             17 => (
                 format!(
-                    "pub fn {fn_name}(x: I64, flag: Bool) -> I64 ! {{}} requires x < 0 {{\n    let CONST_U8_ONE = if flag {{ let t: I64 = x\n t }} else {{ let t: I64 = x\n t }}\n    100 / (CONST_U8_ONE + 1)\n}}\n"
+                    "pub fn {fn_name}(x: I64, flag: Bool) -> I64 ! {{}} requires x < 0 {{\n    let CONST_U8_ONE = if flag {{ let _u: U64 = 0\n x }} else {{ let _u: U64 = 0\n x }}\n    100 / (CONST_U8_ONE + 1)\n}}\n"
                 ),
                 CaseKind::BuggyShadowConstSignednessDiv,
             ),
@@ -1252,7 +1252,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             19 => (
                 format!(
-                    "pub fn {fn_name}(flag: Bool, x: I64) -> I64 ! {{}} requires x == 0 {{\n    let CONST_K1 = if flag {{ let t: I64 = x\n t }} else {{ let t: I64 = x\n t }}\n    while flag {{\n        CONST_K1 = 0\n        break\n    }}\n    100 / CONST_K1\n}}\n"
+                    "pub fn {fn_name}(flag: Bool, x: I64) -> I64 ! {{}} requires x == 0 {{\n    let CONST_K1 = if flag {{ let _u: U64 = 0\n x }} else {{ let _u: U64 = 0\n x }}\n    while flag {{\n        CONST_K1 = 0\n        break\n    }}\n    100 / CONST_K1\n}}\n"
                 ),
                 CaseKind::BuggyWhileMutUntypedConstDiv,
             ),
@@ -1282,7 +1282,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             24 => (
                 format!(
-                    "pub fn {fn_name}(x: U64) -> U64 ! {{}} requires x > 0 {{\n    let x: U8 = ret_zero_if_u8_zero(x)\n    100 / x\n}}\n"
+                    "pub fn {fn_name}(x: U64) -> U64 ! {{}} requires x > 0 {{\n    let x: U8 = ret_zero_if_u8_zero(as_u8_wrap(x))\n    100 / x\n}}\n"
                 ),
                 CaseKind::BuggyLetShadowNarrowArgCallDiv,
             ),
@@ -1302,7 +1302,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             1 => (
                 format!(
-                    "pub fn {fn_name}(s: I64, u: U64) -> I64 ! {{}} {{\n    if u > 0 {{\n        return s / u\n    }}\n    0\n}}\n"
+                    "pub fn {fn_name}(s: I64, u: U64) -> I64 ! {{}} {{\n    if u > 0 {{\n        return s / as_i64_wrap(u)\n    }}\n    0\n}}\n"
                 ),
                 CaseKind::BuggyMixedI64MinDivU64Max,
             ),
@@ -1362,7 +1362,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             11 => (
                 format!(
-                    "pub fn {fn_name}(x: U64, y: I64, d: U64) -> U64 ! {{}} requires x == 18446744073709551615 && y == 0 {{\n    if (x + (-1)) < y {{\n        return 1 / d\n    }}\n    0\n}}\n"
+                    "pub fn {fn_name}(x: U64, y: I64, d: U64) -> U64 ! {{}} requires x == 18446744073709551615 && y == 0 {{\n    if wrap_add(as_i64_wrap(x), -1) < y {{\n        return 1 / d\n    }}\n    0\n}}\n"
                 ),
                 CaseKind::BuggyMixedU64AddNegOneLtDiv,
             ),
@@ -1374,7 +1374,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             13 => (
                 format!(
-                    "pub fn {fn_name}(a: [U64; 4], x: I64) -> U64 ! {{}} requires x < 4 {{\n    let idx: U8 = id_lt4_i64(x)\n    a[idx]\n}}\n"
+                    "pub fn {fn_name}(a: [U64; 4], x: I64) -> U64 ! {{}} requires x < 4 {{\n    let idx: U8 = as_u8_wrap(id_lt4_i64(x))\n    a[idx]\n}}\n"
                 ),
                 CaseKind::BuggyNarrowLetEnsuresOob,
             ),
@@ -1386,7 +1386,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             15 => (
                 format!(
-                    "pub fn {fn_name}(a: [U64; 4]) -> Result<U64, U32> ! {{}} {{\n    let lim: I64 = -1\n    let idx: U8 = ok_lt_u8_100(lim)?\n    Ok(a[idx])\n}}\n"
+                    "pub fn {fn_name}(a: [U64; 4]) -> Result<U64, U32> ! {{}} {{\n    let lim: I64 = -1\n    let idx: U8 = ok_lt_u8_100(as_u8_wrap(lim))?\n    Ok(a[idx])\n}}\n"
                 ),
                 CaseKind::BuggyNarrowArgOkDiffOob,
             ),
@@ -1398,7 +1398,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             17 => (
                 format!(
-                    "pub fn {fn_name}(flag: Bool, a: U8, b: U64) -> U64 ! {{}} requires a > 0 requires b == 256 {{\n    let v = if flag {{ a }} else {{ b }}\n    100 / v\n}}\n"
+                    "pub fn {fn_name}(flag: Bool, a: U8, b: U64) -> U64 ! {{}} requires a > 0 requires b == 256 {{\n    let v = if flag {{ a }} else {{ as_u8_wrap(b) }}\n    100 / v\n}}\n"
                 ),
                 CaseKind::BuggyIfMixedU8U64TruncDiv,
             ),
@@ -1416,7 +1416,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             20 => (
                 format!(
-                    "pub fn {fn_name}(flag: Bool, a: U8, b: U64) -> U64 ! {{}} requires b == 4294967296 {{\n    let v = if flag {{ a / 2 }} else {{ b }}\n    if v > 4294967295 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
+                    "pub fn {fn_name}(flag: Bool, a: U8, b: U64) -> U64 ! {{}} requires b == 4294967296 {{\n    let a64: U64 = a\n    let v = if flag {{ a64 / 2 }} else {{ b }}\n    if v > 4294967295 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
                 ),
                 CaseKind::BuggyIfNarrowDivU32GtMaxDiv,
             ),
@@ -1434,7 +1434,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             23 => (
                 format!(
-                    "pub fn {fn_name}(m: Msg) -> U64 ! {{}} {{\n    match m {{\n        Msg::Neg(b) => b << 8,\n        Msg::Byte(_) => 0,\n        Msg::Empty => 0,\n    }}\n}}\n"
+                    "pub fn {fn_name}(m: Msg) -> I64 ! {{}} {{\n    match m {{\n        Msg::Neg(b) => b << 8,\n        Msg::Byte(_) => 0,\n        Msg::Empty => 0,\n    }}\n}}\n"
                 ),
                 CaseKind::BuggyQualifiedEnumMatchI8Shift,
             ),
@@ -1478,25 +1478,25 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             3 => (
                 format!(
-                    "pub fn {fn_name}(x: U64) -> U64 ! {{}} requires x >= 1 {{\n    10 / (x + 1)\n}}\n"
+                    "pub fn {fn_name}(x: U64) -> U64 ! {{}} requires x >= 1 {{\n    10 / wrap_add(x, 1)\n}}\n"
                 ),
                 CaseKind::BuggyWrapAddDiv,
             ),
             4 => (
                 format!(
-                    "pub fn {fn_name}(x: U64) -> U64 ! {{}} requires x == 0 {{\n    if x - 1 == 18446744073709551615 {{\n        return 1 / 0\n    }}\n    0\n}}\n"
+                    "pub fn {fn_name}(x: U64) -> U64 ! {{}} requires x == 0 {{\n    if wrap_sub(x, 1) == 18446744073709551615 {{\n        return 1 / 0\n    }}\n    0\n}}\n"
                 ),
                 CaseKind::BuggyUnderflowEq,
             ),
             5 => (
                 format!(
-                    "pub fn {fn_name}(a: [U64; 11], x: U32, y: U32) -> U64 ! {{}} {{\n    if x <= 10 - y {{\n        return a[x + y]\n    }}\n    0\n}}\n"
+                    "pub fn {fn_name}(a: [U64; 11], x: U32, y: U32) -> U64 ! {{}} {{\n    if x <= wrap_sub(10, y) {{\n        return a[x + y]\n    }}\n    0\n}}\n"
                 ),
                 CaseKind::BuggyUnguardedSubSum,
             ),
             6 => (
                 format!(
-                    "pub fn {fn_name}(x: U8) -> U64 ! {{}} requires x == 255 {{\n    if x + 1 > 255 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
+                    "pub fn {fn_name}(x: U8) -> U64 ! {{}} requires x == 255 {{\n    let x64: U64 = x\n    if x64 + 1 > 255 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
                 ),
                 CaseKind::BuggyU8AddGt255,
             ),
@@ -1538,7 +1538,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             13 => (
                 format!(
-                    "pub fn {fn_name}(b: &mut BoxU8) -> U32 ! {{}} {{\n    b.x = 255\n    b.x += 1\n    10 / b.x\n}}\n"
+                    "pub fn {fn_name}(b: &mut BoxU8) -> U32 ! {{}} {{\n    b.x = 255\n    b.x = wrap_add(b.x, 1)\n    10 / b.x\n}}\n"
                 ),
                 CaseKind::BuggyFieldU8WrapDiv,
             ),
@@ -1550,7 +1550,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             15 => (
                 format!(
-                    "pub fn {fn_name}() -> U64 ! {{}} {{\n    let i: U8 = 16\n    while i < 200 {{\n        i += 60\n        i += 60\n        let _q: U64 = 10 / i\n    }}\n    0\n}}\n"
+                    "pub fn {fn_name}() -> U64 ! {{}} {{\n    let i: U8 = 16\n    while i < 200 {{\n        i = wrap_add(i, 60)\n        i = wrap_add(i, 60)\n        let _q: U64 = 10 / i\n    }}\n    0\n}}\n"
                 ),
                 CaseKind::BuggyWhileDoubleStepWrapDiv,
             ),
@@ -1592,7 +1592,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             22 => (
                 format!(
-                    "pub fn {fn_name}(a: U8, b: U8) -> U64 ! {{}} requires a == 200 && b == 200 {{\n    let m = a + b\n    if m > 255 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
+                    "pub fn {fn_name}(a: U8, b: U16) -> U64 ! {{}} requires a == 200 && b == 200 {{\n    let m = a + b\n    if m > 255 {{\n        return 10 / 0\n    }}\n    0\n}}\n"
                 ),
                 CaseKind::BuggyU8LetAddGt255Div,
             ),
@@ -1640,7 +1640,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
             ),
             _ => (
                 format!(
-                    "pub fn {fn_name}(a: U8) -> U64 ! {{}} {{\n    let m = a / 2\n    m << 32\n}}\n"
+                    "pub fn {fn_name}(a: U8) -> U64 ! {{}} {{\n    let m = a / 2\n    m << 8\n}}\n"
                 ),
                 CaseKind::BuggyDivConstShiftDiv,
             ),

@@ -1,6 +1,10 @@
 //! Path-sensitive abstract interpreter and obligation checker for `Verify Lane V1`.
 
-use crate::domain::{Interval, LinearForm, RelEnv, expr_to_path, wrap_interval_64};
+use crate::domain::{
+    IntBuiltin, Interval, LinearForm, RelEnv, arith_int_ty, expr_to_path, int_builtin_ret_ty,
+    is_int_ir_ty, is_int_literal_expr, is_signed_int_ir_ty, parse_int_builtin, wrap_interval_64,
+    wrap_interval_to_ty,
+};
 use crate::falsify;
 use srx_sn::frontend::{BinOp, Effect, Expr, MatchArm, Stmt, UnOp};
 use srx_sn::ir::{ContractKind, FnIr, IrTy, ModuleIr};
@@ -136,8 +140,22 @@ impl<'a> Analyzer<'a> {
         })
     }
 
+    fn has_fn_or_extern(&self, callee: &str) -> bool {
+        self.lookup_fn_ir(callee).is_some() || self.module.externs.iter().any(|e| e.name == callee)
+    }
+
     fn init_base_env(&mut self) -> RelEnv {
         let mut env = RelEnv::default();
+        for f in &self.module.functions {
+            if parse_int_builtin(&f.name).is_some() {
+                env.shadowed_builtins.insert(f.name.clone());
+            }
+        }
+        for ex in &self.module.externs {
+            if parse_int_builtin(&ex.name).is_some() {
+                env.shadowed_builtins.insert(ex.name.clone());
+            }
+        }
         for c in &self.module.consts {
             if let Some(iv) = Interval::from_ir_ty(&c.ty) {
                 env.const_ty_bounds.insert(c.name.clone(), iv);
@@ -883,7 +901,15 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    fn record_div(&mut self, env: &RelEnv, lhs: &Expr, rhs: &Expr, line: usize, col: usize) {
+    fn record_div(
+        &mut self,
+        env: &RelEnv,
+        lhs: &Expr,
+        rhs: &Expr,
+        is_div: bool,
+        line: usize,
+        col: usize,
+    ) {
         if self.expr_has_mutation(lhs) || self.expr_has_mutation(rhs) {
             self.obligations.push(ObligationReport {
                 kind: ObligationKind::DivZero,
@@ -906,6 +932,15 @@ impl<'a> Analyzer<'a> {
         };
         let op_may_be_signed = !(lhs_ty.as_ref().is_some_and(is_known_unsigned)
             && rhs_ty.as_ref().is_some_and(is_known_unsigned));
+        let op_ty = match (&lhs_ty, &rhs_ty) {
+            (Some(lt), Some(rt)) if is_int_ir_ty(lt) && is_int_ir_ty(rt) => Some(arith_int_ty(
+                unwrap_ref_ty(lt),
+                is_int_literal_expr(lhs),
+                unwrap_ref_ty(rt),
+                is_int_literal_expr(rhs),
+            )),
+            _ => None,
+        };
         let (wrapped_rhs, rhs_no_wrap) = wrap_interval_64(ri, op_may_be_signed);
         let nz = match rhs_path {
             Some(p)
@@ -918,26 +953,27 @@ impl<'a> Analyzer<'a> {
         };
         let status = if nz {
             // Also check signed MIN / -1 overflow across every signed integer width,
-            // including mixed signed/unsigned 64-bit casts (`(int64_t)u`).
+            // including narrow `I8`/`I16`/`I32` division (`sn_trange_s`) and 64-bit `/` or `%`.
             let (li, _) = env.eval_interval(lhs, &self.consts);
             let signed_min_risk = if op_may_be_signed {
                 let (li_s, _) = wrap_interval_64(li, true);
                 let (ri_s, _) = wrap_interval_64(ri, true);
                 if ri_s.contains(-1) {
                     li_s.contains(i128::from(i64::MIN))
-                        || match lhs_ty.as_ref().map(unwrap_ref_ty) {
-                            Some(IrTy::I8) => li.contains(i128::from(i8::MIN)),
-                            Some(IrTy::I16) => li.contains(i128::from(i16::MIN)),
-                            Some(IrTy::I32) => li.contains(i128::from(i32::MIN)),
-                            Some(IrTy::I64) => li.contains(i128::from(i64::MIN)),
-                            None => {
-                                li.contains(i128::from(i8::MIN))
-                                    || li.contains(i128::from(i16::MIN))
-                                    || li.contains(i128::from(i32::MIN))
-                                    || li.contains(i128::from(i64::MIN))
-                            }
-                            _ => false,
-                        }
+                        || (is_div
+                            && match op_ty.as_ref().map(unwrap_ref_ty) {
+                                Some(IrTy::I8) => li.contains(i128::from(i8::MIN)),
+                                Some(IrTy::I16) => li.contains(i128::from(i16::MIN)),
+                                Some(IrTy::I32) => li.contains(i128::from(i32::MIN)),
+                                Some(IrTy::I64) => li.contains(i128::from(i64::MIN)),
+                                None => {
+                                    li.contains(i128::from(i8::MIN))
+                                        || li.contains(i128::from(i16::MIN))
+                                        || li.contains(i128::from(i32::MIN))
+                                        || li.contains(i128::from(i64::MIN))
+                                }
+                                _ => false,
+                            })
                 } else {
                     false
                 }
@@ -1290,7 +1326,14 @@ impl<'a> Analyzer<'a> {
                         let lhs_expr = build_path_expr(name, fields, *span);
                         match bop {
                             BinOp::Div | BinOp::Rem => {
-                                self.record_div(&env, &lhs_expr, value, span.line, span.col);
+                                self.record_div(
+                                    &env,
+                                    &lhs_expr,
+                                    value,
+                                    bop == BinOp::Div,
+                                    span.line,
+                                    span.col,
+                                );
                             }
                             BinOp::Shl | BinOp::Shr => {
                                 self.record_shift(&env, &lhs_expr, value, span.line, span.col);
@@ -1359,7 +1402,14 @@ impl<'a> Analyzer<'a> {
                         };
                         match bop {
                             BinOp::Div | BinOp::Rem => {
-                                self.record_div(&env, &lhs_elem, value, span.line, span.col);
+                                self.record_div(
+                                    &env,
+                                    &lhs_elem,
+                                    value,
+                                    bop == BinOp::Div,
+                                    span.line,
+                                    span.col,
+                                );
                             }
                             BinOp::Shl | BinOp::Shr => {
                                 self.record_shift(&env, &lhs_elem, value, span.line, span.col);
@@ -1696,7 +1746,7 @@ impl<'a> Analyzer<'a> {
                     }
                     BinOp::Div | BinOp::Rem => {
                         let _ = self.eval_expr(env, rhs);
-                        self.record_div(env, lhs, rhs, span.line, span.col);
+                        self.record_div(env, lhs, rhs, *op == BinOp::Div, span.line, span.col);
                     }
                     BinOp::Shl | BinOp::Shr => {
                         let _ = self.eval_expr(env, rhs);
@@ -1721,10 +1771,55 @@ impl<'a> Analyzer<'a> {
                 }
             }
             Expr::Call { callee, args, .. } => {
+                let mut arg_evals = Vec::with_capacity(args.len());
                 for a in args {
-                    let _ = self.eval_expr(env, a);
+                    arg_evals.push(self.eval_expr(env, a));
                 }
-                let ret = if let Some(summary) = self.lookup_summary(callee)
+                let ret = if !self.has_fn_or_extern(callee)
+                    && let Some(b) = parse_int_builtin(callee)
+                    && args.len() == b.arity()
+                {
+                    match b {
+                        IntBuiltin::AsWrap(t) => {
+                            let arg_iv = if self.expr_has_mutation(&args[0]) {
+                                arg_evals.first().map_or_else(Interval::top, |(iv, _)| *iv)
+                            } else {
+                                env.eval_interval(&args[0], &self.consts).0
+                            };
+                            let wrapped = wrap_interval_to_ty(arg_iv, &t)
+                                .map_or_else(Interval::top, |(w, _)| w);
+                            (wrapped, None)
+                        }
+                        IntBuiltin::Wrap(op) => {
+                            let w_ty = self.infer_expr_ty(expr);
+                            if !self.expr_has_mutation(&args[0])
+                                && !self.expr_has_mutation(&args[1])
+                                && let Some(ref w) = w_ty
+                                && is_int_ir_ty(w)
+                            {
+                                let (li, _) = env.eval_interval(&args[0], &self.consts);
+                                let (ri, _) = env.eval_interval(&args[1], &self.consts);
+                                let raw = match op {
+                                    BinOp::Add => li.iv_add(ri),
+                                    BinOp::Sub => li.iv_sub(ri),
+                                    BinOp::Mul => li.iv_mul(ri),
+                                    _ => Interval::top(),
+                                };
+                                let wrapped = wrap_interval_to_ty(raw, w)
+                                    .map_or_else(Interval::top, |(iv, _)| iv);
+                                (wrapped, None)
+                            } else {
+                                (
+                                    w_ty.as_ref()
+                                        .and_then(|t| Interval::from_ir_ty(unwrap_ref_ty(t)))
+                                        .unwrap_or_else(Interval::top),
+                                    None,
+                                )
+                            }
+                        }
+                        IntBuiltin::Try(_) | IntBuiltin::AsFloat(_) => (Interval::top(), None),
+                    }
+                } else if let Some(summary) = self.lookup_summary(callee)
                     && self.callee_requires_proved(env, summary, args).is_some()
                     && let Some(ret_iv) = summary.direct_ret
                 {
@@ -1984,6 +2079,11 @@ impl<'a> Analyzer<'a> {
                 let inner_ty = self.infer_expr_ty_in(var_tys, active_locals, inner);
                 if matches!(inner_ty, Some(IrTy::F32 | IrTy::F64)) {
                     inner_ty
+                } else if !is_int_literal_expr(inner)
+                    && let Some(ref t) = inner_ty
+                    && is_signed_int_ir_ty(t)
+                {
+                    Some(unwrap_ref_ty(t).clone())
                 } else {
                     Some(IrTy::I64)
                 }
@@ -2004,7 +2104,7 @@ impl<'a> Analyzer<'a> {
                 ..
             } => Some(IrTy::U64),
             Expr::Bin {
-                op: op @ (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem),
+                op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
                 lhs,
                 rhs,
                 ..
@@ -2013,27 +2113,24 @@ impl<'a> Analyzer<'a> {
                     .or_else(|| self.infer_expr_ty_in(var_tys, active_locals, lhs));
                 let rt = resolve_ty_in(self.module, var_tys, rhs)
                     .or_else(|| self.infer_expr_ty_in(var_tys, active_locals, rhs));
-                let any_signed = matches!(
-                    lt.as_ref().map(unwrap_ref_ty),
-                    Some(IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64)
-                ) || matches!(
-                    rt.as_ref().map(unwrap_ref_ty),
-                    Some(IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64)
-                );
-                if any_signed {
-                    Some(IrTy::I64)
-                } else if lt.is_none() || rt.is_none() {
-                    None
-                } else if matches!(op, BinOp::Div | BinOp::Rem)
-                    && matches!(rhs.as_ref(), Expr::Int(k, _) if *k > 0 && *k <= u64::from(u32::MAX))
-                    && matches!(
-                        lt.as_ref().map(unwrap_ref_ty),
-                        Some(IrTy::U8 | IrTy::U16 | IrTy::U32)
-                    )
-                {
-                    Some(IrTy::U32)
+                let (Some(lt), Some(rt)) = (lt, rt) else {
+                    return None;
+                };
+                let lt_u = unwrap_ref_ty(&lt);
+                let rt_u = unwrap_ref_ty(&rt);
+                if is_int_ir_ty(lt_u) && is_int_ir_ty(rt_u) {
+                    Some(arith_int_ty(
+                        lt_u,
+                        is_int_literal_expr(lhs),
+                        rt_u,
+                        is_int_literal_expr(rhs),
+                    ))
+                } else if matches!(lt_u, IrTy::F64) || matches!(rt_u, IrTy::F64) {
+                    Some(IrTy::F64)
+                } else if matches!(lt_u, IrTy::F32) || matches!(rt_u, IrTy::F32) {
+                    Some(IrTy::F32)
                 } else {
-                    Some(IrTy::U64)
+                    None
                 }
             }
             Expr::Bin {
@@ -2056,7 +2153,7 @@ impl<'a> Analyzer<'a> {
                     _ => None,
                 }
             }
-            Expr::Call { callee, .. } => {
+            Expr::Call { callee, args, .. } => {
                 if callee == "Handle::new"
                     || callee.ends_with("::Handle::new")
                     || callee == "handle_new"
@@ -2070,11 +2167,22 @@ impl<'a> Analyzer<'a> {
                 if let Some(f) = self.lookup_fn_ir(callee) {
                     return Some(f.ret_ty.clone());
                 }
-                self.module
-                    .externs
-                    .iter()
-                    .find(|ex| ex.name == *callee)
-                    .map(|ex| ex.ret_ty.clone())
+                if let Some(ex) = self.module.externs.iter().find(|ex| ex.name == *callee) {
+                    return Some(ex.ret_ty.clone());
+                }
+                if let Some(b) = parse_int_builtin(callee)
+                    && args.len() == b.arity()
+                {
+                    let arg_tys: Vec<Option<IrTy>> = args
+                        .iter()
+                        .map(|a| {
+                            resolve_ty_in(self.module, var_tys, a)
+                                .or_else(|| self.infer_expr_ty_in(var_tys, active_locals, a))
+                        })
+                        .collect();
+                    return int_builtin_ret_ty(&b, &arg_tys, args);
+                }
+                None
             }
             Expr::Try(inner, _) => match self.infer_expr_ty_in(var_tys, active_locals, inner)? {
                 IrTy::Result(ok, _) | IrTy::Option(ok) => Some(*ok),
@@ -2588,29 +2696,30 @@ fn eval_const_bin(
     lhs: &Expr,
     rhs: &Expr,
     known: &BTreeMap<String, (i128, IrTy)>,
+    shadowed_builtins: &BTreeSet<String>,
     depth: usize,
 ) -> Option<(i128, IrTy)> {
     match op {
         BinOp::And => {
-            let (lv, _) = eval_const_typed(lhs, known, None, depth + 1)?;
+            let (lv, _) = eval_const_typed(lhs, known, shadowed_builtins, None, depth + 1)?;
             if lv == 0 {
                 return Some((0, IrTy::Bool));
             }
-            let (rv, _) = eval_const_typed(rhs, known, None, depth + 1)?;
+            let (rv, _) = eval_const_typed(rhs, known, shadowed_builtins, None, depth + 1)?;
             return Some((i128::from(rv != 0), IrTy::Bool));
         }
         BinOp::Or => {
-            let (lv, _) = eval_const_typed(lhs, known, None, depth + 1)?;
+            let (lv, _) = eval_const_typed(lhs, known, shadowed_builtins, None, depth + 1)?;
             if lv != 0 {
                 return Some((1, IrTy::Bool));
             }
-            let (rv, _) = eval_const_typed(rhs, known, None, depth + 1)?;
+            let (rv, _) = eval_const_typed(rhs, known, shadowed_builtins, None, depth + 1)?;
             return Some((i128::from(rv != 0), IrTy::Bool));
         }
         _ => {}
     }
-    let (lv, lt) = eval_const_typed(lhs, known, None, depth + 1)?;
-    let (rv, rt) = eval_const_typed(rhs, known, None, depth + 1)?;
+    let (lv, lt) = eval_const_typed(lhs, known, shadowed_builtins, None, depth + 1)?;
+    let (rv, rt) = eval_const_typed(rhs, known, shadowed_builtins, None, depth + 1)?;
     let lu = u128::from_le_bytes(lv.to_le_bytes()) as u64;
     let ru = u128::from_le_bytes(rv.to_le_bytes()) as u64;
     let li = lu as i64;
@@ -2618,42 +2727,38 @@ fn eval_const_bin(
     let signed = is_signed_ir_ty(&lt) || is_signed_ir_ty(&rt);
     match op {
         BinOp::Add | BinOp::Sub | BinOp::Mul => {
-            let res = match op {
-                BinOp::Add => lu.wrapping_add(ru),
-                BinOp::Sub => lu.wrapping_sub(ru),
-                BinOp::Mul => lu.wrapping_mul(ru),
+            let w = arith_int_ty(&lt, is_int_literal_expr(lhs), &rt, is_int_literal_expr(rhs));
+            let (lo, hi) = crate::domain::int_ty_bounds(&w)?;
+            let exact = match op {
+                BinOp::Add => lv.checked_add(rv)?,
+                BinOp::Sub => lv.checked_sub(rv)?,
+                BinOp::Mul => lv.checked_mul(rv)?,
                 _ => return None,
             };
-            if signed {
-                Some((i128::from(res as i64), IrTy::I64))
-            } else {
-                Some((i128::from(res), IrTy::U64))
+            if exact < lo || exact > hi {
+                return None;
             }
+            Some((exact, w))
         }
         BinOp::Div | BinOp::Rem => {
-            if signed {
+            let w = arith_int_ty(&lt, is_int_literal_expr(lhs), &rt, is_int_literal_expr(rhs));
+            let w_signed = is_signed_int_ir_ty(&w);
+            if w_signed {
+                let (lo, _) = crate::domain::int_ty_bounds(&w)?;
                 if ri == 0 || (li == i64::MIN && ri == -1) {
                     return None;
                 }
+                if op == BinOp::Div && i128::from(li) == lo && ri == -1 {
+                    return None;
+                }
                 let res = if op == BinOp::Div { li / ri } else { li % ri };
-                Some((i128::from(res), IrTy::I64))
+                Some((coerce_const_i128(i128::from(res), &w)?, w))
             } else {
                 if ru == 0 {
                     return None;
                 }
-                if matches!(lt, IrTy::U8 | IrTy::U16 | IrTy::U32)
-                    && matches!(rhs, Expr::Int(k, _) if *k > 0 && *k <= u64::from(u32::MAX))
-                {
-                    let res = if op == BinOp::Div {
-                        (lu as u32) / (ru as u32)
-                    } else {
-                        (lu as u32) % (ru as u32)
-                    };
-                    Some((i128::from(res), IrTy::U32))
-                } else {
-                    let res = if op == BinOp::Div { lu / ru } else { lu % ru };
-                    Some((i128::from(res), IrTy::U64))
-                }
+                let res = if op == BinOp::Div { lu / ru } else { lu % ru };
+                Some((coerce_const_i128(i128::from(res), &w)?, w))
             }
         }
         BinOp::BitAnd => Some((i128::from(lu & ru), IrTy::U64)),
@@ -2703,6 +2808,7 @@ fn eval_const_bin(
 fn const_c11_raw_ty(
     expr: &Expr,
     known: &BTreeMap<String, (i128, IrTy)>,
+    shadowed_builtins: &BTreeSet<String>,
     depth: usize,
 ) -> Option<IrTy> {
     if depth >= 32 {
@@ -2718,13 +2824,23 @@ fn const_c11_raw_ty(
         } => Some(IrTy::Bool),
         Expr::Unary {
             op: srx_sn::frontend::UnOp::Neg,
+            expr: inner,
             ..
-        } => Some(IrTy::I64),
+        } => {
+            if !is_int_literal_expr(inner)
+                && let Some(t) = const_c11_raw_ty(inner, known, shadowed_builtins, depth + 1)
+                && is_signed_int_ir_ty(&t)
+            {
+                Some(t)
+            } else {
+                Some(IrTy::I64)
+            }
+        }
         Expr::Unary {
             op: srx_sn::frontend::UnOp::BitNot,
             expr: inner,
             ..
-        } => const_c11_raw_ty(inner, known, depth + 1),
+        } => const_c11_raw_ty(inner, known, shadowed_builtins, depth + 1),
         Expr::Bin {
             op:
                 BinOp::Eq
@@ -2742,22 +2858,39 @@ fn const_c11_raw_ty(
             lhs,
             rhs,
             ..
-        } => unify_inferred_ir_tys(
-            const_c11_raw_ty(lhs, known, depth + 1),
-            const_c11_raw_ty(rhs, known, depth + 1),
-        ),
+        } => {
+            let lt = const_c11_raw_ty(lhs, known, shadowed_builtins, depth + 1)?;
+            let rt = const_c11_raw_ty(rhs, known, shadowed_builtins, depth + 1)?;
+            Some(arith_int_ty(
+                &lt,
+                is_int_literal_expr(lhs),
+                &rt,
+                is_int_literal_expr(rhs),
+            ))
+        }
         Expr::Bin {
             op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
             lhs,
             rhs,
             ..
         } => {
-            let lt = const_c11_raw_ty(lhs, known, depth + 1);
+            let lt = const_c11_raw_ty(lhs, known, shadowed_builtins, depth + 1);
             if matches!(lt, Some(IrTy::Unit)) {
-                const_c11_raw_ty(rhs, known, depth + 1)
+                const_c11_raw_ty(rhs, known, shadowed_builtins, depth + 1)
             } else {
                 lt
             }
+        }
+        Expr::Call { callee, args, .. } if !shadowed_builtins.contains(callee) => {
+            let b = parse_int_builtin(callee)?;
+            if args.len() != b.arity() {
+                return None;
+            }
+            let arg_tys: Vec<Option<IrTy>> = args
+                .iter()
+                .map(|a| const_c11_raw_ty(a, known, shadowed_builtins, depth + 1))
+                .collect();
+            int_builtin_ret_ty(&b, &arg_tys, args)
         }
         Expr::If {
             then_body,
@@ -2771,29 +2904,25 @@ fn const_c11_raw_ty(
                 return None;
             };
             unify_inferred_ir_tys(
-                const_arm_ty(te, known, depth + 1),
-                const_arm_ty(ee, known, depth + 1),
+                const_arm_ty(te, known, shadowed_builtins, depth + 1),
+                const_arm_ty(ee, known, shadowed_builtins, depth + 1),
             )
         }
         _ => None,
     }
 }
 
-fn const_arm_ty(expr: &Expr, known: &BTreeMap<String, (i128, IrTy)>, depth: usize) -> Option<IrTy> {
-    let ty = const_c11_raw_ty(expr, known, depth)?;
+fn const_arm_ty(
+    expr: &Expr,
+    known: &BTreeMap<String, (i128, IrTy)>,
+    shadowed_builtins: &BTreeSet<String>,
+    depth: usize,
+) -> Option<IrTy> {
+    let ty = const_c11_raw_ty(expr, known, shadowed_builtins, depth)?;
     let is_wide_op = matches!(
         expr,
         Expr::Bin {
-            op: BinOp::Add
-                | BinOp::Sub
-                | BinOp::Mul
-                | BinOp::Div
-                | BinOp::Rem
-                | BinOp::BitAnd
-                | BinOp::BitOr
-                | BinOp::BitXor
-                | BinOp::Shl
-                | BinOp::Shr,
+            op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
             ..
         } | Expr::Unary {
             op: srx_sn::frontend::UnOp::BitNot,
@@ -2810,6 +2939,7 @@ fn const_arm_ty(expr: &Expr, known: &BTreeMap<String, (i128, IrTy)>, depth: usiz
 fn eval_const_typed(
     expr: &Expr,
     known: &BTreeMap<String, (i128, IrTy)>,
+    shadowed_builtins: &BTreeSet<String>,
     expected_ty: Option<&IrTy>,
     depth: usize,
 ) -> Option<(i128, IrTy)> {
@@ -2823,11 +2953,20 @@ fn eval_const_typed(
         Expr::Unary {
             op, expr: inner, ..
         } => {
-            let (v, _) = eval_const_typed(inner, known, None, depth + 1)?;
+            let (v, ty) = eval_const_typed(inner, known, shadowed_builtins, None, depth + 1)?;
             match op {
                 srx_sn::frontend::UnOp::Neg => {
-                    let u = u128::from_le_bytes(v.to_le_bytes()) as u64;
-                    Some((i128::from(u.wrapping_neg() as i64), IrTy::I64))
+                    if !is_int_literal_expr(inner) && is_signed_int_ir_ty(&ty) {
+                        let (lo, hi) = crate::domain::int_ty_bounds(&ty)?;
+                        let neg = v.checked_neg()?;
+                        if neg < lo || neg > hi {
+                            return None;
+                        }
+                        Some((neg, ty))
+                    } else {
+                        let u = u128::from_le_bytes(v.to_le_bytes()) as u64;
+                        Some((i128::from(u.wrapping_neg() as i64), IrTy::I64))
+                    }
                 }
                 srx_sn::frontend::UnOp::Not => Some((i128::from(v == 0), IrTy::Bool)),
                 srx_sn::frontend::UnOp::BitNot => {
@@ -2836,7 +2975,42 @@ fn eval_const_typed(
                 }
             }
         }
-        Expr::Bin { op, lhs, rhs, .. } => eval_const_bin(*op, lhs, rhs, known, depth),
+        Expr::Bin { op, lhs, rhs, .. } => {
+            eval_const_bin(*op, lhs, rhs, known, shadowed_builtins, depth)
+        }
+        Expr::Call { callee, args, .. } if !shadowed_builtins.contains(callee) => {
+            let b = parse_int_builtin(callee)?;
+            if args.len() != b.arity() {
+                return None;
+            }
+            match b {
+                IntBuiltin::AsWrap(t) => {
+                    let (v, _) =
+                        eval_const_typed(&args[0], known, shadowed_builtins, None, depth + 1)?;
+                    Some((coerce_const_i128(v, &t)?, t))
+                }
+                IntBuiltin::Wrap(op) => {
+                    let (lv, lt) =
+                        eval_const_typed(&args[0], known, shadowed_builtins, None, depth + 1)?;
+                    let (rv, rt) =
+                        eval_const_typed(&args[1], known, shadowed_builtins, None, depth + 1)?;
+                    let w = arith_int_ty(
+                        &lt,
+                        is_int_literal_expr(&args[0]),
+                        &rt,
+                        is_int_literal_expr(&args[1]),
+                    );
+                    let raw = match op {
+                        BinOp::Add => lv.wrapping_add(rv),
+                        BinOp::Sub => lv.wrapping_sub(rv),
+                        BinOp::Mul => lv.wrapping_mul(rv),
+                        _ => return None,
+                    };
+                    Some((coerce_const_i128(raw, &w)?, w))
+                }
+                IntBuiltin::Try(_) | IntBuiltin::AsFloat(_) => None,
+            }
+        }
         Expr::If {
             cond,
             then_body,
@@ -2852,18 +3026,20 @@ fn eval_const_typed(
             let [Stmt::Expr(ee)] = else_body.as_slice() else {
                 return None;
             };
-            let (cv, _) = eval_const_typed(cond, known, None, depth + 1)?;
+            let (cv, _) = eval_const_typed(cond, known, shadowed_builtins, None, depth + 1)?;
             if let Some(exp) = expected_ty.filter(|t| !matches!(t, IrTy::Unit)) {
                 let chosen = if cv != 0 { te } else { ee };
-                let (bv, _) = eval_const_typed(chosen, known, Some(exp), depth + 1)?;
+                let (bv, _) =
+                    eval_const_typed(chosen, known, shadowed_builtins, Some(exp), depth + 1)?;
                 let coerced = coerce_const_i128(bv, exp)?;
                 Some((coerced, exp.clone()))
             } else {
-                let tt = const_arm_ty(te, known, depth + 1)?;
-                let et = const_arm_ty(ee, known, depth + 1)?;
+                let tt = const_arm_ty(te, known, shadowed_builtins, depth + 1)?;
+                let et = const_arm_ty(ee, known, shadowed_builtins, depth + 1)?;
                 let unified = unify_inferred_ir_tys(Some(tt), Some(et))?;
                 let chosen = if cv != 0 { te } else { ee };
-                let (raw, _) = eval_const_typed(chosen, known, Some(&unified), depth + 1)?;
+                let (raw, _) =
+                    eval_const_typed(chosen, known, shadowed_builtins, Some(&unified), depth + 1)?;
                 let coerced = coerce_const_i128(raw, &unified)?;
                 Some((coerced, unified))
             }
@@ -2892,6 +3068,17 @@ fn coerce_const_i128(val: i128, ty: &IrTy) -> Option<i128> {
 /// 64-bit arithmetic, conditional expressions, forward references, and
 /// declared-type coercion.
 pub(crate) fn eval_module_consts(module: &ModuleIr) -> BTreeMap<String, i128> {
+    let mut shadowed_builtins = BTreeSet::new();
+    for f in &module.functions {
+        if parse_int_builtin(&f.name).is_some() {
+            shadowed_builtins.insert(f.name.clone());
+        }
+    }
+    for ex in &module.externs {
+        if parse_int_builtin(&ex.name).is_some() {
+            shadowed_builtins.insert(ex.name.clone());
+        }
+    }
     let mut known: BTreeMap<String, (i128, IrTy)> = BTreeMap::new();
     let max_passes = module.consts.len().min(8);
     for _ in 0..max_passes {
@@ -2900,7 +3087,8 @@ pub(crate) fn eval_module_consts(module: &ModuleIr) -> BTreeMap<String, i128> {
             if known.contains_key(&c.name) {
                 continue;
             }
-            if let Some((raw, _)) = eval_const_typed(&c.value, &known, Some(&c.ty), 0)
+            if let Some((raw, _)) =
+                eval_const_typed(&c.value, &known, &shadowed_builtins, Some(&c.ty), 0)
                 && let Some(coerced) = coerce_const_i128(raw, &c.ty)
             {
                 known.insert(c.name.clone(), (coerced, c.ty.clone()));
@@ -3533,13 +3721,6 @@ pub(crate) fn collect_mutated(stmts: &[Stmt], mut_env: &MutRefEnv, out: &mut BTr
     }
 }
 
-fn is_int_ir_ty(ty: &IrTy) -> bool {
-    matches!(
-        unwrap_ref_ty(ty),
-        IrTy::U8 | IrTy::U16 | IrTy::U32 | IrTy::U64 | IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64
-    )
-}
-
 fn is_signed_ir_ty(ty: &IrTy) -> bool {
     matches!(
         unwrap_ref_ty(ty),
@@ -3679,29 +3860,7 @@ fn collect_expr_bound_names(expr: &Expr, out: &mut BTreeSet<String>) {
 /// every value in `iv` already fits `ty`, so the value (and its linear form) is
 /// unchanged. Returns `None` when `ty` is not an interval-tracked scalar type.
 fn convert_to_ty(iv: Interval, ty: &IrTy) -> Option<(Interval, bool)> {
-    let inner = unwrap_ref_ty(ty);
-    let ty_iv = Interval::from_ir_ty(inner)?;
-    if !iv.is_empty() && iv.lo >= ty_iv.lo && iv.hi <= ty_iv.hi {
-        return Some((iv, true));
-    }
-    if iv.is_empty() || matches!(inner, IrTy::Bool) {
-        return Some((ty_iv, false));
-    }
-    Some((wrap_into(iv, ty_iv).unwrap_or(ty_iv), false))
-}
-
-fn wrap_into(iv: Interval, ty_iv: Interval) -> Option<Interval> {
-    let modulus = ty_iv.hi.checked_sub(ty_iv.lo)?.checked_add(1)?;
-    if iv.hi.checked_sub(iv.lo)? >= modulus {
-        return None;
-    }
-    let wrap = |v: i128| -> Option<i128> {
-        ty_iv
-            .lo
-            .checked_add(v.checked_sub(ty_iv.lo)?.rem_euclid(modulus))
-    };
-    let (lo, hi) = (wrap(iv.lo)?, wrap(iv.hi)?);
-    (lo <= hi).then_some(Interval::new(lo, hi))
+    wrap_interval_to_ty(iv, ty)
 }
 
 fn widen_if_wraps(iv: Interval, scalar_ty: &IrTy) -> Option<Interval> {

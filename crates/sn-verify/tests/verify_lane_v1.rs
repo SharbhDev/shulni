@@ -1117,47 +1117,47 @@ pub fn caller_ignores_mutated_callee_param(arr: [U64; 16], lease: Handle<U64>, o
 fn integer_narrowing_and_wraparound_never_prove_false_contracts() -> Result<(), String> {
     let src = "\
 pub fn narrow_disjoint(x: U64) -> U64 ! {} requires x >= 256 && x <= 300 ensures result >= 256 {
-    let s: U8 = x
+    let s: U8 = as_u8_wrap(x)
     let r: U64 = s
     r
 }
 
 pub fn narrow_partial(x: U64) -> U64 ! {} requires x >= 200 && x <= 300 ensures result >= 200 {
-    let s: U8 = x
+    let s: U8 = as_u8_wrap(x)
     let r: U64 = s
     r
 }
 
 pub fn narrow_return(x: U64) -> U8 ! {} requires x >= 256 && x <= 300 ensures result >= 250 {
-    x
+    as_u8_wrap(x)
 }
 
 pub fn narrow_assign(x: U64) -> U64 ! {} requires x >= 256 && x <= 300 ensures result >= 256 {
     let s: U8 = 0
-    s = x
+    s = as_u8_wrap(x)
     let r: U64 = s
     r
 }
 
 pub fn compound_wraps(x: U8) -> U64 ! {} requires x == 255 ensures result >= 1 {
     let s: U8 = x
-    s += 1
+    s = wrap_add(s, 1)
     let r: U64 = s
     r
 }
 
 pub fn add_wraps(x: U64) -> U64 ! {} requires x >= 18446744073709551615 ensures result >= 1 {
-    let r: U64 = x + 1
+    let r: U64 = wrap_add(x, 1)
     r
 }
 
 pub fn narrow_exact_wrap(x: U64) -> U8 ! {} requires x >= 256 && x <= 300 ensures result <= 44 {
-    let s: U8 = x
+    let s: U8 = as_u8_wrap(x)
     s
 }
 
 pub fn narrow_in_range(x: U64) -> U64 ! {} requires x >= 10 && x <= 200 ensures result >= 10 && result <= 200 {
-    let s: U8 = x
+    let s: U8 = as_u8_wrap(x)
     let r: U64 = s
     r
 }
@@ -1297,7 +1297,7 @@ pub fn div_after_loop_mutation() -> U32 ! {} {
 fn v1_wraparound_soundness_for_inline_ops_and_sub_guards() -> Result<(), String> {
     let src = "\
 pub fn bad_u64_add_wrap_div(x: U64) -> U64 ! {} requires x >= 1 {
-    10 / (x + 1)
+    10 / wrap_add(x, 1)
 }
 
 pub fn bad_u64_shl_wrap_div(x: U64) -> U64 ! {} requires x >= 1 {
@@ -1305,21 +1305,21 @@ pub fn bad_u64_shl_wrap_div(x: U64) -> U64 ! {} requires x >= 1 {
 }
 
 pub fn bad_u64_underflow_eq(x: U64) -> U64 ! {} requires x == 0 {
-    if x - 1 == 18446744073709551615 {
+    if wrap_sub(x, 1) == 18446744073709551615 {
         return 1 / 0
     }
     0
 }
 
 pub fn bad_unguarded_const_sub_sum(a: [U64; 11], x: U32, y: U32) -> U64 ! {} {
-    if x <= 10 - y {
+    if x <= wrap_sub(10, y) {
         return a[x + y]
     }
     0
 }
 
 pub fn bad_unguarded_const_sub_ge(a: [U64; 6], x: U32) -> U64 ! {} {
-    if 10 - x >= 5 {
+    if wrap_sub(10, x) >= 5 {
         return a[x]
     }
     0
@@ -1551,19 +1551,19 @@ pub fn if_shadow_width_escape(flag: Bool, a: I32) -> I32 ! {} {
 
 pub fn field_u8_assign_wrap_div(b: &mut BoxU8) -> U32 ! {} {
     b.x = 255
-    b.x = b.x + 1
+    b.x = wrap_add(b.x, 1)
     10 / b.x
 }
 
 pub fn field_u8_compound_wrap_div(b: &mut BoxU8) -> U32 ! {} {
     b.x = 255
-    b.x += 1
+    b.x = wrap_add(b.x, 1)
     10 / b.x
 }
 
 pub fn field_u8_local_wrap_div() -> U32 ! {} {
     let b: BoxU8 = BoxU8 { x: 255 }
-    b.x += 1
+    b.x = wrap_add(b.x, 1)
     10 / b.x
 }
 
@@ -1580,8 +1580,8 @@ pub fn while_mut_borrow_breaks_monotone() -> U32 ! {} {
 pub fn while_double_step_u8_wraps() -> U64 ! {} {
     let i: U8 = 16
     while i < 200 {
-        i += 60
-        i += 60
+        i = wrap_add(i, 60)
+        i = wrap_add(i, 60)
         let _q: U64 = 10 / i
     }
     0
@@ -1591,7 +1591,7 @@ pub fn while_nested_for_step_u8_wraps() -> U64 ! {} {
     let i: U8 = 56
     while i < 200 {
         for k in 0..100 {
-            i += 1
+            i = wrap_add(i, 1)
         }
         let _q: U64 = 10 / i
     }
@@ -1817,7 +1817,7 @@ pub fn bitnot_u8_gt_255_trap(x: U8) -> U64 ! {} {
 #[test]
 fn v1_untyped_let_binop_64bit_promotion_and_signed_bitops_soundness() -> Result<(), String> {
     let src = "\
-pub fn u8_let_add_trap(a: U8, b: U8) -> U64 ! {} requires a == 200 && b == 200 {
+pub fn u8_let_add_trap(a: U8, b: U16) -> U64 ! {} requires a == 200 && b == 200 {
     let m = a + b
     if m > 255 {
         return 10 / 0
@@ -1928,27 +1928,27 @@ pub fn signed_array_elem_add_div(a: [I64; 4]) -> I64 ! {} {
 }
 
 pub fn u64_max_mul_wrap_div() -> U64 ! {} {
-    let m: U64 = 18446744073709551615 * 18446744073709551615
-    100 / (m - 1)
+    let m: U64 = wrap_mul(18446744073709551615, 18446744073709551615)
+    100 / wrap_sub(m, 1)
 }
 
 pub fn mixed_u64_i64_div_zero(u: U64, s: I64) -> I64 ! {} {
     if u >= 10 && s == 2 {
-        return 100 / (u / s)
+        return 100 / (as_i64_wrap(u) / s)
     }
     0
 }
 
 pub fn mixed_u64_div_neg_one_min(u: U64, s: I64) -> I64 ! {} {
     if s == -1 {
-        return u / s
+        return as_i64_wrap(u) / s
     }
     0
 }
 
 pub fn mixed_i64_min_div_u64_max(s: I64, u: U64) -> I64 ! {} {
     if u > 0 {
-        return s / u
+        return s / as_i64_wrap(u)
     }
     0
 }
@@ -2246,8 +2246,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.40");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.37");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.41");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.38");
 
     let src = "\
 @trusted_extern
@@ -2492,7 +2492,7 @@ pub fn if_else_signed_for_oob(flag: Bool, a: [U64; 5]) -> U64 ! {} {
 
 pub fn match_arm_signed_for_oob(r: Result<U64, U64>, a: [U64; 5]) -> U64 ! {} {
     for i in (match r {
-        Ok(v) => v,
+        Ok(v) => as_i64_wrap(v),
         Err(_) => -5,
     })..5 {
         return a[i]
@@ -2511,11 +2511,11 @@ pub fn mut_param_ensures_bug(x: U64) -> U64 ! {} requires x == 1 ensures result 
 }
 
 pub fn ret_u8_wrap_valid(x: U8) -> U8 ! {} requires x == 255 ensures result == 0 {
-    x + 1
+    wrap_add(x, 1)
 }
 
 pub fn ret_u8_wrap_bug(x: U8) -> U8 ! {} requires x == 255 ensures result > 0 {
-    x + 1
+    wrap_add(x, 1)
 }
 ";
     let rep = verify_source("v1_15_soundness.sn", src, &VerifyConfig::default())
@@ -3045,7 +3045,7 @@ pub fn call_arg_mut_ok_diff_div(b: &mut BoxVal) -> Result<U32, U32> ! {} require
 }
 
 pub fn mixed_u64_add_neg1_lt_div(x: U64, y: I64, d: U64) -> U64 ! {} requires x == 18446744073709551615 && y == 0 {
-    if (x + (-1)) < y {
+    if wrap_add(as_i64_wrap(x), -1) < y {
         return 1 / d
     }
     0
@@ -3290,7 +3290,7 @@ fn id_u8_lt4(x: U8) -> U8 ! {} requires x < 4 ensures result < 4 {
 fn wrap_neg_ok(limit: I64) -> Result<U64, U32> ! {} requires limit >= 0 && limit <= 4 {
     let x: I64 = -1
     if x < limit {
-        return Ok(x)
+        return Ok(as_u64_wrap(x))
     }
     Err(1)
 }
@@ -3322,7 +3322,7 @@ pub fn unshadowed_callee_ens_ok() -> U64 ! {} {
 }
 
 pub fn narrow_let_ensures_bad(a: [U64; 4], x: I64) -> U64 ! {} requires x < 4 {
-    let idx: U8 = id_lt4_i64(x)
+    let idx: U8 = as_u8_wrap(id_lt4_i64(x))
     a[idx]
 }
 
@@ -3448,25 +3448,25 @@ fn guard_mut_by_val_err(b: BoxVal) -> Result<U32, U32> ! {} requires b.val == 0 
 
 pub fn narrow_arg_callee_req_bad() -> U64 ! {} {
     let big: U64 = 256
-    let v: U64 = need_u8_nz(big)
+    let v: U64 = need_u8_nz(as_u8_wrap(big))
     10 / v
 }
 
 pub fn narrow_arg_callee_ens_bad() -> U64 ! {} {
     let big: U64 = 256
-    let v: U64 = echo_u8(big)
+    let v: U64 = echo_u8(as_u8_wrap(big))
     10 / v
 }
 
 pub fn sign_flip_arg_callee_req_bad() -> U64 ! {} {
     let big: U64 = 18446744073709551615
-    let v: U64 = need_i64_pos(big)
+    let v: U64 = need_i64_pos(as_i64_wrap(big))
     10 / v
 }
 
 pub fn narrow_arg_ok_diff_bad(a: [U64; 4]) -> Result<U64, U32> ! {} {
     let lim: I64 = -1
-    let idx: U8 = ok_lt_u8_100(lim)?
+    let idx: U8 = ok_lt_u8_100(as_u8_wrap(lim))?
     Ok(a[idx])
 }
 
@@ -3574,11 +3574,11 @@ pub fn plain_before_req_else_ok(x: U64, y: U64) -> Result<U64, U64> ! {} require
 
 pub fn shadow_const_untyped_if_bad(x: I64, flag: Bool) -> I64 ! {} requires x < 0 {
     let C = if flag {
-        let t: I64 = x
-        t
+        let _u: U64 = 0
+        x
     } else {
-        let t: I64 = x
-        t
+        let _u: U64 = 0
+        x
     }
     let y = C
     100 / (y + 1)
@@ -3586,11 +3586,11 @@ pub fn shadow_const_untyped_if_bad(x: I64, flag: Bool) -> I64 ! {} requires x < 
 
 pub fn shadow_const_signedness_bad(x: I64, flag: Bool) -> I64 ! {} requires x < 0 {
     let C = if flag {
-        let t: I64 = x
-        t
+        let _u: U64 = 0
+        x
     } else {
-        let t: I64 = x
-        t
+        let _u: U64 = 0
+        x
     }
     100 / (C + 1)
 }
@@ -3607,13 +3607,14 @@ pub fn while_cond_break_or_bad(x: U64, flag: Bool) -> U64 ! {} {
 }
 
 pub fn if_mixed_u8_u64_trunc_bad(flag: Bool, a: U8, b: U64) -> U64 ! {} requires a > 0 requires b == 256 {
-    let v = if flag { a } else { b }
+    let v = if flag { a } else { as_u8_wrap(b) }
     100 / v
 }
 
 pub fn if_mixed_u8_u64_no_phantom_256(flag: Bool, a: U8, b: U64) -> U64 ! {} requires a == 1 requires b == 256 {
-    let v = if flag { a } else { b }
-    100 / (v - 256)
+    let v = if flag { a } else { as_u8_wrap(b) }
+    let v64: U64 = v
+    100 / wrap_sub(v64, 256)
 }
 ";
     let rep = verify_source(
@@ -4280,11 +4281,11 @@ pub fn result_pred_pure_ok(h: Handle<U64>, a: [U64; 4]) -> U64 ! {} {
 
 pub fn if_block_shadow_untyped_const_div(flag: Bool, x: I64) -> I64 ! {} requires x == 0 {
     let CONST_K1 = if flag {
-        let t: I64 = x
-        t
+        let _u: U64 = 0
+        x
     } else {
-        let t: I64 = x
-        t
+        let _u: U64 = 0
+        x
     }
     if flag {
         let CONST_K1: U64 = 1
@@ -4294,11 +4295,11 @@ pub fn if_block_shadow_untyped_const_div(flag: Bool, x: I64) -> I64 ! {} require
 
 pub fn while_mut_untyped_const_div(flag: Bool, x: I64) -> I64 ! {} requires x == 0 {
     let CONST_K1 = if flag {
-        let t: I64 = x
-        t
+        let _u: U64 = 0
+        x
     } else {
-        let t: I64 = x
-        t
+        let _u: U64 = 0
+        x
     }
     while flag {
         CONST_K1 = 0
@@ -4320,7 +4321,8 @@ pub fn if_one_exit_i8_bitand_shift(flag: Bool, x: I8, y: I8) -> U64 ! {} {
 }
 
 pub fn if_narrow_div_u32_gt_max_div(flag: Bool, a: U8, b: U64) -> U64 ! {} requires b == 4294967296 {
-    let v = if flag { a / 2 } else { b }
+    let a64: U64 = a
+    let v = if flag { a64 / 2 } else { b }
     if v > 4294967295 {
         return 10 / 0
     }
@@ -4760,7 +4762,7 @@ pub fn caller_shadow_const_ensures_div(x: U64) -> U64 ! {} {
 }
 
 pub fn shadow_let_arg_ty_confusion_div(x: U64) -> U64 ! {} requires x > 0 {
-    let x: U8 = ret_zero_if_u8_zero(x)
+    let x: U8 = ret_zero_if_u8_zero(as_u8_wrap(x))
     100 / x
 }
 
@@ -4857,7 +4859,7 @@ fn v1_if_match_mut_forward_alias_and_const_eval_soundness() -> Result<(), String
 const FWD_Z: U64 = BIN_Z
 const BIN_Z: U64 = 1 - 1
 const U8_MAX: U8 = 255
-const U8_WRAP: U8 = U8_MAX + 1
+const U8_WRAP: U8 = wrap_add(U8_MAX, 1)
 const FWD_TWO: U64 = BIN_ONE + 1
 const BIN_ONE: U64 = 3 - 2
 const IF_NZ: U64 = if 2 > 1 { 4 } else { 0 }
@@ -5738,7 +5740,7 @@ pub struct BoxU8 {
 }
 
 pub fn safe_struct_lit_u8_trunc_cmp(k: U64) -> U64 ! {} requires k == 256 {
-    let b = BoxU8 { x: k }
+    let b = BoxU8 { x: as_u8_wrap(k) }
     if b.x == 0 {
         return 1
     }
@@ -5746,7 +5748,7 @@ pub fn safe_struct_lit_u8_trunc_cmp(k: U64) -> U64 ! {} requires k == 256 {
 }
 
 pub fn safe_arr_lit_u8_trunc_cmp(k: U64) -> U64 ! {} requires k == 256 {
-    let a: [U8; 2] = [k, 1]
+    let a: [U8; 2] = [as_u8_wrap(k), 1]
     if a[0] == 0 {
         return 1
     }
@@ -5754,7 +5756,7 @@ pub fn safe_arr_lit_u8_trunc_cmp(k: U64) -> U64 ! {} requires k == 256 {
 }
 
 pub fn safe_arr_repeat_u8_trunc_cmp(k: U64) -> U64 ! {} requires k == 256 {
-    let a: [U8; 2] = [k; 2]
+    let a: [U8; 2] = [as_u8_wrap(k); 2]
     if a[0] == 0 {
         return 1
     }
@@ -5762,7 +5764,7 @@ pub fn safe_arr_repeat_u8_trunc_cmp(k: U64) -> U64 ! {} requires k == 256 {
 }
 
 pub fn safe_untyped_arr_lit_u8_trunc_cmp(x: U8, k: U64) -> U64 ! {} requires k == 256 {
-    let a = [x, k]
+    let a = [x, as_u8_wrap(k)]
     if a[1] == 0 {
         return 1
     }
@@ -5770,17 +5772,17 @@ pub fn safe_untyped_arr_lit_u8_trunc_cmp(x: U8, k: U64) -> U64 ! {} requires k =
 }
 
 pub fn bug_struct_lit_u8_trunc_div(k: U64) -> U64 ! {} requires k == 256 {
-    let b = BoxU8 { x: k }
+    let b = BoxU8 { x: as_u8_wrap(k) }
     100 / b.x
 }
 
 pub fn bug_arr_lit_u8_trunc_div(k: U64) -> U64 ! {} requires k == 256 {
-    let a: [U8; 2] = [k, 1]
+    let a: [U8; 2] = [as_u8_wrap(k), 1]
     100 / a[0]
 }
 
 pub fn bug_arr_repeat_u8_trunc_div(k: U64) -> U64 ! {} requires k == 256 {
-    let a: [U8; 2] = [k; 2]
+    let a: [U8; 2] = [as_u8_wrap(k); 2]
     100 / a[0]
 }
 ";
@@ -5820,10 +5822,10 @@ pub fn bug_arr_repeat_u8_trunc_div(k: U64) -> U64 ! {} requires k == 256 {
 fn v1_const_if_bitnot_i8_and_narrow_div_arm_ty_soundness() -> Result<(), String> {
     let src = "\
 const C_I8: I8 = 1
-const C_U8: U8 = 4
+const C_U64: U64 = 4
 const C_BIG: U64 = 4294967296
 const C_FLAG_ZERO: U64 = if (if true { ~C_I8 } else { ~C_I8 }) < 0 { 0 } else { 1 }
-const C_VAL_ZERO: U64 = if (if false { C_U8 / 2 } else { C_BIG }) > 4294967295 { 0 } else { 1 }
+const C_VAL_ZERO: U64 = if (if false { C_U64 / 2 } else { C_BIG }) > 4294967295 { 0 } else { 1 }
 const C_SAFE_NZ: U64 = if (if true { 1 } else { 1 / 0 }) == 1 { 2 } else { 0 }
 
 pub fn bug_const_if_bitnot_i8_div(x: U64) -> U64 ! {} {
@@ -5868,22 +5870,23 @@ pub fn safe_const_if_untaken_div_zero(x: U64) -> U64 ! {} {
 fn v1_mut_ref_scalar_assign_and_compound_wrap_soundness() -> Result<(), String> {
     let src = "\
 pub fn buggy_mut_ref_u8_assign_wrap_div(x: &mut U8, k: U64) -> U64 ! {} requires k == 256 {
-    x = k
+    x = as_u8_wrap(k)
     100 / x
 }
 
 pub fn buggy_mut_ref_u8_compound_wrap_div(x: &mut U8) -> U64 ! {} requires x == 255 {
-    x += 1
+    let cur: U8 = x + 0
+    x = wrap_add(cur, 1)
     100 / x
 }
 
 pub fn buggy_mut_ref_i8_assign_wrap_div(x: &mut I8, k: I64) -> I64 ! {} requires k == 256 {
-    x = k
+    x = as_i8_wrap(k)
     100 / x
 }
 
 pub fn safe_mut_ref_u8_wrap_guard(x: &mut U8, k: U64) -> U64 ! {} requires k == 256 {
-    x = k
+    x = as_u8_wrap(k)
     if x == 256 {
         return 100 / 0
     }
@@ -5891,7 +5894,8 @@ pub fn safe_mut_ref_u8_wrap_guard(x: &mut U8, k: U64) -> U64 ! {} requires k == 
 }
 
 pub fn safe_mut_ref_u8_compound_wrap_guard(x: &mut U8) -> U64 ! {} requires x == 255 {
-    x += 1
+    let cur: U8 = x + 0
+    x = wrap_add(cur, 1)
     if x == 256 {
         return 100 / 0
     }
@@ -5926,5 +5930,154 @@ pub fn safe_mut_ref_u8_compound_wrap_guard(x: &mut U8) -> U64 ! {} requires x ==
         );
         assert_eq!(f.refuted, 0, "unexpected refutation on {name}: {f:#?}");
     }
+    Ok(())
+}
+
+#[test]
+fn v1_int_builtins_narrow_arith_width_and_i8_div_overflow_soundness() -> Result<(), String> {
+    let src = "\
+pub fn ppm_ratio_ok(diff: U64, total: U64) -> U64 ! {} requires total > 0 {
+    wrap_mul(diff, 1000000) / total
+}
+
+pub fn wrap_add_zero_div(x: U8) -> U64 ! {} requires x == 255 {
+    100 / wrap_add(x, 1)
+}
+
+pub fn wrap_sub_zero_div(x: U64) -> U64 ! {} requires x == 0 {
+    100 / wrap_add(wrap_sub(x, 1), 1)
+}
+
+pub fn wrap_mul_zero_div(x: U8) -> U64 ! {} requires x == 128 {
+    100 / wrap_mul(x, 2)
+}
+
+pub fn as_u8_wrap_zero_div(k: U64) -> U64 ! {} requires k == 256 {
+    100 / as_u8_wrap(k)
+}
+
+pub fn as_u8_wrap_exact_ok(x: U64) -> U8 ! {} requires x >= 260 && x <= 280 ensures result >= 4 && result <= 24 {
+    as_u8_wrap(x)
+}
+
+pub fn try_u8_shift_bad(x: U64) -> Option<U64> ! {} {
+    let v = try_u8(x)?
+    Some(v << 8)
+}
+
+pub fn try_u8_shift_ok(x: U64) -> Option<U64> ! {} {
+    let v = try_u8(x)?
+    Some(v << 7)
+}
+
+pub fn narrow_u8_add_shift_bad(a: U8, b: U8) -> U8 ! {} requires a < 10 && b < 10 {
+    (a + b) << 8
+}
+
+pub fn narrow_u8_div_shift_bad(a: U8) -> U8 ! {} {
+    (a / 2) << 8
+}
+
+pub fn narrow_i8_neg_shift_bad(x: I8) -> I8 ! {} requires x > -10 && x < 10 {
+    (-x) << 8
+}
+
+pub fn i8_div_min_bad(a: I8, b: I8) -> I8 ! {} requires b != 0 {
+    a / b
+}
+
+pub fn i8_rem_min_ok(a: I8, b: I8) -> I8 ! {} requires b != 0 {
+    a % b
+}
+
+pub fn i8_div_guarded_ok(a: I8, b: I8) -> I8 ! {} requires b != 0 && a > -128 {
+    a / b
+}
+
+pub fn trap_before_div_not_refuted(x: U8) -> U64 ! {} requires x == 255 {
+    let y: U8 = x + 1
+    100 / y
+}
+";
+    let rep = verify_source("v1_int_builtins.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "ppm_ratio_ok",
+        "as_u8_wrap_exact_ok",
+        "try_u8_shift_ok",
+        "i8_rem_min_ok",
+        "i8_div_guarded_ok",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected V1 to prove {name}, got {f:#?}"
+        );
+    }
+
+    for name in [
+        "wrap_add_zero_div",
+        "wrap_sub_zero_div",
+        "wrap_mul_zero_div",
+        "as_u8_wrap_zero_div",
+        "narrow_u8_add_shift_bad",
+        "narrow_u8_div_shift_bad",
+        "narrow_i8_neg_shift_bad",
+        "i8_div_min_bad",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected V1 to refute {name}, got {f:#?}"
+        );
+    }
+
+    let try_bad = rep
+        .find_fn("try_u8_shift_bad")
+        .ok_or("missing try_u8_shift_bad")?;
+    assert_eq!(
+        try_bad.verdict,
+        VerifyVerdict::Unknown,
+        "expected try_u8_shift_bad Unknown (width=8 shift by 8), got {try_bad:#?}"
+    );
+    assert!(
+        try_bad.obligations.iter().any(
+            |o| o.kind == sn_verify::ObligationKind::ShiftRange && o.detail.contains("width=8")
+        ),
+        "expected ShiftRange detail with width=8 for try_u8_shift_bad, got {try_bad:#?}"
+    );
+
+    let trap_div = rep
+        .find_fn("trap_before_div_not_refuted")
+        .ok_or("missing trap_before_div_not_refuted")?;
+    assert_ne!(
+        trap_div.verdict,
+        VerifyVerdict::Refuted,
+        "falsifier must abort on trapping x + 1 instead of producing false OBL_DIV refutation: {trap_div:#?}"
+    );
+
+    // User function shadowing `wrap_add` must not be interpreted as the integer builtin.
+    let shadow_src = "\
+fn wrap_add(a: U8, b: U8) -> U8 ! {} {
+    0
+}
+
+pub fn call_shadowed_wrap_add(x: U8) -> U64 ! {} requires x == 1 {
+    100 / wrap_add(x, 1)
+}
+";
+    let shadow_rep = verify_source("v1_shadow_builtin.sn", shadow_src, &VerifyConfig::default())
+        .map_err(|d| format!("shadow check failed: {d:?}"))?;
+    let sf = shadow_rep
+        .find_fn("call_shadowed_wrap_add")
+        .ok_or("missing call_shadowed_wrap_add")?;
+    assert_ne!(
+        sf.verdict,
+        VerifyVerdict::Proved,
+        "shadowed wrap_add must not be treated as builtin: {sf:#?}"
+    );
     Ok(())
 }

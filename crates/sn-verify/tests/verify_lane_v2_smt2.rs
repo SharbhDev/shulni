@@ -322,8 +322,8 @@ fn cli_emit_smt2_file_and_stdlib_package() -> Result<(), String> {
 #[test]
 fn qf_bv_promotes_narrow_arithmetic_to_64bit_and_avoids_literal_truncation() -> Result<(), String> {
     let src = "\
-pub fn u8_add_gt_255(x: U8) -> U64 ! {} requires x == 255 {
-    if x + 1 > 255 {
+pub fn u8_u16_add_gt_255(x: U8, y: U16) -> U64 ! {} requires x == 255 && y == 1 {
+    if x + y > 255 {
         return 10 / 0
     }
     0
@@ -336,7 +336,7 @@ pub fn u8_eq_256(x: U8) -> U64 ! {} {
     0
 }
 
-pub fn u8_neg_div(x: U8) -> I64 ! {} {
+pub fn i8_neg_div(x: I8) -> I64 ! {} {
     10 / (-x)
 }
 ";
@@ -346,12 +346,12 @@ pub fn u8_neg_div(x: U8) -> I64 ! {} {
     let add_obl = report
         .obligations
         .iter()
-        .find(|o| o.fn_name == "u8_add_gt_255" && o.kind == ObligationKind::DivZero)
-        .ok_or("missing u8_add_gt_255")?;
+        .find(|o| o.fn_name == "u8_u16_add_gt_255" && o.kind == ObligationKind::DivZero)
+        .ok_or("missing u8_u16_add_gt_255")?;
     assert_valid_smt2(&add_obl.script);
     assert!(
-        add_obl.script.contains("(_ zero_extend 56)"),
-        "expected zero_extend 56 in:\n{}",
+        add_obl.script.contains("(_ zero_extend 8)"),
+        "expected zero_extend 8 for U8 + U16 in:\n{}",
         add_obl.script
     );
     assert!(
@@ -360,8 +360,8 @@ pub fn u8_neg_div(x: U8) -> I64 ! {} {
         add_obl.script
     );
     assert!(
-        add_obl.script.contains("(_ bv255 64)"),
-        "expected 64-bit literal 255 in:\n{}",
+        add_obl.script.contains("(_ bv255 16)"),
+        "expected 16-bit literal 255 in:\n{}",
         add_obl.script
     );
 
@@ -390,17 +390,17 @@ pub fn u8_neg_div(x: U8) -> I64 ! {} {
     let neg_obl = report
         .obligations
         .iter()
-        .find(|o| o.fn_name == "u8_neg_div" && o.kind == ObligationKind::DivZero)
-        .ok_or("missing u8_neg_div")?;
+        .find(|o| o.fn_name == "i8_neg_div" && o.kind == ObligationKind::DivZero)
+        .ok_or("missing i8_neg_div")?;
     assert_valid_smt2(&neg_obl.script);
     assert!(
-        neg_obl.script.contains("(bvneg ((_ zero_extend 56) x))"),
-        "expected 64-bit bvneg of zero-extended U8 in:\n{}",
+        neg_obl.script.contains("(bvneg x)"),
+        "expected 8-bit bvneg of I8 in:\n{}",
         neg_obl.script
     );
     assert!(
-        neg_obl.script.contains("(_ bv9223372036854775808 64)"),
-        "expected 64-bit signed MIN overflow guard in:\n{}",
+        neg_obl.script.contains("(_ bv128 8)") && neg_obl.script.contains("(_ bv255 8)"),
+        "expected 8-bit signed MIN overflow guard in:\n{}",
         neg_obl.script
     );
     Ok(())
@@ -559,7 +559,7 @@ pub fn bug_if_nested_let_mixed_div(c: Bool, d: Bool, a: U8) -> U64 ! {} {
         (
             "bug_if_let_u8_div_shift",
             ObligationKind::ShiftRange,
-            Some("(declare-const s__v0 (_ BitVec 32))"),
+            Some("(declare-const s__v0 (_ BitVec 8))"),
         ),
         (
             "safe_if_let_u8_div_shift_v2",
@@ -685,7 +685,7 @@ pub fn safe_if_ite_expected_u64_no_trunc(flag: Bool, a: U8, b: U64) -> U64 ! {} 
 }
 
 pub fn bug_if_ite_untyped_u8_trunc_div(flag: Bool, a: U8, b: U64) -> U64 ! {} requires a > 0 requires b == 256 {
-    let v = if flag { a } else { b }
+    let v = if flag { a } else { as_u8_wrap(b) }
     100 / v
 }
 ";
@@ -744,7 +744,7 @@ fn emit_smt2_array_of_if_i8_add_uses_64bit_elem_and_const_array_ty() -> Result<(
     let src = "\
 const C_I8: I8 = 100
 
-pub fn buggy_arr_if_i8_add_div(flag: Bool, x: I8, y: I8) -> I64 ! {} {
+pub fn buggy_arr_if_i8_add_div(flag: Bool, x: I8, y: U8) -> I64 ! {} {
     let arr = [if flag { x + y } else { x + y }]
     if arr[0] == 200 {
         return 100 / 0
@@ -774,7 +774,7 @@ pub fn arr_const_i8_shift(s: U64) -> U64 ! {} requires s == 16 {
     assert!(
         !div.script
             .contains("(declare-const arr_elem__v0 (_ BitVec 8))"),
-        "must not narrow if-I8-add array element to 8-bit:\n{}",
+        "must not narrow if-I8-U8-add array element to 8-bit:\n{}",
         div.script
     );
 
@@ -788,6 +788,62 @@ pub fn arr_const_i8_shift(s: U64) -> U64 ! {} requires s == 16 {
         shift.script.contains("(_ bv8 64)"),
         "expected 8-bit shift width from const C_I8 array element:\n{}",
         shift.script
+    );
+    Ok(())
+}
+
+#[test]
+fn emit_smt2_int_builtins_and_i8_div_overflow() -> Result<(), String> {
+    let src = "\
+pub fn ppm_ratio(diff: U64, total: U64) -> U64 ! {} requires total > 0 {
+    wrap_mul(diff, 1000000) / total
+}
+
+pub fn wrap_u8_div(k: U64) -> U64 ! {} {
+    100 / as_u8_wrap(k)
+}
+
+pub fn i8_div_min(a: I8, b: I8) -> I8 ! {} requires b != 0 {
+    a / b
+}
+";
+    let report = emit_source_smt2("builtins_i8_div.sn", src, TargetProfile::default(), false)
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    let ppm = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "ppm_ratio" && o.kind == ObligationKind::DivZero)
+        .ok_or("missing DivZero for ppm_ratio")?;
+    assert_valid_smt2(&ppm.script);
+    assert!(
+        ppm.script.contains("(bvudiv") || ppm.script.contains("(= total (_ bv0 64))"),
+        "expected 64-bit unsigned div-zero check in:\n{}",
+        ppm.script
+    );
+
+    let wrap = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "wrap_u8_div" && o.kind == ObligationKind::DivZero)
+        .ok_or("missing DivZero for wrap_u8_div")?;
+    assert_valid_smt2(&wrap.script);
+    assert!(
+        wrap.script.contains("((_ extract 7 0) k)"),
+        "expected 8-bit extract for as_u8_wrap(k) in:\n{}",
+        wrap.script
+    );
+
+    let i8_div = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "i8_div_min" && o.kind == ObligationKind::DivZero)
+        .ok_or("missing DivZero for i8_div_min")?;
+    assert_valid_smt2(&i8_div.script);
+    assert!(
+        i8_div.script.contains("(_ bv128 8)") && i8_div.script.contains("(_ bv255 8)"),
+        "expected 8-bit MIN / -1 check in:\n{}",
+        i8_div.script
     );
     Ok(())
 }

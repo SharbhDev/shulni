@@ -1,6 +1,15 @@
 //! Deterministic bounded concrete falsifier for `Verify Lane V1`.
 
+use crate::domain::{
+    IntBuiltin, arith_int_ty, int_builtin_ret_ty, int_ty_bounds, is_int_ir_ty, is_int_literal_expr,
+    is_signed_int_ir_ty, parse_int_builtin,
+};
 use crate::scrub::scrub_secret_text;
+
+fn module_has_fn_or_extern(module: &ModuleIr, callee: &str) -> bool {
+    module.functions.iter().any(|f| f.name == callee)
+        || module.externs.iter().any(|e| e.name == callee)
+}
 use srx_sn::frontend::{AssignOp, BinOp, Expr, Stmt, UnOp};
 use srx_sn::ir::{ContractKind, FnIr, IrTy, ModuleIr};
 use std::collections::{BTreeMap, BTreeSet};
@@ -434,6 +443,22 @@ impl<'a> Interp<'a> {
         outcome
     }
 
+    fn expr_arith_ty(&self, lhs: &Expr, rhs: &Expr) -> Result<IrTy, Flow> {
+        let lt = resolve_expr_ty(&self.var_tys, &self.env, self.module, lhs).ok_or(Flow::Abort)?;
+        let rt = resolve_expr_ty(&self.var_tys, &self.env, self.module, rhs).ok_or(Flow::Abort)?;
+        let lt_u = crate::analyzer::unwrap_ref_ty(&lt);
+        let rt_u = crate::analyzer::unwrap_ref_ty(&rt);
+        if !is_int_ir_ty(lt_u) || !is_int_ir_ty(rt_u) {
+            return Err(Flow::Abort);
+        }
+        Ok(arith_int_ty(
+            lt_u,
+            is_int_literal_expr(lhs),
+            rt_u,
+            is_int_literal_expr(rhs),
+        ))
+    }
+
     fn resolve_lhs_shift_width(&self, expr: &Expr) -> Result<i128, Flow> {
         resolve_expr_ty(&self.var_tys, &self.env, self.module, expr)
             .as_ref()
@@ -466,7 +491,19 @@ impl<'a> Interp<'a> {
             | Expr::Try(..) => resolve_expr_ty(&self.var_tys, &self.env, self.module, expr)
                 .map(|t| is_signed_ir_ty(&t))
                 .ok_or(Flow::Abort),
-            Expr::Unary { op: UnOp::Neg, .. } => Ok(true),
+            Expr::Unary {
+                op: UnOp::Neg,
+                expr: inner,
+                ..
+            } => {
+                if !is_int_literal_expr(inner)
+                    && let Some(t) = resolve_expr_ty(&self.var_tys, &self.env, self.module, inner)
+                {
+                    Ok(is_signed_int_ir_ty(&t))
+                } else {
+                    Ok(true)
+                }
+            }
             Expr::Unary {
                 op: UnOp::BitNot | UnOp::Not,
                 ..
@@ -638,19 +675,58 @@ impl<'a> Interp<'a> {
                 }
                 Ok(Val::Struct(map))
             }
+            Expr::Call { callee, args, .. } => {
+                if module_has_fn_or_extern(self.module, callee) {
+                    return Err(Flow::Abort);
+                }
+                let builtin = parse_int_builtin(callee).ok_or(Flow::Abort)?;
+                if args.len() != builtin.arity() {
+                    return Err(Flow::Abort);
+                }
+                match builtin {
+                    IntBuiltin::AsWrap(t) => {
+                        let v = self.eval_expr(&args[0])?.as_i128().ok_or(Flow::Abort)?;
+                        interpret_model_int(v, &t).ok_or(Flow::Abort)
+                    }
+                    IntBuiltin::Wrap(op) => {
+                        let li = self.eval_expr(&args[0])?.as_i128().ok_or(Flow::Abort)?;
+                        let ri = self.eval_expr(&args[1])?.as_i128().ok_or(Flow::Abort)?;
+                        let w = self.expr_arith_ty(&args[0], &args[1])?;
+                        let raw = match op {
+                            BinOp::Add => li.wrapping_add(ri),
+                            BinOp::Sub => li.wrapping_sub(ri),
+                            BinOp::Mul => li.wrapping_mul(ri),
+                            _ => return Err(Flow::Abort),
+                        };
+                        interpret_model_int(raw, &w).ok_or(Flow::Abort)
+                    }
+                    IntBuiltin::Try(_) | IntBuiltin::AsFloat(_) => Err(Flow::Abort),
+                }
+            }
             Expr::Unary {
                 op, expr: inner, ..
             } => {
-                let v = self.eval_expr(inner)?;
+                let v = self.eval_expr(inner)?.as_i128().ok_or(Flow::Abort)?;
                 match op {
-                    UnOp::Not => Ok(Val::Bool(!v.as_bool().ok_or(Flow::Abort)?)),
-                    UnOp::Neg => Ok(Val::Int(wrap_64_val(
-                        v.as_i128().ok_or(Flow::Abort)?.wrapping_neg(),
-                        true,
-                    ))),
+                    UnOp::Not => Ok(Val::Bool(v == 0)),
+                    UnOp::Neg => {
+                        if !is_int_literal_expr(inner)
+                            && let Some(ty) =
+                                resolve_expr_ty(&self.var_tys, &self.env, self.module, inner)
+                            && is_signed_int_ir_ty(&ty)
+                        {
+                            let (lo, hi) = int_ty_bounds(&ty).ok_or(Flow::Abort)?;
+                            let neg = v.checked_neg().ok_or(Flow::Abort)?;
+                            if neg < lo || neg > hi {
+                                // C11 `sn_tneg_s` traps with SubUnderflow on `-MIN`.
+                                return Err(Flow::Abort);
+                            }
+                            return Ok(Val::Int(neg));
+                        }
+                        Ok(Val::Int(wrap_64_val(v.wrapping_neg(), true)))
+                    }
                     UnOp::BitNot => {
-                        let raw = v.as_i128().ok_or(Flow::Abort)?;
-                        let u = u128::from_le_bytes(raw.to_le_bytes()) as u64;
+                        let u = u128::from_le_bytes(v.to_le_bytes()) as u64;
                         Ok(Val::Int(i128::from(!u)))
                     }
                 }
@@ -677,20 +753,25 @@ impl<'a> Interp<'a> {
                 let li = lv.as_i128().ok_or(Flow::Abort)?;
                 let ri = rv.as_i128().ok_or(Flow::Abort)?;
                 match op {
-                    BinOp::Add => {
-                        let signed = self.expr_is_signed(lhs)? || self.expr_is_signed(rhs)?;
-                        Ok(Val::Int(wrap_64_val(li.wrapping_add(ri), signed)))
-                    }
-                    BinOp::Sub => {
-                        let signed = self.expr_is_signed(lhs)? || self.expr_is_signed(rhs)?;
-                        Ok(Val::Int(wrap_64_val(li.wrapping_sub(ri), signed)))
-                    }
-                    BinOp::Mul => {
-                        let signed = self.expr_is_signed(lhs)? || self.expr_is_signed(rhs)?;
-                        Ok(Val::Int(wrap_64_val(li.wrapping_mul(ri), signed)))
+                    BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                        let w = self.expr_arith_ty(lhs, rhs)?;
+                        let (lo, hi) = int_ty_bounds(&w).ok_or(Flow::Abort)?;
+                        let exact = match op {
+                            BinOp::Add => li.checked_add(ri),
+                            BinOp::Sub => li.checked_sub(ri),
+                            BinOp::Mul => li.checked_mul(ri),
+                            _ => None,
+                        }
+                        .ok_or(Flow::Abort)?;
+                        if exact < lo || exact > hi {
+                            // Trapping arithmetic stops execution before any downstream obligation.
+                            return Err(Flow::Abort);
+                        }
+                        Ok(Val::Int(exact))
                     }
                     BinOp::Div => {
-                        let signed = self.expr_is_signed(lhs)? || self.expr_is_signed(rhs)?;
+                        let w = self.expr_arith_ty(lhs, rhs)?;
+                        let signed = is_signed_int_ir_ty(&w);
                         let (dl, dr) = if signed {
                             (wrap_64_val(li, true), wrap_64_val(ri, true))
                         } else {
@@ -704,13 +785,16 @@ impl<'a> Interp<'a> {
                                 "div_by_zero".to_owned(),
                             ));
                         }
-                        if signed && dl == i128::from(i64::MIN) && dr == -1 {
-                            return Err(Flow::Fault(
-                                "OBL_DIV",
-                                span.line,
-                                span.col,
-                                "div_overflow".to_owned(),
-                            ));
+                        if signed {
+                            let (lo, _) = int_ty_bounds(&w).ok_or(Flow::Abort)?;
+                            if (dl == lo || dl == i128::from(i64::MIN)) && dr == -1 {
+                                return Err(Flow::Fault(
+                                    "OBL_DIV",
+                                    span.line,
+                                    span.col,
+                                    "div_overflow".to_owned(),
+                                ));
+                            }
                         }
                         Ok(Val::Int(dl.checked_div(dr).ok_or(Flow::Abort)?))
                     }
@@ -1026,7 +1110,9 @@ impl<'a> Interp<'a> {
                         let width = crate::analyzer::shift_bit_width(dst_ty_ref);
                         let signed = is_signed_ir_ty(dst_ty_ref) || self.expr_is_signed(value)?;
                         let cur = get_nested_mut(&mut self.env, name, fields).ok_or(Flow::Abort)?;
-                        apply_assign_bin(bop, cur, &rhs, width, signed, span.line, span.col)?
+                        apply_assign_bin(
+                            bop, cur, &rhs, dst_ty_ref, width, signed, span.line, span.col,
+                        )?
                     }
                 };
                 if let Some(ref ir_ty) = dst_ty
@@ -1097,7 +1183,17 @@ impl<'a> Interp<'a> {
                 let mut next = match op.to_bin_op() {
                     None => rhs,
                     Some(bop) => {
-                        apply_assign_bin(bop, &items[ui], &rhs, width, signed, span.line, span.col)?
+                        let elem_ty_ref = elem_ty.as_ref().ok_or(Flow::Abort)?;
+                        apply_assign_bin(
+                            bop,
+                            &items[ui],
+                            &rhs,
+                            elem_ty_ref,
+                            width,
+                            signed,
+                            span.line,
+                            span.col,
+                        )?
                     }
                 };
                 if let Some(ref ir_ty) = elem_ty
@@ -1300,7 +1396,20 @@ fn resolve_expr_ty(
             resolve_expr_ty(var_tys, env, module, value).map(|el| IrTy::Array(Box::new(el), *len))
         }
         Expr::StructLit { name, .. } => Some(IrTy::Named(name.clone())),
-        Expr::Unary { op: UnOp::Neg, .. } => Some(IrTy::I64),
+        Expr::Unary {
+            op: UnOp::Neg,
+            expr: inner,
+            ..
+        } => {
+            if !is_int_literal_expr(inner)
+                && let Some(t) = resolve_expr_ty(var_tys, env, module, inner)
+                && is_signed_int_ir_ty(&t)
+            {
+                Some(crate::analyzer::unwrap_ref_ty(&t).clone())
+            } else {
+                Some(IrTy::I64)
+            }
+        }
         Expr::Unary {
             op: UnOp::BitNot, ..
         } => Some(IrTy::U64),
@@ -1310,28 +1419,24 @@ fn resolve_expr_ty(
             ..
         } => Some(IrTy::U64),
         Expr::Bin {
-            op: op @ (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem),
+            op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
             lhs,
             rhs,
             ..
         } => {
-            let lt = resolve_expr_ty(var_tys, env, module, lhs);
-            let rt = resolve_expr_ty(var_tys, env, module, rhs);
-            if lt.as_ref().is_some_and(is_signed_ir_ty) || rt.as_ref().is_some_and(is_signed_ir_ty)
-            {
-                Some(IrTy::I64)
-            } else if lt.is_none() || rt.is_none() {
-                None
-            } else if matches!(op, BinOp::Div | BinOp::Rem)
-                && matches!(rhs.as_ref(), Expr::Int(k, _) if *k > 0 && *k <= u64::from(u32::MAX))
-                && lt
-                    .as_ref()
-                    .map(crate::analyzer::unwrap_ref_ty)
-                    .is_some_and(|t| matches!(t, IrTy::U8 | IrTy::U16 | IrTy::U32))
-            {
-                Some(IrTy::U32)
+            let lt = resolve_expr_ty(var_tys, env, module, lhs)?;
+            let rt = resolve_expr_ty(var_tys, env, module, rhs)?;
+            let lt_u = crate::analyzer::unwrap_ref_ty(&lt);
+            let rt_u = crate::analyzer::unwrap_ref_ty(&rt);
+            if is_int_ir_ty(lt_u) && is_int_ir_ty(rt_u) {
+                Some(arith_int_ty(
+                    lt_u,
+                    is_int_literal_expr(lhs),
+                    rt_u,
+                    is_int_literal_expr(rhs),
+                ))
             } else {
-                Some(IrTy::U64)
+                None
             }
         }
         Expr::Bin {
@@ -1446,7 +1551,7 @@ fn resolve_expr_ty(
             }
             acc
         }
-        Expr::Call { callee, .. } => {
+        Expr::Call { callee, args, .. } => {
             if callee == "Handle::new"
                 || callee.ends_with("::Handle::new")
                 || callee == "handle_new"
@@ -1457,18 +1562,22 @@ fn resolve_expr_ty(
             if callee == "ct_eq" {
                 return Some(IrTy::Bool);
             }
-            module
-                .functions
-                .iter()
-                .find(|f| f.name == *callee)
-                .map(|f| f.ret_ty.clone())
-                .or_else(|| {
-                    module
-                        .externs
-                        .iter()
-                        .find(|e| e.name == *callee)
-                        .map(|e| e.ret_ty.clone())
-                })
+            if let Some(f) = module.functions.iter().find(|f| f.name == *callee) {
+                return Some(f.ret_ty.clone());
+            }
+            if let Some(e) = module.externs.iter().find(|e| e.name == *callee) {
+                return Some(e.ret_ty.clone());
+            }
+            if let Some(b) = parse_int_builtin(callee)
+                && args.len() == b.arity()
+            {
+                let arg_tys: Vec<Option<IrTy>> = args
+                    .iter()
+                    .map(|a| resolve_expr_ty(var_tys, env, module, a))
+                    .collect();
+                return int_builtin_ret_ty(&b, &arg_tys, args);
+            }
+            None
         }
         Expr::Try(inner, _) => match resolve_expr_ty(var_tys, env, module, inner)? {
             IrTy::Result(ok, _) | IrTy::Option(ok) => Some(*ok),
@@ -1530,10 +1639,22 @@ fn resolve_c11_raw_ty(
             lhs,
             rhs,
             ..
-        } => unify_falsify_ir_tys(
-            resolve_c11_raw_ty(var_tys, env, module, lhs),
-            resolve_c11_raw_ty(var_tys, env, module, rhs),
-        ),
+        } => {
+            let lt = resolve_c11_raw_ty(var_tys, env, module, lhs)?;
+            let rt = resolve_c11_raw_ty(var_tys, env, module, rhs)?;
+            let lt_u = crate::analyzer::unwrap_ref_ty(&lt);
+            let rt_u = crate::analyzer::unwrap_ref_ty(&rt);
+            if is_int_ir_ty(lt_u) && is_int_ir_ty(rt_u) {
+                Some(arith_int_ty(
+                    lt_u,
+                    is_int_literal_expr(lhs),
+                    rt_u,
+                    is_int_literal_expr(rhs),
+                ))
+            } else {
+                unify_falsify_ir_tys(Some(lt), Some(rt))
+            }
+        }
         Expr::Bin {
             op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
             lhs,
@@ -1561,16 +1682,7 @@ fn resolve_arm_ty(
     let is_wide_op = matches!(
         expr,
         Expr::Bin {
-            op: BinOp::Add
-                | BinOp::Sub
-                | BinOp::Mul
-                | BinOp::Div
-                | BinOp::Rem
-                | BinOp::BitAnd
-                | BinOp::BitOr
-                | BinOp::BitXor
-                | BinOp::Shl
-                | BinOp::Shr,
+            op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
             ..
         } | Expr::Unary {
             op: UnOp::BitNot,
@@ -1589,13 +1701,6 @@ fn resolve_arm_ty(
     }
 }
 
-fn is_int_ir_ty(ty: &IrTy) -> bool {
-    matches!(
-        crate::analyzer::unwrap_ref_ty(ty),
-        IrTy::U8 | IrTy::U16 | IrTy::U32 | IrTy::U64 | IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64
-    )
-}
-
 fn is_signed_ir_ty(ty: &IrTy) -> bool {
     matches!(
         crate::analyzer::unwrap_ref_ty(ty),
@@ -1612,10 +1717,12 @@ fn wrap_64_val(v: i128, signed: bool) -> i128 {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_assign_bin(
     op: BinOp,
     lhs: &Val,
     rhs: &Val,
+    target_ty: &IrTy,
     width: i128,
     signed: bool,
     line: usize,
@@ -1624,9 +1731,20 @@ fn apply_assign_bin(
     let li = lhs.as_i128().ok_or(Flow::Abort)?;
     let ri = rhs.as_i128().ok_or(Flow::Abort)?;
     match op {
-        BinOp::Add => Ok(Val::Int(wrap_64_val(li.wrapping_add(ri), signed))),
-        BinOp::Sub => Ok(Val::Int(wrap_64_val(li.wrapping_sub(ri), signed))),
-        BinOp::Mul => Ok(Val::Int(wrap_64_val(li.wrapping_mul(ri), signed))),
+        BinOp::Add | BinOp::Sub | BinOp::Mul => {
+            let (lo, hi) = int_ty_bounds(target_ty).ok_or(Flow::Abort)?;
+            let exact = match op {
+                BinOp::Add => li.checked_add(ri),
+                BinOp::Sub => li.checked_sub(ri),
+                BinOp::Mul => li.checked_mul(ri),
+                _ => None,
+            }
+            .ok_or(Flow::Abort)?;
+            if exact < lo || exact > hi {
+                return Err(Flow::Abort);
+            }
+            Ok(Val::Int(exact))
+        }
         BinOp::Div => {
             let (dl, dr) = if signed {
                 (wrap_64_val(li, true), wrap_64_val(ri, true))
@@ -1636,8 +1754,11 @@ fn apply_assign_bin(
             if dr == 0 {
                 return Err(Flow::Fault("OBL_DIV", line, col, "div_by_zero".to_owned()));
             }
-            if signed && dl == i128::from(i64::MIN) && dr == -1 {
-                return Err(Flow::Fault("OBL_DIV", line, col, "div_overflow".to_owned()));
+            if signed {
+                let lo = int_ty_bounds(target_ty).map_or(i128::from(i64::MIN), |(l, _)| l);
+                if (dl == lo || dl == i128::from(i64::MIN)) && dr == -1 {
+                    return Err(Flow::Fault("OBL_DIV", line, col, "div_overflow".to_owned()));
+                }
             }
             Ok(Val::Int(dl.checked_div(dr).ok_or(Flow::Abort)?))
         }

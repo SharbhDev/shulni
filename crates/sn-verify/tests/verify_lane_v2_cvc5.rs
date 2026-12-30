@@ -507,7 +507,8 @@ pub fn xor_trap(x: U32) -> U32 ! {} {
 }
 
 pub fn u8_add_gt_255(x: U8) -> U64 ! {} requires x == 255 {
-    if x + 1 > 255 {
+    let x64: U64 = x
+    if x64 + 1 > 255 {
         return 10 / 0
     }
     0
@@ -1186,27 +1187,27 @@ pub fn signed_array_elem_add_div(a: [I64; 4]) -> I64 ! {} {
 }
 
 pub fn u64_max_mul_wrap_div() -> U64 ! {} {
-    let m: U64 = 18446744073709551615 * 18446744073709551615
-    100 / (m - 1)
+    let m: U64 = wrap_mul(18446744073709551615, 18446744073709551615)
+    100 / wrap_sub(m, 1)
 }
 
 pub fn mixed_u64_i64_div_zero(u: U64, s: I64) -> I64 ! {} {
     if u >= 10 && s == 2 {
-        return 100 / (u / s)
+        return 100 / (as_i64_wrap(u) / s)
     }
     0
 }
 
 pub fn mixed_u64_div_neg_one_min(u: U64, s: I64) -> I64 ! {} {
     if s == -1 {
-        return u / s
+        return as_i64_wrap(u) / s
     }
     0
 }
 
 pub fn mixed_i64_min_div_u64_max(s: I64, u: U64) -> I64 ! {} {
     if u > 0 {
-        return s / u
+        return s / as_i64_wrap(u)
     }
     0
 }
@@ -1746,7 +1747,7 @@ pub fn mut_param_ensures_bug(x: U64) -> U64 ! {} requires x == 1 ensures result 
 
     let unk_src = "\
 pub fn if_unknown_let_for_oob(flag: Bool, a: [U64; 5]) -> U64 ! {} {
-    for i in (if flag { let t: I64 = -5; t } else { 0 })..5 {
+    for i in (if flag { let _u: U64 = 0; -5 } else { 0 })..5 {
         return a[i]
     }
     0
@@ -2176,7 +2177,7 @@ fn set_box_10(b: &mut BoxVal) -> U32 ! {} {
 }
 
 pub fn mixed_u64_add_neg1_lt_div(x: U64, y: I64, d: U64) -> U64 ! {} requires x == 18446744073709551615 && y == 0 {
-    if (x + (-1)) < y {
+    if wrap_add(as_i64_wrap(x), -1) < y {
         return 1 / d
     }
     0
@@ -3082,7 +3083,7 @@ fn v2_live_solver_if_match_mut_forward_alias_and_const_eval_soundness() -> Resul
 const FWD_Z: U64 = BIN_Z
 const BIN_Z: U64 = 1 - 1
 const U8_MAX: U8 = 255
-const U8_WRAP: U8 = U8_MAX + 1
+const U8_WRAP: U8 = wrap_add(U8_MAX, 1)
 const FWD_TWO: U64 = BIN_ONE + 1
 const BIN_ONE: U64 = 3 - 2
 const IF_NZ: U64 = if 2 > 1 { 4 } else { 0 }
@@ -3915,7 +3916,7 @@ pub fn safe_if_let_u8_div_shift_v2(flag: Bool, a: U8, k: U64) -> U64 ! {} {
     } else {
         0
     }
-    s << (k & 31)
+    s << (k & 7)
 }
 
 pub fn safe_if_nested_let_mixed_shift_v2(c: Bool, d: Bool, a: U8, k: U64) -> U64 ! {} {
@@ -4044,10 +4045,10 @@ fn v2_live_solver_const_if_arm_ty_and_pure_if_ite_soundness() -> Result<(), Stri
     };
     let src = "\
 const C_I8: I8 = 1
-const C_U8: U8 = 4
+const C_U64: U64 = 4
 const C_BIG: U64 = 4294967296
 const C_FLAG_ZERO: U64 = if (if true { ~C_I8 } else { ~C_I8 }) < 0 { 0 } else { 1 }
-const C_VAL_ZERO: U64 = if (if false { C_U8 / 2 } else { C_BIG }) > 4294967295 { 0 } else { 1 }
+const C_VAL_ZERO: U64 = if (if false { C_U64 / 2 } else { C_BIG }) > 4294967295 { 0 } else { 1 }
 
 pub fn bug_const_if_bitnot_i8_div(x: U64) -> U64 ! {} {
     x / C_FLAG_ZERO
@@ -4058,7 +4059,7 @@ pub fn bug_const_if_narrow_div_u32_gt_max_div(x: U64) -> U64 ! {} {
 }
 
 pub fn bug_if_ite_untyped_u8_trunc_div(flag: Bool, a: U8, b: U64) -> U64 ! {} requires a > 0 requires b == 256 {
-    let v = if flag { a } else { b }
+    let v = if flag { a } else { as_u8_wrap(b) }
     100 / v
 }
 
@@ -4124,7 +4125,7 @@ fn v2_live_solver_arr_if_i8_add_and_mut_ref_wrap_soundness() -> Result<(), Strin
         ..VerifyConfig::default()
     };
     let src = "\
-pub fn buggy_arr_if_i8_add_div(flag: Bool, x: I8, y: I8) -> I64 ! {} {
+pub fn buggy_arr_if_i8_add_div(flag: Bool, x: I8, y: U8) -> I64 ! {} {
     let arr = [if flag { x + y } else { x + y }]
     if arr[0] == 200 {
         return 100 / 0
@@ -4138,7 +4139,7 @@ pub fn safe_arr_if_i8_shift(flag: Bool, x: I8, y: I8, s: U64) -> U64 ! {} requir
 }
 
 pub fn buggy_mut_ref_u8_assign_if_wrap_div(x: &mut U8, k: U64, flag: Bool) -> U64 ! {} requires k > 4096 && k < 10000 && (k & 255) == 0 && flag {
-    x = if flag { k } else { 1 }
+    x = if flag { as_u8_wrap(k) } else { 1 }
     100 / x
 }
 ";
@@ -4182,5 +4183,54 @@ pub fn buggy_mut_ref_u8_assign_if_wrap_div(x: &mut U8, k: U64, flag: Bool) -> U6
         VerifyVerdict::Refuted,
         "expected V2 to refute buggy_mut_ref_u8_assign_if_wrap_div, got {mut_ref_v2:#?}"
     );
+    Ok(())
+}
+
+#[test]
+fn v2_live_solver_int_builtins_and_i8_div_overflow_soundness() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let src = "\
+pub fn ppm_ratio_ok(diff: U64, total: U64) -> U64 ! {} requires total > 0 {
+    wrap_mul(diff, 1000000) / total
+}
+
+pub fn i8_div_min_bad(a: I8, b: I8) -> I8 ! {} requires b != 0 {
+    a / b
+}
+
+pub fn i8_rem_min_ok(a: I8, b: I8) -> I8 ! {} requires b != 0 {
+    a % b
+}
+
+pub fn as_u8_wrap_zero_div(k: U64) -> U64 ! {} requires k > 4096 && k < 10000 && (k & 255) == 0 {
+    100 / as_u8_wrap(k)
+}
+";
+    let rep = verify_source("v2_int_builtins.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+
+    for name in ["ppm_ratio_ok", "i8_rem_min_ok"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected V2 to prove {name}, got {f:#?}"
+        );
+    }
+
+    for name in ["i8_div_min_bad", "as_u8_wrap_zero_div"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected V2 to refute {name}, got {f:#?}"
+        );
+    }
     Ok(())
 }

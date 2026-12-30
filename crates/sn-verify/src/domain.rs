@@ -228,6 +228,238 @@ impl Interval {
     }
 }
 
+/// Integer builtins mirroring `crates/srx-sn/src/backend_common.rs`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum IntBuiltin {
+    /// `wrap_add`, `wrap_sub`, `wrap_mul`: modular arithmetic at the operand type.
+    Wrap(BinOp),
+    /// `as_<int>_wrap(x)`: modular conversion to the integer type.
+    AsWrap(IrTy),
+    /// `try_<int>(x) -> Option<T>`: checked conversion to the integer type.
+    Try(IrTy),
+    /// `as_f32(x)`, `as_f64(x)`: explicit rounding integer-to-float conversion.
+    AsFloat(IrTy),
+}
+
+impl IntBuiltin {
+    /// Number of arguments accepted by this integer builtin.
+    pub(crate) const fn arity(&self) -> usize {
+        match self {
+            Self::Wrap(_) => 2,
+            Self::AsWrap(_) | Self::Try(_) | Self::AsFloat(_) => 1,
+        }
+    }
+}
+
+fn int_ty_from_suffix(s: &str) -> Option<IrTy> {
+    Some(match s {
+        "u8" => IrTy::U8,
+        "u16" => IrTy::U16,
+        "u32" => IrTy::U32,
+        "u64" => IrTy::U64,
+        "i8" => IrTy::I8,
+        "i16" => IrTy::I16,
+        "i32" => IrTy::I32,
+        "i64" => IrTy::I64,
+        _ => return None,
+    })
+}
+
+pub(crate) fn parse_int_builtin(callee: &str) -> Option<IntBuiltin> {
+    match callee {
+        "wrap_add" => return Some(IntBuiltin::Wrap(BinOp::Add)),
+        "wrap_sub" => return Some(IntBuiltin::Wrap(BinOp::Sub)),
+        "wrap_mul" => return Some(IntBuiltin::Wrap(BinOp::Mul)),
+        "as_f32" => return Some(IntBuiltin::AsFloat(IrTy::F32)),
+        "as_f64" => return Some(IntBuiltin::AsFloat(IrTy::F64)),
+        _ => {}
+    }
+    if let Some(rest) = callee.strip_prefix("as_")
+        && let Some(sfx) = rest.strip_suffix("_wrap")
+    {
+        return int_ty_from_suffix(sfx).map(IntBuiltin::AsWrap);
+    }
+    callee
+        .strip_prefix("try_")
+        .and_then(int_ty_from_suffix)
+        .map(IntBuiltin::Try)
+}
+
+pub(crate) fn strip_ref_ty(mut ty: &IrTy) -> &IrTy {
+    while let IrTy::Ref { inner, .. } = ty {
+        ty = inner.as_ref();
+    }
+    ty
+}
+
+pub(crate) fn is_int_ir_ty(ty: &IrTy) -> bool {
+    matches!(
+        strip_ref_ty(ty),
+        IrTy::U8 | IrTy::U16 | IrTy::U32 | IrTy::U64 | IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64
+    )
+}
+
+pub(crate) fn is_signed_int_ir_ty(ty: &IrTy) -> bool {
+    matches!(
+        strip_ref_ty(ty),
+        IrTy::I8 | IrTy::I16 | IrTy::I32 | IrTy::I64
+    )
+}
+
+pub(crate) fn int_ty_bounds(ty: &IrTy) -> Option<(i128, i128)> {
+    Some(match strip_ref_ty(ty) {
+        IrTy::U8 => (0, i128::from(u8::MAX)),
+        IrTy::U16 => (0, i128::from(u16::MAX)),
+        IrTy::U32 => (0, i128::from(u32::MAX)),
+        IrTy::U64 => (0, i128::from(u64::MAX)),
+        IrTy::I8 => (i128::from(i8::MIN), i128::from(i8::MAX)),
+        IrTy::I16 => (i128::from(i16::MIN), i128::from(i16::MAX)),
+        IrTy::I32 => (i128::from(i32::MIN), i128::from(i32::MAX)),
+        IrTy::I64 => (i128::from(i64::MIN), i128::from(i64::MAX)),
+        _ => return None,
+    })
+}
+
+pub(crate) fn int_lossless(from: &IrTy, to: &IrTy) -> bool {
+    let (Some((flo, fhi)), Some((tlo, thi))) = (int_ty_bounds(from), int_ty_bounds(to)) else {
+        return false;
+    };
+    flo >= tlo && fhi <= thi
+}
+
+pub(crate) fn int_join_ty(a: &IrTy, b: &IrTy) -> IrTy {
+    if int_lossless(a, b) {
+        return strip_ref_ty(b).clone();
+    }
+    if int_lossless(b, a) {
+        return strip_ref_ty(a).clone();
+    }
+    for cand in [IrTy::I16, IrTy::I32, IrTy::I64] {
+        if int_lossless(a, &cand) && int_lossless(b, &cand) {
+            return cand;
+        }
+    }
+    IrTy::I64
+}
+
+pub(crate) fn is_int_literal_expr(e: &Expr) -> bool {
+    match e {
+        Expr::Int(..) => true,
+        Expr::Unary {
+            op: UnOp::Neg | UnOp::BitNot,
+            expr,
+            ..
+        } => is_int_literal_expr(expr),
+        Expr::Bin { op, lhs, rhs, .. } => {
+            matches!(
+                op,
+                BinOp::Add
+                    | BinOp::Sub
+                    | BinOp::Mul
+                    | BinOp::Div
+                    | BinOp::Rem
+                    | BinOp::BitAnd
+                    | BinOp::BitOr
+                    | BinOp::BitXor
+                    | BinOp::Shl
+                    | BinOp::Shr
+            ) && is_int_literal_expr(lhs)
+                && is_int_literal_expr(rhs)
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn arith_int_ty(lhs: &IrTy, lhs_lit: bool, rhs: &IrTy, rhs_lit: bool) -> IrTy {
+    let lhs = strip_ref_ty(lhs);
+    let rhs = strip_ref_ty(rhs);
+    let (li, ri) = (is_int_ir_ty(lhs), is_int_ir_ty(rhs));
+    match (li, ri) {
+        (true, true) => match (lhs_lit, rhs_lit) {
+            (true, true) => {
+                if is_signed_int_ir_ty(lhs) || is_signed_int_ir_ty(rhs) {
+                    IrTy::I64
+                } else {
+                    IrTy::U64
+                }
+            }
+            (true, false) => rhs.clone(),
+            (false, true) => lhs.clone(),
+            (false, false) => int_join_ty(lhs, rhs),
+        },
+        (true, false) if lhs_lit => rhs.clone(),
+        (false, true) if rhs_lit => lhs.clone(),
+        (true, false) => lhs.clone(),
+        (false, true) => rhs.clone(),
+        (false, false) => lhs.clone(),
+    }
+}
+
+pub(crate) fn int_builtin_ret_ty(
+    b: &IntBuiltin,
+    arg_tys: &[Option<IrTy>],
+    args: &[Expr],
+) -> Option<IrTy> {
+    match b {
+        IntBuiltin::Wrap(_) => {
+            if args.len() != 2 || arg_tys.len() != 2 {
+                return None;
+            }
+            let lt = strip_ref_ty(arg_tys[0].as_ref()?);
+            let rt = strip_ref_ty(arg_tys[1].as_ref()?);
+            if !is_int_ir_ty(lt) || !is_int_ir_ty(rt) {
+                return None;
+            }
+            Some(arith_int_ty(
+                lt,
+                is_int_literal_expr(&args[0]),
+                rt,
+                is_int_literal_expr(&args[1]),
+            ))
+        }
+        IntBuiltin::AsWrap(t) | IntBuiltin::AsFloat(t) => Some(t.clone()),
+        IntBuiltin::Try(t) => Some(IrTy::Option(Box::new(t.clone()))),
+    }
+}
+
+pub(crate) fn wrap_interval_to_ty(iv: Interval, ty: &IrTy) -> Option<(Interval, bool)> {
+    let inner = strip_ref_ty(ty);
+    let ty_iv = Interval::from_ir_ty(inner)?;
+    if !iv.is_empty() && iv.lo >= ty_iv.lo && iv.hi <= ty_iv.hi {
+        return Some((iv, true));
+    }
+    if iv.is_empty() || matches!(inner, IrTy::Bool) {
+        return Some((ty_iv, false));
+    }
+    let modulus = ty_iv.hi.checked_sub(ty_iv.lo)?.checked_add(1)?;
+    if iv.hi.checked_sub(iv.lo)? < modulus
+        && let (Some(lo_off), Some(hi_off)) =
+            (iv.lo.checked_sub(ty_iv.lo), iv.hi.checked_sub(ty_iv.lo))
+        && let (Some(w_lo), Some(w_hi)) = (
+            ty_iv.lo.checked_add(lo_off.rem_euclid(modulus)),
+            ty_iv.lo.checked_add(hi_off.rem_euclid(modulus)),
+        )
+        && w_lo <= w_hi
+    {
+        return Some((Interval::new(w_lo, w_hi), false));
+    }
+    Some((ty_iv, false))
+}
+
+pub(crate) fn ir_ty_from_bounds(iv: Interval) -> Option<IrTy> {
+    Some(match (iv.lo, iv.hi) {
+        (0, hi) if hi == i128::from(u8::MAX) => IrTy::U8,
+        (0, hi) if hi == i128::from(u16::MAX) => IrTy::U16,
+        (0, hi) if hi == i128::from(u32::MAX) => IrTy::U32,
+        (0, hi) if hi == i128::from(u64::MAX) => IrTy::U64,
+        (lo, hi) if lo == i128::from(i8::MIN) && hi == i128::from(i8::MAX) => IrTy::I8,
+        (lo, hi) if lo == i128::from(i16::MIN) && hi == i128::from(i16::MAX) => IrTy::I16,
+        (lo, hi) if lo == i128::from(i32::MIN) && hi == i128::from(i32::MAX) => IrTy::I32,
+        (lo, hi) if lo == i128::from(i64::MIN) && hi == i128::from(i64::MAX) => IrTy::I64,
+        _ => return None,
+    })
+}
+
 /// Optional exact linear alias tracked for local `let` bindings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinearForm {
@@ -252,6 +484,8 @@ pub struct RelEnv {
     pub exact_exprs: BTreeMap<String, LinearForm>,
     /// `res_var -> [(target_path, iv)]` holding whenever `res_var` is `Ok(...)`.
     pub result_ok_facts: BTreeMap<String, Vec<(String, Interval)>>,
+    /// Integer builtin names shadowed by user functions or externs in the module.
+    pub shadowed_builtins: BTreeSet<String>,
 }
 
 impl RelEnv {
@@ -586,6 +820,11 @@ impl RelEnv {
                 result_ok_facts.insert(k.clone(), f1.clone());
             }
         }
+        let shadowed_builtins: BTreeSet<String> = self
+            .shadowed_builtins
+            .union(&other.shadowed_builtins)
+            .cloned()
+            .collect();
         Self {
             unreachable: false,
             vars,
@@ -596,6 +835,7 @@ impl RelEnv {
             sum_upper,
             exact_exprs,
             result_ok_facts,
+            shadowed_builtins,
         }
     }
 
@@ -795,7 +1035,115 @@ impl RelEnv {
                 }
                 (iv, form)
             }
+            Expr::Call { callee, args, .. }
+                if !self.shadowed_builtins.contains(callee)
+                    && parse_int_builtin(callee).is_some_and(|b| args.len() == b.arity()) =>
+            {
+                let Some(builtin) = parse_int_builtin(callee) else {
+                    return (Interval::top(), None);
+                };
+                match builtin {
+                    IntBuiltin::AsWrap(t) => {
+                        let (arg_iv, _) = self.eval_interval(&args[0], consts);
+                        let wrapped =
+                            wrap_interval_to_ty(arg_iv, &t).map_or_else(Interval::top, |(w, _)| w);
+                        (wrapped, None)
+                    }
+                    IntBuiltin::Wrap(op) => {
+                        let (li, _) = self.eval_interval(&args[0], consts);
+                        let (ri, _) = self.eval_interval(&args[1], consts);
+                        let Some(w_ty) = self.expr_int_ty(expr, consts) else {
+                            return (Interval::top(), None);
+                        };
+                        let raw = match op {
+                            BinOp::Add => li.iv_add(ri),
+                            BinOp::Sub => li.iv_sub(ri),
+                            BinOp::Mul => li.iv_mul(ri),
+                            _ => return (Interval::top(), None),
+                        };
+                        let wrapped =
+                            wrap_interval_to_ty(raw, &w_ty).map_or_else(Interval::top, |(w, _)| w);
+                        (wrapped, None)
+                    }
+                    IntBuiltin::Try(_) | IntBuiltin::AsFloat(_) => (Interval::top(), None),
+                }
+            }
             _ => (Interval::top(), None),
+        }
+    }
+
+    fn expr_int_ty(&self, expr: &Expr, consts: &BTreeMap<String, i128>) -> Option<IrTy> {
+        match expr {
+            Expr::Int(_, _) => Some(IrTy::U64),
+            Expr::Ident(n, _) => {
+                if let Some(&b) = self.ty_bounds.get(n) {
+                    ir_ty_from_bounds(b)
+                } else if self.vars.contains_key(n) {
+                    None
+                } else if let Some(&b) = self.const_ty_bounds.get(n) {
+                    ir_ty_from_bounds(b)
+                } else {
+                    consts
+                        .get(n)
+                        .map(|&v| if v < 0 { IrTy::I64 } else { IrTy::U64 })
+                }
+            }
+            Expr::Field { .. } => expr_to_path(expr)
+                .and_then(|p| self.ty_bounds.get(&p).copied())
+                .and_then(ir_ty_from_bounds),
+            Expr::Unary {
+                op: UnOp::Neg,
+                expr: inner,
+                ..
+            } => {
+                if !is_int_literal_expr(inner)
+                    && let Some(t) = self.expr_int_ty(inner, consts)
+                    && is_signed_int_ir_ty(&t)
+                {
+                    Some(t)
+                } else {
+                    Some(IrTy::I64)
+                }
+            }
+            Expr::Unary {
+                op: UnOp::BitNot, ..
+            } => Some(IrTy::U64),
+            Expr::Bin {
+                op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem,
+                lhs,
+                rhs,
+                ..
+            } => {
+                let lt = self.expr_int_ty(lhs, consts)?;
+                let rt = self.expr_int_ty(rhs, consts)?;
+                Some(arith_int_ty(
+                    &lt,
+                    is_int_literal_expr(lhs),
+                    &rt,
+                    is_int_literal_expr(rhs),
+                ))
+            }
+            Expr::Call { callee, args, .. } if !self.shadowed_builtins.contains(callee) => {
+                let b = parse_int_builtin(callee)?;
+                if args.len() != b.arity() {
+                    return None;
+                }
+                match b {
+                    IntBuiltin::AsWrap(t) => Some(t),
+                    IntBuiltin::Wrap(_) => {
+                        let lt = self.expr_int_ty(&args[0], consts)?;
+                        let rt = self.expr_int_ty(&args[1], consts)?;
+                        Some(arith_int_ty(
+                            &lt,
+                            is_int_literal_expr(&args[0]),
+                            &rt,
+                            is_int_literal_expr(&args[1]),
+                        ))
+                    }
+                    IntBuiltin::Try(_) | IntBuiltin::AsFloat(_) => None,
+                }
+            }
+            _ => None,
         }
     }
 
@@ -911,6 +1259,20 @@ impl RelEnv {
                 self.expr_signedness(lhs, consts),
                 self.expr_signedness(rhs, consts),
             ),
+            Expr::Call { callee, args, .. } if !self.shadowed_builtins.contains(callee) => {
+                let b = parse_int_builtin(callee)?;
+                if args.len() != b.arity() {
+                    return None;
+                }
+                match b {
+                    IntBuiltin::AsWrap(t) => Some(is_signed_int_ir_ty(&t)),
+                    IntBuiltin::Wrap(_) => combine_signedness(
+                        self.expr_signedness(&args[0], consts),
+                        self.expr_signedness(&args[1], consts),
+                    ),
+                    IntBuiltin::Try(_) | IntBuiltin::AsFloat(_) => None,
+                }
+            }
             _ => None,
         }
     }
