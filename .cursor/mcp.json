@@ -2,8 +2,8 @@
   "mcpServers": {
     "srx-sn": {
       "type": "stdio",
-      "command": "cargo",
-      "args": ["run", "--quiet", "-p", "srx-sn", "--", "mcp"]
+      "command": "sh",
+      "args": ["-c", "if [ -x \"$HOME/.local/bin/srx-sn\" ]; then exec \"$HOME/.local/bin/srx-sn\" mcp; fi; CARGO_TARGET_DIR=\"${SRX_STATE_ROOT:-$HOME/.local/state/srx}/tools-target/shulni\" exec cargo run --quiet -p srx-sn -- mcp"]
     }
   }
 }

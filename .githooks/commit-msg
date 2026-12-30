@@ -1,4 +1,8 @@
 #!/bin/sh
 set -eu
+if [ -x "$HOME/.local/bin/sn-xtask" ]; then
+  exec "$HOME/.local/bin/sn-xtask" hook commit-msg "$@"
+fi
 export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${SRX_STATE_ROOT:-$HOME/.local/state/srx}/tools-target/shulni}"
 exec cargo xtask hook commit-msg "$@"

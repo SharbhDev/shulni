@@ -3,7 +3,7 @@
     "PreToolUse": [
       {
         "matcher": "Bash|Write|Edit",
-        "hooks": [{"type": "command", "command": "cargo xtask hook pre-tool"}]
+        "hooks": [{"type": "command", "command": "if [ -x \"$HOME/.local/bin/srx-flow\" ]; then exec \"$HOME/.local/bin/srx-flow\" hook-guard --runtime claude; fi; CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:-${SRX_STATE_ROOT:-$HOME/.local/state/srx}/tools-target/shulni}\" exec cargo xtask hook pre-tool"}]
       }
     ]
   }

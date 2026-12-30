@@ -1,11 +1,30 @@
 //! Delegates static website verification to standalone `crates/sn-site`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+fn shared_tools_target_dir() -> PathBuf {
+    if let Some(explicit) = std::env::var_os("CARGO_TARGET_DIR")
+        && !explicit.is_empty()
+    {
+        return PathBuf::from(explicit);
+    }
+    let state_root = std::env::var_os("SRX_STATE_ROOT")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(|h| PathBuf::from(h).join(".local").join("state").join("srx"))
+        })
+        .unwrap_or_else(|| PathBuf::from(".srx-state"));
+    state_root.join("tools-target").join("shulni")
+}
 
 pub fn check(repo_root: &Path) -> Result<(), String> {
     let status = Command::new("cargo")
         .current_dir(repo_root)
+        .env("CARGO_TARGET_DIR", shared_tools_target_dir())
         .args([
             "run",
             "--release",
@@ -90,6 +109,7 @@ pub fn sync(repo_root: &Path, args: &[String]) -> Result<(), String> {
             ] {
                 let status = Command::new("cargo")
                     .current_dir(repo_root)
+                    .env("CARGO_TARGET_DIR", shared_tools_target_dir())
                     .args([
                         "run",
                         "--release",

@@ -538,23 +538,23 @@ fn load_hand_authored_skills(
 }
 
 fn claude_settings_json() -> &'static str {
-    "{\n  \"hooks\": {\n    \"PreToolUse\": [\n      {\n        \"matcher\": \"Bash|Write|Edit\",\n        \"hooks\": [{\"type\": \"command\", \"command\": \"cargo xtask hook pre-tool\"}]\n      }\n    ]\n  }\n}\n"
+    "{\n  \"hooks\": {\n    \"PreToolUse\": [\n      {\n        \"matcher\": \"Bash|Write|Edit\",\n        \"hooks\": [{\"type\": \"command\", \"command\": \"if [ -x \\\"$HOME/.local/bin/srx-flow\\\" ]; then exec \\\"$HOME/.local/bin/srx-flow\\\" hook-guard --runtime claude; fi; CARGO_TARGET_DIR=\\\"${CARGO_TARGET_DIR:-${SRX_STATE_ROOT:-$HOME/.local/state/srx}/tools-target/shulni}\\\" exec cargo xtask hook pre-tool\"}]\n      }\n    ]\n  }\n}\n"
 }
 
 fn gemini_settings_json() -> &'static str {
-    "{\n  \"hooks\": {\n    \"PreToolUse\": [\n      {\n        \"matcher\": \"run_command|write_file|edit_file\",\n        \"hooks\": [{\"type\": \"command\", \"command\": \"cargo xtask hook pre-tool\"}]\n      }\n    ]\n  }\n}\n"
+    "{\n  \"hooks\": {\n    \"PreToolUse\": [\n      {\n        \"matcher\": \"run_command|write_file|edit_file\",\n        \"hooks\": [{\"type\": \"command\", \"command\": \"if [ -x \\\"$HOME/.local/bin/srx-flow\\\" ]; then exec \\\"$HOME/.local/bin/srx-flow\\\" hook-guard --runtime gemini; fi; CARGO_TARGET_DIR=\\\"${CARGO_TARGET_DIR:-${SRX_STATE_ROOT:-$HOME/.local/state/srx}/tools-target/shulni}\\\" exec cargo xtask hook pre-tool\"}]\n      }\n    ]\n  }\n}\n"
 }
 
 fn codex_hooks_json() -> &'static str {
-    "{\n  \"hooks\": {\n    \"PreToolUse\": [{\"command\": \"cargo xtask hook pre-tool\"}]\n  }\n}\n"
+    "{\n  \"hooks\": {\n    \"PreToolUse\": [{\"command\": \"if [ -x \\\"$HOME/.local/bin/srx-flow\\\" ]; then exec \\\"$HOME/.local/bin/srx-flow\\\" hook-guard --runtime codex; fi; CARGO_TARGET_DIR=\\\"${CARGO_TARGET_DIR:-${SRX_STATE_ROOT:-$HOME/.local/state/srx}/tools-target/shulni}\\\" exec cargo xtask hook pre-tool\"}]\n  }\n}\n"
 }
 
 fn cursor_hooks_json() -> &'static str {
-    "{\n  \"version\": 1,\n  \"hooks\": {\n    \"preToolUse\": [{\"command\": \"cargo xtask hook pre-tool\"}]\n  }\n}\n"
+    "{\n  \"version\": 1,\n  \"hooks\": {\n    \"preToolUse\": [{\"command\": \"if [ -x \\\"$HOME/.local/bin/srx-flow\\\" ]; then exec \\\"$HOME/.local/bin/srx-flow\\\" hook-guard --runtime cursor; fi; CARGO_TARGET_DIR=\\\"${CARGO_TARGET_DIR:-${SRX_STATE_ROOT:-$HOME/.local/state/srx}/tools-target/shulni}\\\" exec cargo xtask hook pre-tool\"}]\n  }\n}\n"
 }
 
 fn grok_hooks_json() -> &'static str {
-    "{\n  \"hooks\": {\n    \"PreToolUse\": [\n      {\n        \"hooks\": [{\"type\": \"command\", \"command\": \"cargo xtask hook pre-tool\", \"timeout\": 30}]\n      }\n    ]\n  }\n}\n"
+    "{\n  \"hooks\": {\n    \"PreToolUse\": [\n      {\n        \"hooks\": [{\"type\": \"command\", \"command\": \"if [ -x \\\"$HOME/.local/bin/srx-flow\\\" ]; then exec \\\"$HOME/.local/bin/srx-flow\\\" hook-guard --runtime grok; fi; CARGO_TARGET_DIR=\\\"${CARGO_TARGET_DIR:-${SRX_STATE_ROOT:-$HOME/.local/state/srx}/tools-target/shulni}\\\" exec cargo xtask hook pre-tool\", \"timeout\": 30}]\n      }\n    ]\n  }\n}\n"
 }
 
 /// Build the complete deterministic projection map `(relative_path, expected_content)`.
@@ -865,7 +865,7 @@ mod tests {
             let content = fs::read_to_string(dir.join(cfg_rel));
             assert!(
                 content.is_ok_and(
-                    |s| s.contains("cargo xtask hook pre-tool") && !s.contains("srx-flow")
+                    |s| s.contains("srx-flow") && s.contains("cargo xtask hook pre-tool")
                 ),
                 "unexpected hook config in {cfg_rel}"
             );

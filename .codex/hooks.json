@@ -1,5 +1,5 @@
 {
   "hooks": {
-    "PreToolUse": [{"command": "cargo xtask hook pre-tool"}]
+    "PreToolUse": [{"command": "if [ -x \"$HOME/.local/bin/srx-flow\" ]; then exec \"$HOME/.local/bin/srx-flow\" hook-guard --runtime codex; fi; CARGO_TARGET_DIR=\"${CARGO_TARGET_DIR:-${SRX_STATE_ROOT:-$HOME/.local/state/srx}/tools-target/shulni}\" exec cargo xtask hook pre-tool"}]
   }
 }

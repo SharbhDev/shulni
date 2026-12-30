@@ -7,16 +7,16 @@ use crate::sha256::sha256_hex;
 
 /// Locked SHA-256 of `agents_core.rs`.
 pub const EXPECTED_AGENTS_CORE_SHA256: &str =
-    "d96c3fd88b32576699396170b7bdaf827db0d435fc16eb24000bf33eea446158";
+    "27a52e6416b0f8c30b998f43eef15de59f5a064f34207e2b163d6fd4c77b1854";
 
 const CONFIG: RepoConfig = RepoConfig {
     rule_stem: "shulni",
     cursor_desc: "Canonical Shulni workspace rules",
 };
 
-const GROK_MCP_TOML: &str = "[mcp_servers.srx-sn]\ncommand = \"cargo\"\nargs = [\"run\", \"--quiet\", \"-p\", \"srx-sn\", \"--\", \"mcp\"]\nenabled = true\nstartup_timeout_sec = 120\n";
+const GROK_MCP_TOML: &str = "[mcp_servers.srx-sn]\ncommand = \"sh\"\nargs = [\"-c\", \"if [ -x \\\"$HOME/.local/bin/srx-sn\\\" ]; then exec \\\"$HOME/.local/bin/srx-sn\\\" mcp; fi; CARGO_TARGET_DIR=\\\"${SRX_STATE_ROOT:-$HOME/.local/state/srx}/tools-target/shulni\\\" exec cargo run --quiet -p srx-sn -- mcp\"]\nenabled = true\nstartup_timeout_sec = 120\n";
 
-const CURSOR_MCP_JSON: &str = "{\n  \"mcpServers\": {\n    \"srx-sn\": {\n      \"type\": \"stdio\",\n      \"command\": \"cargo\",\n      \"args\": [\"run\", \"--quiet\", \"-p\", \"srx-sn\", \"--\", \"mcp\"]\n    }\n  }\n}\n";
+const CURSOR_MCP_JSON: &str = "{\n  \"mcpServers\": {\n    \"srx-sn\": {\n      \"type\": \"stdio\",\n      \"command\": \"sh\",\n      \"args\": [\"-c\", \"if [ -x \\\"$HOME/.local/bin/srx-sn\\\" ]; then exec \\\"$HOME/.local/bin/srx-sn\\\" mcp; fi; CARGO_TARGET_DIR=\\\"${SRX_STATE_ROOT:-$HOME/.local/state/srx}/tools-target/shulni\\\" exec cargo run --quiet -p srx-sn -- mcp\"]\n    }\n  }\n}\n";
 
 const MAX_MCP_CONFIG_BYTES: u64 = 64 * 1024;
 

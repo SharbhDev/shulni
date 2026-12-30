@@ -687,9 +687,19 @@ fn check_regular_candidate_nofollow(path: &Path, label: &str) -> Result<Option<P
     }
 }
 
+#[cfg(test)]
 fn resolve_srx_sn_inner(
     repo_root: &Path,
     env_bin: Option<&OsStr>,
+    prefer_release: bool,
+) -> Result<PathBuf, String> {
+    resolve_srx_sn_inner_with_target(repo_root, env_bin, None, prefer_release)
+}
+
+fn resolve_srx_sn_inner_with_target(
+    repo_root: &Path,
+    env_bin: Option<&OsStr>,
+    cargo_target_dir: Option<&OsStr>,
     prefer_release: bool,
 ) -> Result<PathBuf, String> {
     if let Some(raw) = env_bin {
@@ -700,20 +710,36 @@ fn resolve_srx_sn_inner(
     if let Some(found) = check_regular_candidate_nofollow(&bootstrap_bin, "Bootstrap srx-sn")? {
         return Ok(found);
     }
-    let release_bin = repo_root.join("target/release").join(&exe_name);
-    let debug_bin = repo_root.join("target/debug").join(&exe_name);
-    let ordered = if prefer_release {
-        [
+    let repo_target = repo_root.join("target");
+    let target_dir = cargo_target_dir
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo_target.clone());
+    let release_bin = target_dir.join("release").join(&exe_name);
+    let debug_bin = target_dir.join("debug").join(&exe_name);
+    let repo_release_bin = repo_target.join("release").join(&exe_name);
+    let repo_debug_bin = repo_target.join("debug").join(&exe_name);
+    let mut candidates: Vec<(&Path, &str)> = if prefer_release {
+        vec![
             (&release_bin, "Release srx-sn"),
             (&debug_bin, "Debug srx-sn"),
         ]
     } else {
-        [
+        vec![
             (&debug_bin, "Debug srx-sn"),
             (&release_bin, "Release srx-sn"),
         ]
     };
-    for (cand, label) in ordered {
+    if target_dir != repo_target {
+        if prefer_release {
+            candidates.push((&repo_release_bin, "Release srx-sn (repo target)"));
+            candidates.push((&repo_debug_bin, "Debug srx-sn (repo target)"));
+        } else {
+            candidates.push((&repo_debug_bin, "Debug srx-sn (repo target)"));
+            candidates.push((&repo_release_bin, "Release srx-sn (repo target)"));
+        }
+    }
+    for (cand, label) in candidates {
         if let Some(found) = check_regular_candidate_nofollow(cand, label)? {
             return Ok(found);
         }
@@ -726,6 +752,7 @@ fn resolve_srx_sn_inner(
         );
     }
     let mut cmd = Command::new("cargo");
+    cmd.env("CARGO_TARGET_DIR", &target_dir);
     cmd.args(["build", "--quiet"]);
     if prefer_release {
         cmd.arg("--release");
@@ -762,7 +789,13 @@ pub(crate) fn resolve_srx_sn_with_mode(
     prefer_release: bool,
 ) -> Result<PathBuf, String> {
     let env_bin = std::env::var_os("SRX_SN_BIN");
-    resolve_srx_sn_inner(repo_root, env_bin.as_deref(), prefer_release)
+    let cargo_target_dir = std::env::var_os("CARGO_TARGET_DIR");
+    resolve_srx_sn_inner_with_target(
+        repo_root,
+        env_bin.as_deref(),
+        cargo_target_dir.as_deref(),
+        prefer_release,
+    )
 }
 
 pub(crate) fn resolve_srx_sn_for_probe(repo_root: &Path) -> Result<PathBuf, String> {
