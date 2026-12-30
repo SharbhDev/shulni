@@ -204,6 +204,56 @@ struct ModuleCtx<'a> {
     tagged_variants: BTreeMap<&'a str, (&'a EnumIr, usize)>,
 }
 
+impl ModuleCtx<'_> {
+    /// Returns `true` when `c_sym` matches an emitted user or extern C function symbol.
+    fn collides_with_fn_sym(&self, c_sym: &str) -> bool {
+        if let Some(fn_name) = c_sym.strip_prefix("sn_")
+            && self.functions.contains_key(fn_name)
+        {
+            return true;
+        }
+        self.externs.contains_key(c_sym)
+    }
+}
+
+fn param_c_name(name: &str, mod_ctx: &ModuleCtx<'_>) -> String {
+    let base = format!("sn_v_{name}");
+    if !mod_ctx.collides_with_fn_sym(&base) {
+        return base;
+    }
+    let alt = format!("srx_sn_v_{name}");
+    if !mod_ctx.collides_with_fn_sym(&alt) {
+        return alt;
+    }
+    let mut i = 0u32;
+    loop {
+        let cand = format!("srx_sn_v_{name}_{i}");
+        if !mod_ctx.collides_with_fn_sym(&cand) {
+            return cand;
+        }
+        i = i.wrapping_add(1);
+    }
+}
+
+fn yield_c_var(base: &str, mod_ctx: &ModuleCtx<'_>) -> String {
+    let sym = format!("sn_{base}");
+    if !mod_ctx.collides_with_fn_sym(&sym) {
+        return sym;
+    }
+    let alt = format!("srx_sn_{base}");
+    if !mod_ctx.collides_with_fn_sym(&alt) {
+        return alt;
+    }
+    let mut i = 0u32;
+    loop {
+        let cand = format!("srx_sn_{base}_{i}");
+        if !mod_ctx.collides_with_fn_sym(&cand) {
+            return cand;
+        }
+        i = i.wrapping_add(1);
+    }
+}
+
 type ContractCSpan = (usize, usize, u32, u32);
 
 struct FnSpan<'a> {
@@ -225,6 +275,9 @@ struct FnLowerCtx<'a, 'b> {
     yield_slots: BTreeMap<(usize, usize, String), (String, IrTy)>,
     next_tmp: u32,
     next_local: u32,
+    frame_var: String,
+    ret_var: String,
+    done_var: String,
     loop_depth: u32,
     loop_saw_break: bool,
     const_depth: u32,
@@ -1814,7 +1867,12 @@ fn emit_extern_proto(ex: &ExternIr, mod_ctx: &ModuleCtx<'_>, out: &mut String) {
             if i > 0 {
                 let _ = write!(out, ", ");
             }
-            let _ = write!(out, "{} sn_v_{name}", c_type_name(ty, mod_ctx));
+            let _ = write!(
+                out,
+                "{} {}",
+                c_type_name(ty, mod_ctx),
+                param_c_name(name, mod_ctx)
+            );
         }
     }
     let _ = writeln!(out, ");");
@@ -1830,7 +1888,12 @@ fn emit_fn_proto(f: &FnIr, mod_ctx: &ModuleCtx<'_>, out: &mut String) {
             if i > 0 {
                 let _ = write!(out, ", ");
             }
-            let _ = write!(out, "{} sn_v_{name}", c_type_name(ty, mod_ctx));
+            let _ = write!(
+                out,
+                "{} {}",
+                c_type_name(ty, mod_ctx),
+                param_c_name(name, mod_ctx)
+            );
         }
     }
     let _ = write!(out, ")");
@@ -1879,12 +1942,15 @@ fn emit_fn_impl(
     out_cursor: &mut NewlineCursor,
     errs: &mut Vec<Diagnostic>,
 ) -> (Vec<ContractCSpan>, Vec<TrapSiteEntry>) {
+    let frame_var = yield_c_var("frame", mod_ctx);
+    let ret_var = yield_c_var("ret", mod_ctx);
+    let done_var = yield_c_var("done", mod_ctx);
     let mut yield_slots: BTreeMap<(usize, usize, String), (String, IrTy)> = BTreeMap::new();
     let mut param_slots: BTreeMap<String, (String, IrTy)> = BTreeMap::new();
     if f.has_yield {
         for slot in &f.frame_layout.live_slots {
             ensure_composite_typedef(&slot.ty, mod_ctx, emitted_types, body_typedefs);
-            let field_expr = format!("sn_frame.{}", slot.field_name);
+            let field_expr = format!("{frame_var}.{}", slot.field_name);
             if let Some(span) = slot.let_span {
                 yield_slots.insert(
                     (span.line, span.col, slot.source_name.clone()),
@@ -1953,6 +2019,9 @@ fn emit_fn_impl(
         yield_slots,
         next_tmp: 0,
         next_local: 0,
+        frame_var: frame_var.clone(),
+        ret_var: ret_var.clone(),
+        done_var: done_var.clone(),
         loop_depth: 0,
         loop_saw_break: false,
         const_depth: 0,
@@ -1980,7 +2049,7 @@ fn emit_fn_impl(
         // 1. Bind raw params in ctx.scopes and ensure return typedef exists.
         for (name, ty, _) in &f.params {
             if !matches!(ty, IrTy::Unit) {
-                let cname = format!("sn_v_{name}");
+                let cname = param_c_name(name, mod_ctx);
                 ctx.writeln(1, &format!("(void){cname};"));
                 if let Some(scope) = ctx.scopes.last_mut() {
                     scope.insert(name.clone(), (cname, ty.clone()));
@@ -2000,16 +2069,20 @@ fn emit_fn_impl(
             .max()
             .unwrap_or(8)
             .saturating_sub(8);
-        ctx.writeln(1, &format!("Frame_{}_t sn_frame = SRX_ZERO_INIT;", f.name));
-        ctx.writeln(1, &format!("sn_frame.live_bytes = {live_bytes}u;"));
+        ctx.writeln(
+            1,
+            &format!("Frame_{}_t {frame_var} = SRX_ZERO_INIT;", f.name),
+        );
+        ctx.writeln(1, &format!("{frame_var}.live_bytes = {live_bytes}u;"));
         for (name, ty, _) in &f.params {
             if !matches!(ty, IrTy::Unit)
                 && let Some((frame_field, _)) = param_slots.get(name)
             {
-                ctx.writeln(1, &format!("{frame_field} = sn_v_{name};"));
+                let cname = param_c_name(name, mod_ctx);
+                ctx.writeln(1, &format!("{frame_field} = {cname};"));
             }
         }
-        // 4. Overwrite ctx.scopes with param_slots (sn_frame.<slot>).
+        // 4. Overwrite ctx.scopes with param_slots (<frame_var>.<slot>).
         if let Some(scope) = ctx.scopes.last_mut() {
             for (name, ty, _) in &f.params {
                 if !matches!(ty, IrTy::Unit)
@@ -2024,29 +2097,35 @@ fn emit_fn_impl(
             ctx.ensure_body_ty(&f.ret_ty);
             let ret_cty = c_type_name(&f.ret_ty, mod_ctx);
             let z = zero_init_expr(&f.ret_ty, mod_ctx);
-            ctx.writeln(1, &format!("{ret_cty} sn_ret = {z};"));
+            ctx.writeln(1, &format!("{ret_cty} {ret_var} = {z};"));
         }
-        ctx.writeln(1, "uint8_t sn_done = 0u;");
+        ctx.writeln(1, &format!("uint8_t {done_var} = 0u;"));
         let preamble = std::mem::take(&mut ctx.out);
         let mut blocks = vec![String::new()];
         lower_yield_stmts(&f.body, 0, &mut blocks, &mut ctx, YieldFinish::ReturnTail);
         ctx.out = preamble;
-        ctx.writeln(1, "while (sn_done == 0u) {");
+        ctx.writeln(1, &format!("while ({done_var} == 0u) {{"));
         let mut dispatch_out = String::new();
         let mut trap_fn = || ctx.trap_stmt(SnFaultKind::InvalidState, f.span);
-        emit_state_dispatch_with_trap(&blocks, &mut dispatch_out, &mut trap_fn);
+        emit_state_dispatch_with_trap(
+            &blocks,
+            &frame_var,
+            &done_var,
+            &mut dispatch_out,
+            &mut trap_fn,
+        );
         ctx.out.push_str(&dispatch_out);
         ctx.writeln(1, "}");
         if !matches!(f.ret_ty, IrTy::Unit) {
-            ctx.emit_ensures_checks(Some("sn_ret"), 1);
-            ctx.writeln(1, "return sn_ret;");
+            ctx.emit_ensures_checks(Some(&ret_var), 1);
+            ctx.writeln(1, &format!("return {ret_var};"));
         } else {
             ctx.emit_ensures_checks(None, 1);
         }
     } else {
         for (name, ty, _) in &f.params {
             if !matches!(ty, IrTy::Unit) {
-                let cname = format!("sn_v_{name}");
+                let cname = param_c_name(name, mod_ctx);
                 ctx.writeln(1, &format!("(void){cname};"));
                 if let Some(scope) = ctx.scopes.last_mut() {
                     scope.insert(name.clone(), (cname, ty.clone()));
@@ -2259,11 +2338,11 @@ fn emit_block_finish(
             if let Some((val_expr, val_ty)) = tail {
                 ctx.emit_store_ret_coerced(&val_expr, &val_ty, 3);
             }
-            ctx.writeln(3, "sn_done = 1u;");
+            ctx.writeln(3, &format!("{} = 1u;", ctx.done_var));
             ctx.writeln(3, "break;");
         }
         YieldFinish::Jump(target) => {
-            ctx.writeln(3, &format!("sn_frame.state = {target}u;"));
+            ctx.writeln(3, &format!("{}.state = {target}u;", ctx.frame_var));
             ctx.writeln(3, "break;");
         }
     }
@@ -2318,9 +2397,9 @@ fn lower_yield_stmts(
             let (cval, cty) = ctx.lower_expr(cond, 3);
             ctx.refuse_float_cond("'if' condition", &cty);
             ctx.writeln(3, &format!("if ((uint64_t)({cval}) != 0u) {{"));
-            ctx.writeln(4, &format!("sn_frame.state = {then_state}u;"));
+            ctx.writeln(4, &format!("{}.state = {then_state}u;", ctx.frame_var));
             ctx.writeln(3, "} else {");
-            ctx.writeln(4, &format!("sn_frame.state = {else_state}u;"));
+            ctx.writeln(4, &format!("{}.state = {else_state}u;", ctx.frame_var));
             ctx.writeln(3, "}");
             ctx.writeln(3, "break;");
             blocks[cur_state] = std::mem::take(&mut ctx.out);
@@ -2394,7 +2473,7 @@ fn lower_yield_stmts(
                             "else if"
                         };
                         ctx.writeln(3, &format!("{kw} ({s_tmp} == {val}ull) {{"));
-                        ctx.writeln(4, &format!("sn_frame.state = {arm_state}u;"));
+                        ctx.writeln(4, &format!("{}.state = {arm_state}u;", ctx.frame_var));
                         ctx.writeln(3, "}");
                         non_default_emitted += 1;
                     }
@@ -2407,10 +2486,10 @@ fn lower_yield_stmts(
                     .or(fallthrough_state);
                 if let Some(def_state) = default_target {
                     if non_default_emitted == 0 {
-                        ctx.writeln(3, &format!("sn_frame.state = {def_state}u;"));
+                        ctx.writeln(3, &format!("{}.state = {def_state}u;", ctx.frame_var));
                     } else {
                         ctx.writeln(3, "else {");
-                        ctx.writeln(4, &format!("sn_frame.state = {def_state}u;"));
+                        ctx.writeln(4, &format!("{}.state = {def_state}u;", ctx.frame_var));
                         ctx.writeln(3, "}");
                     }
                 }
@@ -2467,7 +2546,7 @@ fn lower_yield_stmts(
             blocks.push(String::new());
 
             ctx.out = std::mem::take(&mut blocks[cur_state]);
-            ctx.writeln(3, &format!("sn_frame.state = {hdr_state}u;"));
+            ctx.writeln(3, &format!("{}.state = {hdr_state}u;", ctx.frame_var));
             ctx.writeln(3, "break;");
             blocks[cur_state] = std::mem::take(&mut ctx.out);
 
@@ -2475,9 +2554,9 @@ fn lower_yield_stmts(
             let (cval, cty) = ctx.lower_expr(cond, 3);
             ctx.refuse_float_cond("'while' condition", &cty);
             ctx.writeln(3, &format!("if ((uint64_t)({cval}) != 0u) {{"));
-            ctx.writeln(4, &format!("sn_frame.state = {body_state}u;"));
+            ctx.writeln(4, &format!("{}.state = {body_state}u;", ctx.frame_var));
             ctx.writeln(3, "} else {");
-            ctx.writeln(4, &format!("sn_frame.state = {after_state}u;"));
+            ctx.writeln(4, &format!("{}.state = {after_state}u;", ctx.frame_var));
             ctx.writeln(3, "}");
             ctx.writeln(3, "break;");
             blocks[hdr_state] = std::mem::take(&mut ctx.out);
@@ -2523,7 +2602,7 @@ fn lower_yield_stmts(
                 if let Some((val_expr, val_ty)) = tail {
                     ctx.emit_store_ret_coerced(&val_expr, &val_ty, 3);
                 }
-                ctx.writeln(3, &format!("sn_frame.state = {done_state}u;"));
+                ctx.writeln(3, &format!("{}.state = {done_state}u;", ctx.frame_var));
                 ctx.writeln(3, "break;");
                 blocks[cur_state] = std::mem::take(&mut ctx.out);
                 emit_block_finish(blocks, done_state, ctx, None, YieldFinish::ReturnTail);
@@ -2537,7 +2616,7 @@ fn lower_yield_stmts(
             let next_state = blocks.len();
             blocks.push(String::new());
             ctx.out = std::mem::take(&mut blocks[cur_state]);
-            ctx.writeln(3, &format!("sn_frame.state = {next_state}u;"));
+            ctx.writeln(3, &format!("{}.state = {next_state}u;", ctx.frame_var));
             ctx.writeln(3, "break;");
             blocks[cur_state] = std::mem::take(&mut ctx.out);
             cur_state = next_state;
@@ -2548,16 +2627,18 @@ fn lower_yield_stmts(
 #[cfg(test)]
 fn emit_state_dispatch(blocks: &[String], out: &mut String) {
     let mut trap_fn = || "srx_sn_trap();".to_owned();
-    emit_state_dispatch_with_trap(blocks, out, &mut trap_fn);
+    emit_state_dispatch_with_trap(blocks, "sn_frame", "sn_done", out, &mut trap_fn);
 }
 
 fn emit_state_dispatch_with_trap(
     blocks: &[String],
+    frame_var: &str,
+    done_var: &str,
     out: &mut String,
     make_trap: &mut dyn FnMut() -> String,
 ) {
     if blocks.len() <= C11_MAX_SWITCH_CASES {
-        let _ = writeln!(out, "        switch (sn_frame.state) {{");
+        let _ = writeln!(out, "        switch ({frame_var}.state) {{");
         for (state_id, body) in blocks.iter().enumerate() {
             let _ = writeln!(out, "        case {state_id}u: {{");
             out.push_str(body);
@@ -2566,7 +2647,7 @@ fn emit_state_dispatch_with_trap(
         let _ = writeln!(out, "        default: {{");
         let trap = make_trap();
         let _ = writeln!(out, "            {trap}");
-        let _ = writeln!(out, "            sn_done = 1u;");
+        let _ = writeln!(out, "            {done_var} = 1u;");
         let _ = writeln!(out, "            break;");
         let _ = writeln!(out, "        }}");
         let _ = writeln!(out, "        }}");
@@ -2577,8 +2658,8 @@ fn emit_state_dispatch_with_trap(
         let start = chunk_idx.saturating_mul(C11_MAX_SWITCH_CASES);
         let end = start.saturating_add(chunk.len());
         let kw = if chunk_idx == 0 { "if" } else { "else if" };
-        let _ = writeln!(out, "        {kw} (sn_frame.state < {end}u) {{");
-        let _ = writeln!(out, "            switch (sn_frame.state) {{");
+        let _ = writeln!(out, "        {kw} ({frame_var}.state < {end}u) {{");
+        let _ = writeln!(out, "            switch ({frame_var}.state) {{");
         for (offset, body) in chunk.iter().enumerate() {
             let state_id = start.saturating_add(offset);
             let _ = writeln!(out, "            case {state_id}u: {{");
@@ -2588,7 +2669,7 @@ fn emit_state_dispatch_with_trap(
         let _ = writeln!(out, "            default: {{");
         let trap = make_trap();
         let _ = writeln!(out, "                {trap}");
-        let _ = writeln!(out, "                sn_done = 1u;");
+        let _ = writeln!(out, "                {done_var} = 1u;");
         let _ = writeln!(out, "                break;");
         let _ = writeln!(out, "            }}");
         let _ = writeln!(out, "            }}");
@@ -2597,7 +2678,7 @@ fn emit_state_dispatch_with_trap(
     let _ = writeln!(out, "        else {{");
     let trap = make_trap();
     let _ = writeln!(out, "            {trap}");
-    let _ = writeln!(out, "            sn_done = 1u;");
+    let _ = writeln!(out, "            {done_var} = 1u;");
     let _ = writeln!(out, "        }}");
 }
 
@@ -2624,15 +2705,29 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
     }
 
     fn fresh_tmp(&mut self) -> String {
-        let id = self.next_tmp;
-        self.next_tmp = self.next_tmp.wrapping_add(1);
-        format!("sn_t{id}")
+        loop {
+            let id = self.next_tmp;
+            self.next_tmp = self.next_tmp.wrapping_add(1);
+            let cand = format!("srx_sn_t{id}");
+            if !self.mod_ctx.collides_with_fn_sym(&cand) {
+                return cand;
+            }
+        }
     }
 
     fn fresh_local(&mut self, name: &str) -> String {
-        let id = self.next_local;
-        self.next_local = self.next_local.wrapping_add(1);
-        format!("sn_v_{name}_{id}")
+        loop {
+            let id = self.next_local;
+            self.next_local = self.next_local.wrapping_add(1);
+            let base = format!("sn_v_{name}_{id}");
+            if !self.mod_ctx.collides_with_fn_sym(&base) {
+                return base;
+            }
+            let alt = format!("srx_sn_v_{name}_{id}");
+            if !self.mod_ctx.collides_with_fn_sym(&alt) {
+                return alt;
+            }
+        }
     }
 
     fn writeln(&mut self, indent: usize, line: &str) {
@@ -3378,9 +3473,9 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
         self.ensure_body_ty(&ret_ty);
         if is_scalar_ty(&ret_ty, self.mod_ctx) && is_scalar_ty(val_ty, self.mod_ctx) {
             let coerced = self.coerce_val(val_expr, val_ty, &ret_ty);
-            self.writeln(indent, &format!("sn_ret = {coerced};"));
+            self.writeln(indent, &format!("{} = {coerced};", self.ret_var));
         } else if c_type_name(&ret_ty, self.mod_ctx) == c_type_name(val_ty, self.mod_ctx) {
-            self.writeln(indent, &format!("sn_ret = {val_expr};"));
+            self.writeln(indent, &format!("{} = {val_expr};", self.ret_var));
         }
     }
 

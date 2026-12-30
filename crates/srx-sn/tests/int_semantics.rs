@@ -1253,6 +1253,83 @@ fn runtime_helper_names_are_free_for_user_functions() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn temp_local_and_yield_names_are_free_for_user_functions() -> Result<(), String> {
+    let src = "\
+extern fn io_step() -> U64 ! {Io}
+pub fn t0(a: U64) -> U64 ! {} { a + 1 }
+pub fn t1(a: U64) -> U64 ! {} { a + 2 }
+pub fn v_x(a: U64) -> U64 ! {} { a + 3 }
+pub fn v_x_0(a: U64) -> U64 ! {} { a + 4 }
+pub fn frame(a: U64) -> U64 ! {} { a + 5 }
+pub fn ret(a: U64) -> U64 ! {} { a + 6 }
+pub fn done(a: U64) -> U64 ! {} { a + 7 }
+
+pub fn call_all(x: U64) -> U64 ! {} {
+    let a = (x + 1) * (x + 2)
+    let x: U64 = a + 3
+    t0(x) + t1(x) + v_x(x) + v_x_0(x)
+}
+
+pub fn call_yield(x: U64) -> U64 ! {Io} {
+    let s = io_step()
+    frame(x + s) + ret(x) + done(x) + v_x(x) + t0(x)
+}
+";
+    let module = check_source("collide.sn", src).map_err(|d| format!("{d:?}"))?;
+    let dir = Tmp(std::env::temp_dir().join(format!("sn-collide-names-{}", std::process::id())));
+    fs::create_dir_all(&dir.0).map_err(|e| e.to_string())?;
+    let art = c11::emit_c11_with_options(&module, "collide", C11Options::default())
+        .map_err(|d| format!("{d:?}"))?;
+    assert!(
+        art.c_source.contains("srx_sn_t0"),
+        "expected srx_sn_t0 temp prefix in emitted C"
+    );
+    assert!(
+        !art.c_source.contains(" sn_t0 ") && !art.c_source.contains(" sn_t0 ="),
+        "unexpected legacy sn_t0 temp in emitted C"
+    );
+    let c_path = dir.0.join("collide.c");
+    fs::write(&c_path, art.c_source).map_err(|e| e.to_string())?;
+    fs::write(dir.0.join("collide.h"), art.header_source).map_err(|e| e.to_string())?;
+    let drv_path = dir.0.join("driver.c");
+    // call_all(5): a = 6*7 = 42, x = 45, t0+t1+v_x+v_x_0 = 46+47+48+49 = 190
+    // call_yield(5): s = 10, frame(15)+ret(5)+done(5)+v_x(5)+t0(5) = 20+11+12+8+6 = 57
+    fs::write(
+        &drv_path,
+        "#include \"collide.h\"\n\
+         uint64_t io_step(void) { return 10ULL; }\n\
+         int main(void) {\n\
+           if (sn_call_all(5ULL) != 190ULL) return 1;\n\
+           if (sn_call_yield(5ULL) != 57ULL) return 2;\n\
+           return 0;\n\
+         }\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let mut sources = vec![c_path.as_path(), drv_path.as_path()];
+    let shim_path = dir.0.join("shim.c");
+    if let Some(shim) = art.trap_shim_c {
+        fs::write(&shim_path, shim).map_err(|e| e.to_string())?;
+        sources.push(&shim_path);
+    }
+    if let Some(bin) = run_c(&dir.0, &dir.0, &sources)? {
+        let status = Command::new(&bin).status().map_err(|e| e.to_string())?;
+        assert!(status.success(), "driver failed: {status}");
+    }
+
+    // Modules without colliding user functions keep existing sn_v_ parameter names.
+    let plain = check_source("plain.sn", "pub fn id(x: U64) -> U64 ! {} { x }\n")
+        .map_err(|d| format!("{d:?}"))?;
+    let plain_art = c11::emit_c11_with_options(&plain, "plain", C11Options::default())
+        .map_err(|d| format!("{d:?}"))?;
+    assert!(
+        plain_art.header_source.contains("uint64_t sn_v_x"),
+        "expected preserved sn_v_x param name: {}",
+        plain_art.header_source
+    );
+    Ok(())
+}
+
 /// An operand with no known value, such as `~3` or an `if`, does not hide the
 /// type of the other operand from the narrowing check.
 #[test]
