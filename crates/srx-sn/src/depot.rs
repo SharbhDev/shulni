@@ -1074,12 +1074,21 @@ fn finalize_depot_entry(
 
 /// Parses an air-gapped `sn.depot.yaml` index rendered by `sn-reg resolve`.
 pub fn parse_depot_index(yaml: &str) -> Result<DepotIndex, String> {
+    if yaml
+        .chars()
+        .any(|c| !matches!(c, '\n' | '\r' | '\t') && (c.is_control() || is_bidi_or_invisible(c)))
+    {
+        return Err(
+            "sn.depot.yaml contains disallowed control or invisible characters.".to_owned(),
+        );
+    }
     let mut schema_version = 0u32;
     let mut seen_schema = false;
     let mut root_name = String::new();
     let mut seen_root_name = false;
     let mut root_version = String::new();
     let mut seen_root_version = false;
+    let mut seen_packages = false;
     let mut packages = BTreeMap::new();
     let mut seen_dir_names = BTreeSet::new();
     let mut cur: Option<DepotPkgEntry> = None;
@@ -1090,7 +1099,14 @@ pub fn parse_depot_index(yaml: &str) -> Result<DepotIndex, String> {
 
     for raw_line in yaml.lines() {
         let trimmed = raw_line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed == "packages:" {
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed == "packages:" {
+            if seen_packages || cur.is_some() {
+                return Err("Duplicate or misplaced packages: header in sn.depot.yaml.".to_owned());
+            }
+            seen_packages = true;
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("schema_version:")
@@ -1133,7 +1149,16 @@ pub fn parse_depot_index(yaml: &str) -> Result<DepotIndex, String> {
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("- name:") {
+            if !seen_packages {
+                return Err("Package entry before packages: header in sn.depot.yaml.".to_owned());
+            }
             if let Some(prev) = cur.take() {
+                if !seen_mcu_ready {
+                    return Err(format!(
+                        "sn.depot.yaml package '{}' missing mcu_ready field.",
+                        prev.name
+                    ));
+                }
                 finalize_depot_entry(&mut packages, &mut seen_dir_names, prev)?;
             }
             seen_version = false;
@@ -1200,12 +1225,24 @@ pub fn parse_depot_index(yaml: &str) -> Result<DepotIndex, String> {
         }
     }
     if let Some(prev) = cur.take() {
+        if !seen_mcu_ready {
+            return Err(format!(
+                "sn.depot.yaml package '{}' missing mcu_ready field.",
+                prev.name
+            ));
+        }
         finalize_depot_entry(&mut packages, &mut seen_dir_names, prev)?;
     }
     if schema_version != 1 {
         return Err(format!(
             "Unsupported sn.depot.yaml schema_version {schema_version}."
         ));
+    }
+    if !seen_root_name || root_name.is_empty() {
+        return Err("sn.depot.yaml missing root_name.".to_owned());
+    }
+    if !seen_root_version || root_version.is_empty() {
+        return Err("sn.depot.yaml missing root_version.".to_owned());
     }
     if packages.is_empty() {
         return Err("sn.depot.yaml contains zero packages.".to_owned());
@@ -3001,5 +3038,55 @@ mod tests {
         }
         let _ = fs::remove_dir_all(&pkg_dir);
         Ok(())
+    }
+
+    #[test]
+    fn parse_depot_index_rejects_missing_headers_duplicate_packages_and_invisibles() {
+        let pin = crate::sha256::sha256_hex(b"valid-pin");
+        let valid = format!(
+            "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{pin}\"\n    mcu_ready: true\n"
+        );
+        assert!(parse_depot_index(&valid).is_ok());
+
+        let bad_cases = [
+            // Missing root_name
+            format!(
+                "schema_version: 1\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{pin}\"\n    mcu_ready: true\n"
+            ),
+            // Empty root_name
+            format!(
+                "schema_version: 1\nroot_name: \"\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{pin}\"\n    mcu_ready: true\n"
+            ),
+            // Missing root_version
+            format!(
+                "schema_version: 1\nroot_name: \"a\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{pin}\"\n    mcu_ready: true\n"
+            ),
+            // Empty root_version
+            format!(
+                "schema_version: 1\nroot_name: \"a\"\nroot_version: \"\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{pin}\"\n    mcu_ready: true\n"
+            ),
+            // Duplicate packages: header
+            format!(
+                "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{pin}\"\n    mcu_ready: true\n"
+            ),
+            // Package entry before packages:
+            format!(
+                "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{pin}\"\n    mcu_ready: true\n"
+            ),
+            // Missing mcu_ready
+            format!(
+                "schema_version: 1\nroot_name: \"a\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"a\"\n    version: \"0.1.0\"\n    dir_name: \"a\"\n    sha256: \"{pin}\"\n"
+            ),
+            // Invisible/BiDi/Tag/control chars in comment
+            format!("{valid}# \u{202E}bidi\n"),
+            format!("{valid}# \u{E0041}tag\n"),
+            format!("{valid}# \x1b[31m\n"),
+        ];
+        for bad in &bad_cases {
+            assert!(
+                parse_depot_index(bad).is_err(),
+                "expected rejection for depot index:\n{bad}"
+            );
+        }
     }
 }
