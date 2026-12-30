@@ -699,3 +699,60 @@ max_rodata_bytes = 64
     }
     Ok(())
 }
+
+#[test]
+fn multi_asset_preflight_is_atomic_and_oversized_check_is_stale() -> Result<(), String> {
+    let tmp = TempDir::new("preflight-atomic")?;
+    let manifest = tmp.path().join("sn.assets.toml");
+    write_file(&tmp.path().join("assets/a.bin"), &[1, 2, 3, 4])?;
+    write_file(&tmp.path().join("assets/b.bin"), &[5, 6, 7, 8])?;
+    write_file(
+        &manifest,
+        br#"[[asset]]
+name = "alpha"
+kind = "raw_bytes"
+src = "assets/a.bin"
+out = "src/gen/alpha.sn"
+max_rodata_bytes = 64
+
+[[asset]]
+name = "beta"
+kind = "raw_bytes"
+src = "assets/b.bin"
+out = "src/gen/beta.sn"
+max_rodata_bytes = 64
+"#,
+    )?;
+
+    // Place a directory at the second asset's output path; first asset must NOT be written.
+    let beta_dir = tmp.path().join("src/gen/beta.sn");
+    fs::create_dir_all(&beta_dir).map_err(|e| format!("mkdir failed: {e}"))?;
+    let m_str = manifest.to_string_lossy().into_owned();
+    let bad = run_bin(&[&m_str])?;
+    assert_eq!(bad.status.code(), Some(i32::from(EXIT_ERROR)));
+    assert!(
+        String::from_utf8_lossy(&bad.stderr).contains("ASSET_PATH_UNSAFE"),
+        "stderr: {}",
+        String::from_utf8_lossy(&bad.stderr)
+    );
+    assert!(
+        !tmp.path().join("src/gen/alpha.sn").exists(),
+        "earlier asset must not be written when a later output target is unsafe"
+    );
+
+    // Clean directory, generate normally, then bloat output beyond expected bytes -> EXIT_STALE.
+    fs::remove_dir(&beta_dir).map_err(|e| format!("rmdir failed: {e}"))?;
+    let ok = run_bin(&[&m_str])?;
+    assert_eq!(ok.status.code(), Some(i32::from(EXIT_OK)));
+
+    let bloated = "x".repeat(2 * 1024 * 1024);
+    write_file(&tmp.path().join("src/gen/alpha.sn"), bloated.as_bytes())?;
+    let stale = run_bin(&["--check", &m_str])?;
+    assert_eq!(stale.status.code(), Some(i32::from(EXIT_STALE)));
+    assert!(
+        String::from_utf8_lossy(&stale.stderr).contains("ASSET_STALE_OUTPUT"),
+        "stderr: {}",
+        String::from_utf8_lossy(&stale.stderr)
+    );
+    Ok(())
+}
