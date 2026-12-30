@@ -842,7 +842,7 @@ crate: sn-base
 summary: \"Core sn-base (SRX_ABI_VERSION=1).\"
 apis: [math, slice, lease, crypto, inline_buf, inline_str]
 types: [InlineBuf<T, N>, InlineStr<N>, CapacityError]
-invariants: \"No heap/GC; Secret<T> banned inline. Put requires/ensures after ! {} before { body }; index [U8; N] directly; arena_read_byte (3 args); slab_acquire(&mut p) (1 arg).\"
+invariants: \"No heap/GC; Secret<T> banned inline. Put requires/ensures after ! {} before { body }; index [U8; N] directly; return Err(LeaseError::StaleGeneration); arena_read_byte (3 args); slab_acquire(&mut p) (1 arg).\"
 example: |
   use sn_base::math::TrapKind
   use sn_base::math::trap_add_u64
