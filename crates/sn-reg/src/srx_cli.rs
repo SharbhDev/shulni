@@ -80,27 +80,42 @@ fn is_shulni_workspace_root(dir: &Path) -> bool {
             || is_regular_file(&dir.join("compiler/srx-sn/sn.toml")))
 }
 
-fn find_workspace_srx_sn(root: &Path, exe_name: &str) -> Result<Option<PathBuf>, String> {
-    let bootstrap = root.join("target/bootstrap").join(exe_name);
-    if fs::symlink_metadata(&bootstrap).is_ok() {
-        if let Some(parent) = bootstrap.parent().filter(|p| !p.as_os_str().is_empty()) {
+fn check_workspace_srx_sn_candidate(
+    candidate: &Path,
+    label: &str,
+) -> Result<Option<PathBuf>, String> {
+    if fs::symlink_metadata(candidate).is_ok() {
+        if let Some(parent) = candidate.parent().filter(|p| !p.as_os_str().is_empty()) {
             crate::reject_symlink_dir(parent)?;
         }
-        if !is_regular_file(&bootstrap) {
+        if !is_regular_file(candidate) {
             return Err(format!(
-                "Bootstrap srx-sn binary '{}' must be a regular non-symlink file.",
-                bootstrap.display()
+                "{label} srx-sn binary '{}' must be a regular non-symlink file.",
+                candidate.display()
             ));
         }
-        return Ok(Some(bootstrap));
+        return Ok(Some(candidate.to_path_buf()));
     }
-    let rel = root.join("target/release").join(exe_name);
-    if is_regular_file(&rel) {
-        return Ok(Some(rel));
-    }
-    let dbg = root.join("target/debug").join(exe_name);
-    if is_regular_file(&dbg) {
-        return Ok(Some(dbg));
+    Ok(None)
+}
+
+fn is_safe_regular_bin(path: &Path) -> bool {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .is_none_or(|p| crate::reject_symlink_dir(p).is_ok())
+        && is_regular_file(path)
+}
+
+fn find_workspace_srx_sn(root: &Path, exe_name: &str) -> Result<Option<PathBuf>, String> {
+    for (rel_dir, label) in [
+        ("target/bootstrap", "Bootstrap"),
+        ("target/release", "Release"),
+        ("target/debug", "Debug"),
+    ] {
+        let candidate = root.join(rel_dir).join(exe_name);
+        if let Some(found) = check_workspace_srx_sn_candidate(&candidate, label)? {
+            return Ok(Some(found));
+        }
     }
     Ok(None)
 }
@@ -136,7 +151,7 @@ fn resolve_srx_sn_bin() -> Result<PathBuf, String> {
     let exe_name = format!("srx-sn{}", env::consts::EXE_SUFFIX);
     let resolved = if let Ok(cur) = env::current_exe()
         && let Some(sibling) = cur.parent().map(|p| p.join(&exe_name))
-        && is_regular_file(&sibling)
+        && is_safe_regular_bin(&sibling)
     {
         sibling
     } else if let Ok(cur) = env::current_exe()
@@ -144,7 +159,7 @@ fn resolve_srx_sn_bin() -> Result<PathBuf, String> {
             .parent()
             .and_then(|p| p.parent())
             .map(|p| p.join(&exe_name))
-        && is_regular_file(&parent_sib)
+        && is_safe_regular_bin(&parent_sib)
     {
         parent_sib
     } else if let Some(root) = find_workspace_root() {
@@ -160,6 +175,9 @@ fn resolve_srx_sn_bin() -> Result<PathBuf, String> {
                 .map_err(|e| format!("Failed invoking cargo build -p srx-sn: {e}"))?;
             if !status.success() {
                 return Err("cargo build -p srx-sn failed.".to_owned());
+            }
+            if let Some(parent) = dbg.parent().filter(|p| !p.as_os_str().is_empty()) {
+                crate::reject_symlink_dir(parent)?;
             }
             if !is_regular_file(&dbg) {
                 return Err(format!(
@@ -359,6 +377,43 @@ mod tests {
             symlink(&rel_bin, &boot_bin).map_err(|e| e.to_string())?;
             assert!(find_workspace_srx_sn(&root, "srx-sn").is_err());
         }
+
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn find_workspace_srx_sn_rejects_symlink_release_debug_and_symlink_dir() -> Result<(), String> {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!(
+            "sn-reg-cand-sym-{}-{}",
+            std::process::id(),
+            crate::next_temp_seq()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let outside = root.join("outside");
+        fs::create_dir_all(&outside).map_err(|e| e.to_string())?;
+        let outside_bin = outside.join("srx-sn");
+        fs::write(&outside_bin, b"ext").map_err(|e| e.to_string())?;
+
+        // Symlinked target/release/srx-sn binary.
+        fs::create_dir_all(root.join("target/release")).map_err(|e| e.to_string())?;
+        symlink(&outside_bin, root.join("target/release/srx-sn")).map_err(|e| e.to_string())?;
+        assert!(find_workspace_srx_sn(&root, "srx-sn").is_err());
+
+        // Symlinked target/debug/srx-sn binary.
+        fs::remove_file(root.join("target/release/srx-sn")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(root.join("target/debug")).map_err(|e| e.to_string())?;
+        symlink(&outside_bin, root.join("target/debug/srx-sn")).map_err(|e| e.to_string())?;
+        assert!(find_workspace_srx_sn(&root, "srx-sn").is_err());
+
+        // Symlinked target/release directory.
+        fs::remove_file(root.join("target/debug/srx-sn")).map_err(|e| e.to_string())?;
+        fs::remove_dir(root.join("target/release")).map_err(|e| e.to_string())?;
+        symlink(&outside, root.join("target/release")).map_err(|e| e.to_string())?;
+        assert!(find_workspace_srx_sn(&root, "srx-sn").is_err());
 
         let _ = fs::remove_dir_all(&root);
         Ok(())

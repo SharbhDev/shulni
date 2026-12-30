@@ -77,7 +77,10 @@ pub(crate) fn has_disallowed_doc_char(s: &str) -> bool {
 
 pub(crate) fn parse_strict_unsigned_u32(field: &str, raw: &str) -> Result<u32, String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+    if trimmed.is_empty()
+        || !trimmed.bytes().all(|b| b.is_ascii_digit())
+        || (trimmed.len() > 1 && trimmed.starts_with('0'))
+    {
         return Err(format!(
             "Invalid unsigned integer '{trimmed}' for '{field}'."
         ));
@@ -89,7 +92,10 @@ pub(crate) fn parse_strict_unsigned_u32(field: &str, raw: &str) -> Result<u32, S
 
 pub(crate) fn parse_strict_unsigned_usize(field: &str, raw: &str) -> Result<usize, String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+    if trimmed.is_empty()
+        || !trimmed.bytes().all(|b| b.is_ascii_digit())
+        || (trimmed.len() > 1 && trimmed.starts_with('0'))
+    {
         return Err(format!(
             "Invalid unsigned integer '{trimmed}' for '{field}'."
         ));
@@ -578,6 +584,33 @@ mod symlink_tests {
         assert!(reject_symlink_rel_parents(&dir, Path::new("missing/nested/f.txt")).is_ok());
 
         let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_strict_unsigned_accepts_canonical_and_rejects_leading_zeros() -> Result<(), String> {
+        assert_eq!(parse_strict_unsigned_u32("f", "0")?, 0);
+        assert_eq!(parse_strict_unsigned_u32("f", "1")?, 1);
+        assert_eq!(parse_strict_unsigned_u32("f", "42")?, 42);
+        assert_eq!(parse_strict_unsigned_usize("f", "0")?, 0);
+        assert_eq!(parse_strict_unsigned_usize("f", "1")?, 1);
+        assert_eq!(parse_strict_unsigned_usize("f", "42")?, 42);
+
+        for bad in ["", "00", "01", "+1", "-1"] {
+            assert!(
+                parse_strict_unsigned_u32("f", bad).is_err(),
+                "expected u32 rejection for {bad:?}"
+            );
+            assert!(
+                parse_strict_unsigned_usize("f", bad).is_err(),
+                "expected usize rejection for {bad:?}"
+            );
+        }
         Ok(())
     }
 }
