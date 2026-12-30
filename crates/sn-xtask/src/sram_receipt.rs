@@ -13,7 +13,6 @@ use crate::bench::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -66,6 +65,16 @@ fn quoted_after<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     Some(&rest[..end])
 }
 
+fn is_unbounded_dynamic(qualifier: &str) -> bool {
+    qualifier.contains("dynamic") && !qualifier.contains("bounded")
+}
+
+fn sanitize_receipt_inline(raw: &str) -> String {
+    crate::scrub_terminal_text(raw, 256, false)
+        .replace(['\n', '\r', '\t'], " ")
+        .replace(['`', '|'], "")
+}
+
 /// Parses one GCC `-fcallgraph-info=su` VCG file and merges it into `graph`.
 pub fn merge_callgraph_ci(graph: &mut CallGraph, text: &str) {
     for line in text.lines() {
@@ -90,9 +99,13 @@ pub fn merge_callgraph_ci(graph: &mut CallGraph, text: &str) {
             let entry = graph
                 .frames
                 .entry(title.to_owned())
-                .or_insert((bytes, qualifier.clone()));
-            if bytes > entry.0 {
-                *entry = (bytes, qualifier);
+                .or_insert_with(|| (bytes, qualifier.clone()));
+            let prev_bytes = entry.0;
+            let next_dynamic = is_unbounded_dynamic(&qualifier);
+            let cur_dynamic = is_unbounded_dynamic(&entry.1);
+            entry.0 = prev_bytes.max(bytes);
+            if next_dynamic || (!cur_dynamic && bytes > prev_bytes) {
+                entry.1 = qualifier;
             }
         } else if line.starts_with("edge:")
             && let (Some(src), Some(dst)) = (
@@ -228,7 +241,7 @@ pub fn worst_case_path(graph: &CallGraph, entry: &str) -> Result<PathClosure, St
                 "Function '{node}' has no -fstack-usage frame; the link is not closed."
             ));
         };
-        if qualifier.contains("dynamic") && !qualifier.contains("bounded") {
+        if is_unbounded_dynamic(qualifier) {
             return Err(format!(
                 "Function '{node}' has an unbounded dynamic stack frame."
             ));
@@ -335,7 +348,11 @@ pub fn render_receipt(inputs: &ReceiptInputs<'_>) -> Result<(bool, String), Stri
         "| Verdict | **{}** |",
         if pass { "PASS" } else { "FAIL" }
     );
-    let _ = writeln!(md, "| Toolchain | `{}` |", inputs.toolchain);
+    let _ = writeln!(
+        md,
+        "| Toolchain | `{}` |",
+        sanitize_receipt_inline(inputs.toolchain)
+    );
     let _ = writeln!(
         md,
         "| Flags | `{}` |",
@@ -408,12 +425,7 @@ fn run_tool(cmd: &mut Command, what: &str) -> Result<String, String> {
         .output()
         .map_err(|e| format!("failed spawning {what}: {e}"))?;
     if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let snippet: String = err
-            .chars()
-            .filter(|c| !c.is_control() || *c == '\n')
-            .take(2048)
-            .collect();
+        let snippet = crate::scrub_terminal_text(&String::from_utf8_lossy(&out.stderr), 2048, true);
         return Err(format!("{what} failed: {snippet}"));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -445,7 +457,12 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
                 }
                 *slot = Some(crate::bench::resolve_input_path(repo_root, &val));
             }
-            other => return Err(format!("Unknown sram --receipt flag: '{other}'")),
+            other => {
+                return Err(format!(
+                    "Unknown sram --receipt flag: '{}'",
+                    crate::scrub_terminal_text(other, 128, false)
+                ));
+            }
         }
         i += 1;
     }
@@ -481,7 +498,9 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
             .and_then(|n| n.to_str())
             .ok_or_else(|| format!("bad source path '{rel}'"))?
             .to_owned();
-        fs::copy(&src, dir.join(&name)).map_err(|e| format!("copy {rel}: {e}"))?;
+        let bytes = crate::read_regular_bytes_capped(&src, MAX_CI_BYTES)
+            .map_err(|e| format!("read {rel}: {e}"))?;
+        write_atomic_nofollow(&dir.join(&name), &bytes).map_err(|e| format!("copy {rel}: {e}"))?;
         units.push(name);
     }
     let mut objects = Vec::new();
@@ -676,6 +695,57 @@ node: { title: "spsc_pop" label: "spsc_pop\nglue.c:29:10\n24 bytes (static)" }
         })?;
         assert!(!pass_heap);
         assert!(md_heap.contains("malloc"));
+        Ok(())
+    }
+
+    #[test]
+    fn merge_callgraph_ci_preserves_unbounded_dynamic_across_larger_static_frames() {
+        let dyn_ci = "graph: { title: \"a.c\"\nnode: { title: \"sn_core0_step\" label: \"sn_core0_step\\na.c:1:1\\n16 bytes (dynamic)\" }\n}\n";
+        let static_ci = "graph: { title: \"b.c\"\nnode: { title: \"sn_core0_step\" label: \"sn_core0_step\\nb.c:1:1\\n64 bytes (static)\" }\n}\n";
+
+        let mut g1 = CallGraph::default();
+        merge_callgraph_ci(&mut g1, dyn_ci);
+        merge_callgraph_ci(&mut g1, static_ci);
+        assert_eq!(g1.frames.get("sn_core0_step").map(|f| f.0), Some(64));
+        assert!(worst_case_path(&g1, CORE0_ENTRY).is_err());
+
+        let mut g2 = CallGraph::default();
+        merge_callgraph_ci(&mut g2, static_ci);
+        merge_callgraph_ci(&mut g2, dyn_ci);
+        assert_eq!(g2.frames.get("sn_core0_step").map(|f| f.0), Some(64));
+        assert!(worst_case_path(&g2, CORE0_ENTRY).is_err());
+    }
+
+    #[test]
+    fn run_rejects_and_scrubs_unknown_flag_and_render_sanitizes_toolchain() -> Result<(), String> {
+        let err = run(
+            Path::new("."),
+            &["\x1b[31m\u{202E}SRX-PQC-SK1:canary".to_owned()],
+        )
+        .err()
+        .ok_or_else(|| "expected unknown flag error".to_owned())?;
+        assert!(err.contains("[REDACTED:K-INV-12]"), "{err}");
+        assert!(!err.contains('\x1b'), "{err}");
+        assert!(!err.contains('\u{202E}'), "{err}");
+        assert!(!err.contains("canary"), "{err}");
+
+        let g = sample();
+        let (_, md) = render_receipt(&ReceiptInputs {
+            version: "0.0.1",
+            toolchain: "gcc \x1b[31m\u{202E}SRX-PQC-SK1:tc_secret|bad",
+            probe: "probes/rp2350/main.sn",
+            graph: &g,
+            size: SizeTotals {
+                text: 1,
+                data: 0,
+                bss: 0,
+            },
+            nm_text: "",
+        })?;
+        assert!(md.contains("[REDACTED:K-INV-12]"), "{md}");
+        assert!(!md.contains('\x1b'), "{md}");
+        assert!(!md.contains('\u{202E}'), "{md}");
+        assert!(!md.contains("tc_secret"), "{md}");
         Ok(())
     }
 }
