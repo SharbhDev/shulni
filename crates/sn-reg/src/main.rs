@@ -2,7 +2,7 @@
 
 use sn_reg::{RegistryStore, TargetProfile, resolver};
 use std::env;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -113,6 +113,85 @@ fn validate_cli_arg(label: &str, value: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+fn is_windows_reserved_device_name(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg).trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
+            | "COM0"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT0"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn validate_cli_path(label: &str, value: &str) -> Result<PathBuf, String> {
+    validate_cli_arg(label, value)?;
+    if value != value.trim() || value.starts_with('-') {
+        return Err(format!(
+            "{label} must not start with '-' or have leading/trailing whitespace."
+        ));
+    }
+    let path = Path::new(value);
+    for comp in path.components() {
+        if let Component::Normal(os) = comp
+            && let Some(seg) = os.to_str()
+            && (seg.contains(':')
+                || seg.ends_with('.')
+                || seg.ends_with(' ')
+                || is_windows_reserved_device_name(seg))
+        {
+            return Err(format!(
+                "{label} contains an unsafe Windows device name, ADS colon, or trailing dot/space."
+            ));
+        }
+    }
+    Ok(path.to_path_buf())
+}
+
+fn collect_cli_args<I: IntoIterator<Item = std::ffi::OsString>>(
+    raw: I,
+) -> Result<Vec<String>, String> {
+    let mut args: Vec<String> = Vec::new();
+    for item in raw {
+        if args.len() >= MAX_CLI_ARGS {
+            return Err(format!("Too many CLI arguments (max {MAX_CLI_ARGS})."));
+        }
+        if item.len() > MAX_CLI_ARG_BYTES {
+            return Err(format!(
+                "CLI argument exceeds maximum length of {MAX_CLI_ARG_BYTES} bytes."
+            ));
+        }
+        let s = item
+            .into_string()
+            .map_err(|_| "CLI arguments must be valid UTF-8.".to_owned())?;
+        args.push(s);
+    }
+    Ok(args)
 }
 
 fn set_flag_value(
@@ -234,12 +313,14 @@ fn parse_cli_args(args: &[String]) -> Result<RegCommand, String> {
                 }
                 i += 1;
             }
-            let registry = PathBuf::from(reg.ok_or("publish requires --registry <dir>.")?);
+            let registry = validate_cli_path(
+                "publish --registry",
+                &reg.ok_or("publish requires --registry <dir>.")?,
+            )?;
             if positional.len() != 1 {
                 return Err("publish requires a single non-empty path to sn.toml.".to_owned());
             }
-            validate_cli_arg("publish <sn.toml>", &positional[0])?;
-            let manifest = PathBuf::from(&positional[0]);
+            let manifest = validate_cli_path("publish <sn.toml>", &positional[0])?;
             let profile = match profile_raw.as_deref() {
                 Some(raw) => parse_profile(raw)?,
                 None => TargetProfile::HostOsSlab,
@@ -285,10 +366,14 @@ fn parse_cli_args(args: &[String]) -> Result<RegCommand, String> {
                 }
                 i += 1;
             }
-            let registry =
-                PathBuf::from(reg.ok_or_else(|| format!("{cmd} requires --registry <dir>."))?);
-            let out_dir =
-                PathBuf::from(out_dir.ok_or_else(|| format!("{cmd} requires --out <dir>."))?);
+            let registry = validate_cli_path(
+                &format!("{cmd} --registry"),
+                &reg.ok_or_else(|| format!("{cmd} requires --registry <dir>."))?,
+            )?;
+            let out_dir = validate_cli_path(
+                &format!("{cmd} --out"),
+                &out_dir.ok_or_else(|| format!("{cmd} requires --out <dir>."))?,
+            )?;
             let (name, version) = parse_two_positionals(cmd, positional)?;
             if cmd == "fetch" {
                 Ok(RegCommand::Fetch {
@@ -330,8 +415,10 @@ fn parse_cli_args(args: &[String]) -> Result<RegCommand, String> {
                 }
                 i += 1;
             }
-            let registry =
-                PathBuf::from(reg.ok_or_else(|| format!("{cmd} requires --registry <dir>."))?);
+            let registry = validate_cli_path(
+                &format!("{cmd} --registry"),
+                &reg.ok_or_else(|| format!("{cmd} requires --registry <dir>."))?,
+            )?;
             if cmd == "list" {
                 Ok(RegCommand::List { registry })
             } else {
@@ -362,7 +449,10 @@ fn parse_cli_args(args: &[String]) -> Result<RegCommand, String> {
                 }
                 i += 1;
             }
-            let registry = PathBuf::from(reg.ok_or("yank requires --registry <dir>.")?);
+            let registry = validate_cli_path(
+                "yank --registry",
+                &reg.ok_or("yank requires --registry <dir>.")?,
+            )?;
             let (name, version) = parse_two_positionals("yank", positional)?;
             Ok(RegCommand::Yank {
                 registry,
@@ -393,7 +483,10 @@ fn parse_cli_args(args: &[String]) -> Result<RegCommand, String> {
                 }
                 i += 1;
             }
-            let dir = PathBuf::from(dir.ok_or("verify-depot requires --dir <dir>.")?);
+            let dir = validate_cli_path(
+                "verify-depot --dir",
+                &dir.ok_or("verify-depot requires --dir <dir>.")?,
+            )?;
             Ok(RegCommand::VerifyDepot { dir, strict_caps })
         }
         other => Err(format!("Unknown command '{other}'.")),
@@ -401,16 +494,7 @@ fn parse_cli_args(args: &[String]) -> Result<RegCommand, String> {
 }
 
 fn run() -> Result<(), String> {
-    let mut args: Vec<String> = Vec::new();
-    for raw in env::args_os().skip(1) {
-        if args.len() >= MAX_CLI_ARGS {
-            return Err(format!("Too many CLI arguments (max {MAX_CLI_ARGS})."));
-        }
-        let s = raw
-            .into_string()
-            .map_err(|_| "CLI arguments must be valid UTF-8.".to_owned())?;
-        args.push(s);
-    }
+    let args = collect_cli_args(env::args_os().skip(1))?;
     let parsed = match parse_cli_args(&args) {
         Ok(cmd) => cmd,
         Err(err) => {
@@ -795,6 +879,47 @@ mod tests {
             .is_err()
         );
         assert!(parse_cli_args(&args(&["yank", "--registry=r", "demo", " 1.0.0 "])).is_err());
+        let too_many_os: Vec<std::ffi::OsString> = (0..=MAX_CLI_ARGS)
+            .map(|i| std::ffi::OsString::from(format!("arg{i}")))
+            .collect();
+        assert!(collect_cli_args(too_many_os).is_err());
+        assert!(
+            collect_cli_args(vec![std::ffi::OsString::from(
+                "a".repeat(MAX_CLI_ARG_BYTES + 1)
+            )])
+            .is_err()
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt as _;
+            assert!(
+                collect_cli_args(vec![std::ffi::OsString::from_vec(vec![0xFF, 0xFE])]).is_err()
+            );
+        }
+        for bad in [
+            "CONIN$",
+            "COM0",
+            "dir/con .reg",
+            "dir/out:ads",
+            "dir/out.",
+            "dir/sub /leaf",
+            " reg ",
+        ] {
+            assert!(parse_cli_args(&args(&["list", "--registry", bad])).is_err());
+            assert!(
+                parse_cli_args(&args(&[
+                    "fetch",
+                    "--registry=r",
+                    "pkg",
+                    "1.0.0",
+                    "--out",
+                    bad
+                ]))
+                .is_err()
+            );
+            assert!(parse_cli_args(&args(&["verify-depot", "--dir", bad])).is_err());
+            assert!(parse_cli_args(&args(&["publish", "--registry=r", bad])).is_err());
+        }
     }
 
     #[test]

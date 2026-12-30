@@ -34,6 +34,7 @@ enum CliAction<'a> {
 }
 
 const MAX_CLI_ARGS: usize = 256;
+const MAX_CLI_ARG_BYTES: usize = 64 * 1024;
 const MAX_STDERR_SANITIZE_BYTES: usize = 8 * 1024;
 
 use sn_xtask::is_invisible_or_bidi;
@@ -88,6 +89,61 @@ fn parse_min_os_value(val: &str) -> Result<usize, String> {
     Ok(parsed)
 }
 
+fn is_windows_reserved_device_name(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg).trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
+            | "COM0"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT0"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn collect_cli_args<I: IntoIterator<Item = std::ffi::OsString>>(
+    raw: I,
+) -> Result<Vec<String>, String> {
+    let mut args: Vec<String> = Vec::new();
+    for item in raw {
+        if args.len() >= MAX_CLI_ARGS {
+            return Err(format!("Too many CLI arguments (max {MAX_CLI_ARGS})."));
+        }
+        if item.len() > MAX_CLI_ARG_BYTES {
+            return Err(format!(
+                "CLI argument exceeds maximum length of {MAX_CLI_ARG_BYTES} bytes."
+            ));
+        }
+        let s = item
+            .into_string()
+            .map_err(|_| "CLI arguments must be valid UTF-8.".to_owned())?;
+        args.push(s);
+    }
+    Ok(args)
+}
+
 fn parse_gates_bootstrap_receipts(args: &[String]) -> Result<CliAction<'_>, String> {
     let mut dir: Option<String> = None;
     let mut min_os: Option<usize> = None;
@@ -132,9 +188,22 @@ fn parse_gates_bootstrap_receipts(args: &[String]) -> Result<CliAction<'_>, Stri
             ));
         }
         if arg.trim().is_empty()
+            || arg != arg.trim()
             || arg
                 .chars()
                 .any(|c| c.is_control() || is_invisible_or_bidi(c))
+            || std::path::Path::new(arg).components().any(|comp| {
+                matches!(
+                    comp,
+                    std::path::Component::Normal(os)
+                        if os.to_str().is_some_and(|seg| {
+                            seg.contains(':')
+                                || seg.ends_with('.')
+                                || seg.ends_with(' ')
+                                || is_windows_reserved_device_name(seg)
+                        })
+                )
+            })
         {
             return Err(
                 "Invalid receipts directory path for `gates check-bootstrap-receipts`.".to_owned(),
@@ -394,16 +463,7 @@ fn print_usage() {
 }
 
 fn run() -> Result<(), String> {
-    let mut args: Vec<String> = Vec::new();
-    for raw in std::env::args_os().skip(1) {
-        if args.len() >= MAX_CLI_ARGS {
-            return Err(format!("Too many CLI arguments (max {MAX_CLI_ARGS})."));
-        }
-        let s = raw
-            .into_string()
-            .map_err(|_| "CLI arguments must be valid UTF-8.".to_owned())?;
-        args.push(s);
-    }
+    let args = collect_cli_args(std::env::args_os().skip(1))?;
     let action = match parse_cli_args(&args) {
         Ok(action) => action,
         Err(err) => {
@@ -643,6 +703,20 @@ mod tests {
             parse_cli_args(&s(&["gates", "check-bootstrap-receipts", "bad\u{202E}dir"])).is_err()
         );
         assert!(parse_cli_args(&s(&["gates", "check-bootstrap-receipts", "bad\ndir"])).is_err());
+        for bad in [
+            "CONIN$",
+            "COM0",
+            "dir/con .d",
+            "dir/out:ads",
+            "dir/out.",
+            "dir/sub /leaf",
+            " dir ",
+        ] {
+            assert!(
+                parse_cli_args(&s(&["gates", "check-bootstrap-receipts", bad])).is_err(),
+                "expected check-bootstrap-receipts to reject {bad:?}"
+            );
+        }
     }
 
     #[test]
@@ -667,6 +741,24 @@ mod tests {
             .map(|i| format!("arg{i}"))
             .collect();
         assert!(parse_cli_args(&too_many).is_err());
+        let too_many_os: Vec<std::ffi::OsString> = (0..=super::MAX_CLI_ARGS)
+            .map(|i| std::ffi::OsString::from(format!("arg{i}")))
+            .collect();
+        assert!(super::collect_cli_args(too_many_os).is_err());
+        assert!(
+            super::collect_cli_args(vec![std::ffi::OsString::from(
+                "a".repeat(super::MAX_CLI_ARG_BYTES + 1)
+            )])
+            .is_err()
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt as _;
+            assert!(
+                super::collect_cli_args(vec![std::ffi::OsString::from_vec(vec![0xFF, 0xFE])])
+                    .is_err()
+            );
+        }
     }
 
     #[test]
