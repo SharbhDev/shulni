@@ -355,6 +355,30 @@ pub fn sanitize_terminal_text(raw: &str) -> String {
     out
 }
 
+fn is_windows_reserved_component(component: &str) -> bool {
+    if component.ends_with(['.', ' ']) {
+        return true;
+    }
+    let stem = component
+        .split('.')
+        .next()
+        .unwrap_or(component)
+        .trim_end_matches(' ');
+    if stem.eq_ignore_ascii_case("CON")
+        || stem.eq_ignore_ascii_case("PRN")
+        || stem.eq_ignore_ascii_case("AUX")
+        || stem.eq_ignore_ascii_case("NUL")
+        || stem.eq_ignore_ascii_case("CONIN$")
+        || stem.eq_ignore_ascii_case("CONOUT$")
+    {
+        return true;
+    }
+    let bytes = stem.as_bytes();
+    bytes.len() == 4
+        && (bytes[..3].eq_ignore_ascii_case(b"COM") || bytes[..3].eq_ignore_ascii_case(b"LPT"))
+        && matches!(bytes[3], b'1'..=b'9')
+}
+
 pub fn validate_cli_path(label: &str, path: &Path) -> Result<(), SiteError> {
     let Some(s) = path.to_str() else {
         return Err(SiteError::CliUsage(format!(
@@ -373,6 +397,15 @@ pub fn validate_cli_path(label: &str, path: &Path) -> Result<(), SiteError> {
         return Err(SiteError::CliUsage(format!(
             "Invalid path for '{label}': must be non-empty without control or invisible chars."
         )));
+    }
+    for comp in path.components() {
+        if let std::path::Component::Normal(part) = comp
+            && part.to_str().is_some_and(is_windows_reserved_component)
+        {
+            return Err(SiteError::CliUsage(format!(
+                "Invalid path for '{label}': contains reserved Windows device name or trailing dot/space."
+            )));
+        }
     }
     Ok(())
 }
@@ -515,6 +548,11 @@ pub fn parse_args(args: &[String]) -> Result<Command, SiteError> {
             "Too many CLI arguments (max {MAX_CLI_ARGS})."
         )));
     }
+    if args.iter().any(|arg| arg.len() > MAX_CLI_ARG_BYTES) {
+        return Err(SiteError::CliUsage(format!(
+            "CLI argument exceeds maximum length of {MAX_CLI_ARG_BYTES} bytes."
+        )));
+    }
     let Some(first) = args.first().map(String::as_str) else {
         return Err(SiteError::CliUsage(format!(
             "Missing subcommand.\n{}",
@@ -571,7 +609,14 @@ fn parse_build(args: &[String]) -> Result<Command, SiteError> {
     while i < args.len() {
         let flag = args[i].as_str();
         match flag {
-            "-h" | "--help" => return Ok(Command::Help),
+            "-h" | "--help" => {
+                if args.len() > 1 {
+                    return Err(SiteError::CliUsage(format!(
+                        "Unexpected arguments alongside '{flag}' for build."
+                    )));
+                }
+                return Ok(Command::Help);
+            }
             "--target" => {
                 set_once(
                     &mut target,
@@ -677,14 +722,28 @@ fn parse_check(args: &[String]) -> Result<Command, SiteError> {
     while i < args.len() {
         let flag = args[i].as_str();
         match flag {
-            "-h" | "--help" => return Ok(Command::Help),
+            "-h" | "--help" => {
+                if args.len() > 1 {
+                    return Err(SiteError::CliUsage(format!(
+                        "Unexpected arguments alongside '{flag}' for check."
+                    )));
+                }
+                return Ok(Command::Help);
+            }
             "--repo" => set_once(
                 &mut repo,
                 PathBuf::from(next_value(args, &mut i, flag)?),
                 flag,
             )?,
             "--verify-target" => {
-                verify_targets.push(SiteTarget::parse(&next_value(args, &mut i, flag)?)?);
+                let target = SiteTarget::parse(&next_value(args, &mut i, flag)?)?;
+                if verify_targets.contains(&target) {
+                    return Err(SiteError::CliUsage(format!(
+                        "Duplicate '--verify-target' value '{}'.",
+                        target.as_str()
+                    )));
+                }
+                verify_targets.push(target);
             }
             "--out" => set_once(
                 &mut out,
@@ -764,7 +823,14 @@ fn parse_deploy(args: &[String]) -> Result<Command, SiteError> {
     while i < args.len() {
         let flag = args[i].as_str();
         match flag {
-            "-h" | "--help" => return Ok(Command::Help),
+            "-h" | "--help" => {
+                if args.len() > 1 {
+                    return Err(SiteError::CliUsage(format!(
+                        "Unexpected arguments alongside '{flag}' for deploy."
+                    )));
+                }
+                return Ok(Command::Help);
+            }
             "--dir" => set_once(
                 &mut dir,
                 PathBuf::from(next_value(args, &mut i, flag)?),
@@ -1140,5 +1206,60 @@ mod tests {
                 "must reject invalid IPv6 origin: {bad_ipv6}"
             );
         }
+    }
+
+    #[test]
+    fn cli_rejects_reserved_paths_oversized_args_duplicate_targets_and_extra_help() {
+        for bad in [
+            "CON",
+            "dist/NUL.html",
+            "dist/COM1/index.html",
+            "lpt9.txt",
+            "CONIN$",
+            "CONOUT$",
+            "dist ",
+            "dist.",
+        ] {
+            assert!(
+                validate_cli_path("--out", Path::new(bad)).is_err(),
+                "must reject reserved/trailing path: {bad:?}"
+            );
+        }
+        assert!(validate_cli_path("--repo", Path::new(".")).is_ok());
+        assert!(validate_cli_path("--repo", Path::new("../repo")).is_ok());
+
+        let huge_cmd = "x".repeat(MAX_CLI_ARG_BYTES + 1);
+        assert!(parse_args(&[huge_cmd]).is_err());
+
+        assert!(matches!(
+            parse_args(&["build".to_owned(), "--help".to_owned()]),
+            Ok(Command::Help)
+        ));
+        assert!(
+            parse_args(&[
+                "build".to_owned(),
+                "--help".to_owned(),
+                "--extra".to_owned(),
+            ])
+            .is_err()
+        );
+        assert!(
+            parse_args(&[
+                "check".to_owned(),
+                "--verify-target".to_owned(),
+                "website".to_owned(),
+                "--verify-target".to_owned(),
+                "website".to_owned(),
+            ])
+            .is_err()
+        );
+        assert!(
+            parse_args(&[
+                "deploy".to_owned(),
+                "--help".to_owned(),
+                "--dry-run".to_owned(),
+            ])
+            .is_err()
+        );
     }
 }

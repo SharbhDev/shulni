@@ -1,4 +1,6 @@
-use sn_site::cli::{Command, MAX_CLI_ARGS, parse_args, sanitize_terminal_text, usage_text};
+use sn_site::cli::{
+    Command, MAX_CLI_ARG_BYTES, MAX_CLI_ARGS, parse_args, sanitize_terminal_text, usage_text,
+};
 use sn_site::error::SiteError;
 use sn_site::{build_site, check_site, deploy_site};
 use std::env;
@@ -10,6 +12,11 @@ fn run() -> Result<(), SiteError> {
         if args.len() >= MAX_CLI_ARGS {
             return Err(SiteError::CliUsage(format!(
                 "Too many CLI arguments (max {MAX_CLI_ARGS})."
+            )));
+        }
+        if raw.len() > MAX_CLI_ARG_BYTES {
+            return Err(SiteError::CliUsage(format!(
+                "CLI argument exceeds maximum length of {MAX_CLI_ARG_BYTES} bytes."
             )));
         }
         let s = raw
