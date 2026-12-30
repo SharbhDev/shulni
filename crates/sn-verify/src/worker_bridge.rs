@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const VERIFY_WORKER_SCHEMA_VERSION: u64 = 1;
 pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
@@ -252,12 +252,21 @@ pub fn read_framed_message<R: BufRead>(reader: &mut R) -> Result<Option<String>,
         if raw_name.is_empty() || raw_name.bytes().any(|b| b <= 0x20 || b >= 0x7F) {
             return Err("invalid worker header name".to_owned());
         }
+        if raw_val
+            .bytes()
+            .any(|b| (b < 0x20 && b != b'\t') || b == 0x7F)
+        {
+            return Err("invalid control byte in worker header value".to_owned());
+        }
         if raw_name.eq_ignore_ascii_case("content-length") {
             if content_length.is_some() {
                 return Err("duplicate Content-Length header".to_owned());
             }
             let trimmed = raw_val.trim();
-            if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+            if trimmed.is_empty()
+                || (trimmed.len() > 1 && trimmed.starts_with('0'))
+                || !trimmed.bytes().all(|b| b.is_ascii_digit())
+            {
                 return Err("invalid Content-Length header value".to_owned());
             }
             let len = trimmed
@@ -578,6 +587,32 @@ fn reap_child(child: &mut Child) {
     let _ = child.wait();
 }
 
+fn wait_child_until(
+    child: &mut Child,
+    deadline: Instant,
+) -> Result<Option<std::process::ExitStatus>, String> {
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(Some(status)),
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    reap_child(child);
+                    return Ok(None);
+                }
+                let remain = deadline.saturating_duration_since(now);
+                thread::sleep(remain.min(Duration::from_millis(5)));
+            }
+            Err(e) => {
+                reap_child(child);
+                return Err(sanitize_diagnostic_text(&format!(
+                    "failed waiting on verify worker: {e}"
+                )));
+            }
+        }
+    }
+}
+
 /// Invokes `<worker_bin> worker --stdio` for a single bounded framed JSON request.
 pub fn invoke_verify_worker(
     worker_bin: &Path,
@@ -586,6 +621,7 @@ pub fn invoke_verify_worker(
 ) -> Result<ModuleVerifyReport, String> {
     let bin = validate_worker_binary_path(worker_bin)?;
     let timeout = Duration::from_millis(rpc_timeout_ms.clamp(1_000, MAX_WORKER_RPC_TIMEOUT_MS));
+    let deadline = Instant::now() + timeout;
     let mut child = Command::new(&bin)
         .args(["worker", "--stdio"])
         .stdin(Stdio::piped())
@@ -636,7 +672,8 @@ pub fn invoke_verify_worker(
     drop(stdin);
 
     let recv_res = if write_res.is_ok() {
-        match rx.recv_timeout(timeout) {
+        let remain = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(remain) {
             Ok(inner) => inner,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 reap_child(&mut child);
@@ -657,9 +694,22 @@ pub fn invoke_verify_worker(
             .unwrap_or_else(|| "worker write failed".to_owned()))
     };
 
-    let status = child
-        .wait()
-        .map_err(|e| sanitize_diagnostic_text(&format!("failed waiting on verify worker: {e}")))?;
+    let status = if recv_res.is_err() {
+        reap_child(&mut child);
+        None
+    } else {
+        match wait_child_until(&mut child, deadline)? {
+            Some(st) => Some(st),
+            None => {
+                let _ = stdout_handle.join();
+                let _ = stderr_handle.join();
+                return Err(format!(
+                    "verify worker did not exit within {} ms",
+                    timeout.as_millis()
+                ));
+            }
+        }
+    };
     let _ = stdout_handle.join();
     let stderr_snip = stderr_handle.join().unwrap_or_default();
     let stderr_suffix = {
@@ -676,7 +726,7 @@ pub fn invoke_verify_worker(
         Ok(None) => Err(format!(
             "verify worker exited ({}) without sending a response{stderr_suffix}",
             status
-                .code()
+                .and_then(|s| s.code())
                 .map_or_else(|| "signal".to_owned(), |c| c.to_string())
         )),
         Err(err) => Err(format!("{err}{stderr_suffix}")),

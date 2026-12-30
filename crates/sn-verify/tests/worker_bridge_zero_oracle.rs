@@ -58,6 +58,15 @@ fn framing_round_trip_and_rejects_malformed_headers() -> Result<(), String> {
 
     let ctrl_hdr = b"X-\x01Bad: 1\r\nContent-Length: 2\r\n\r\n{}";
     assert!(read_framed_message(&mut BufReader::new(ctrl_hdr.as_slice())).is_err());
+
+    let leading_zero = b"Content-Length: 02\r\n\r\n{}";
+    assert!(read_framed_message(&mut BufReader::new(leading_zero.as_slice())).is_err());
+
+    let embedded_cr = b"X-Info: a\rb\r\nContent-Length: 2\r\n\r\n{}";
+    assert!(read_framed_message(&mut BufReader::new(embedded_cr.as_slice())).is_err());
+
+    let ctrl_val = b"X-Info: \x1b[31mred\r\nContent-Length: 2\r\n\r\n{}";
+    assert!(read_framed_message(&mut BufReader::new(ctrl_val.as_slice())).is_err());
     Ok(())
 }
 
