@@ -1798,3 +1798,29 @@ fn cli_check_and_budget_reject_duplicate_flags_and_unsafe_paths() -> Result<(), 
     }
     Ok(())
 }
+
+#[test]
+fn cli_mcp_and_worker_reject_parent_dir_and_reserved_dir_stems() -> Result<(), String> {
+    use std::process::Command;
+
+    let bin = env!("CARGO_BIN_EXE_srx-sn");
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["mcp", "--cache-dir", "../escape"],
+        vec!["mcp", "--cache-dir", "CONIN$"],
+        vec!["worker", "--stdio", "--depot", "../escape"],
+        vec!["worker", "--stdio", "--depot", "CONOUT$/sub"],
+    ];
+    for args in &cases {
+        let out = Command::new(bin)
+            .args(args)
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert!(
+            !out.status.success(),
+            "expected non-zero exit for args {args:?}, got {:?}: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    Ok(())
+}

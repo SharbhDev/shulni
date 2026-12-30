@@ -4014,7 +4014,21 @@ fn validate_cli_dir_arg(flag: &str, val: &str) -> Result<PathBuf, (u8, String)> 
     {
         return Err((3, format!("Invalid {flag} directory path.")));
     }
-    Ok(PathBuf::from(val))
+    let path = PathBuf::from(val);
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+        || path.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::Normal(seg)
+                    if seg.to_str().is_some_and(is_windows_reserved_stem)
+            )
+        })
+    {
+        return Err((3, format!("Invalid {flag} directory path.")));
+    }
+    Ok(path)
 }
 
 fn check_safe_dir_or_missing_nofollow(dir: &Path) -> Result<(), (u8, String)> {
@@ -4563,6 +4577,25 @@ mod io_hardening_tests {
         assert!(parse_worker_args(&s(&["--stdio", "--depot", "--profile"])).is_err());
         assert!(parse_worker_args(&s(&["--stdio", "--depot=   "])).is_err());
         assert!(parse_worker_args(&s(&["--stdio", "--depot=ok\u{3164}dir"])).is_err());
+        for bad_dir in [
+            "../escape",
+            "a/../b",
+            "CON",
+            "NUL",
+            "CONIN$",
+            "CONOUT$",
+            "con .dir",
+            "CONIN$/sub",
+        ] {
+            assert!(
+                parse_worker_args(&s(&["--stdio", &format!("--depot={bad_dir}")])).is_err(),
+                "expected worker --depot reject: {bad_dir:?}"
+            );
+            assert!(
+                parse_mcp_args(&s(&[&format!("--cache-dir={bad_dir}")])).is_err(),
+                "expected mcp --cache-dir reject: {bad_dir:?}"
+            );
+        }
         assert!(parse_worker_args(&s(&["--stdio", "--profile=rp2350", "--depot=d"])).is_ok());
 
         assert_eq!(
