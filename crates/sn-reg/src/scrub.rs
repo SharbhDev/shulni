@@ -49,9 +49,7 @@ fn find_bearer_prefix(haystack: &str) -> Option<(usize, usize)> {
     None
 }
 
-/// Rejects text containing any `K-INV-12` secret prefix (including escape-split and
-/// invisible-char-split sequences).
-pub fn check_no_secret_patterns(text: &str) -> Result<(), String> {
+fn check_plain_no_secret_patterns(text: &str) -> Result<(), String> {
     if find_bearer_prefix(text).is_some() {
         return Err(
             "K-INV-12 scrub rejected diagnostic containing secret prefix 'Bearer '.".to_owned(),
@@ -64,23 +62,23 @@ pub fn check_no_secret_patterns(text: &str) -> Result<(), String> {
             ));
         }
     }
+    Ok(())
+}
+
+/// Rejects text containing any `K-INV-12` secret prefix (including escape-split,
+/// OSC/DCS/APC-wrapped, and invisible-char-split sequences).
+pub fn check_no_secret_patterns(text: &str) -> Result<(), String> {
+    check_plain_no_secret_patterns(text)?;
     if text
         .chars()
         .any(|c| (c.is_control() && !matches!(c, '\n' | '\t')) || crate::is_disallowed_invisible(c))
     {
         let stripped = strip_terminal_escapes(text);
-        if find_bearer_prefix(&stripped).is_some() {
-            return Err(
-                "K-INV-12 scrub rejected diagnostic containing secret prefix 'Bearer '.".to_owned(),
-            );
-        }
-        for prefix in SECRET_DIAGNOSTIC_PREFIXES {
-            if *prefix != "Bearer " && find_prefix_match(&stripped, prefix).is_some() {
-                return Err(format!(
-                    "K-INV-12 scrub rejected diagnostic containing secret prefix '{prefix}'."
-                ));
-            }
-        }
+        check_plain_no_secret_patterns(&stripped)?;
+        let preserved = strip_escapes_preserve_body(text);
+        check_plain_no_secret_patterns(&preserved)?;
+        let controls_stripped = strip_controls_and_invisibles(text);
+        check_plain_no_secret_patterns(&controls_stripped)?;
     }
     Ok(())
 }
@@ -207,23 +205,49 @@ pub fn redact_secret_spans(raw: &str) -> String {
     redact_secret_spans_impl(raw, false)
 }
 
+/// Strips invisible format characters and non-escape C0 controls (preserving `\x1b`,
+/// `\x07`, C1 controls, `\n`, and `\t`) so secrets split by invisibles or `\0`/`\r` are
+/// matched before terminal escape sequences are stripped.
+fn strip_non_escape_invisibles(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if crate::is_disallowed_invisible(ch) {
+            continue;
+        }
+        if ch.is_control()
+            && !matches!(ch, '\n' | '\t' | '\x1b' | '\x07')
+            && !('\u{0080}'..='\u{009F}').contains(&ch)
+        {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// Redacts direct and escape/invisible-split `K-INV-12` secrets while stripping terminal escapes.
 pub fn scrub_and_strip_terminal_escapes(raw: &str) -> String {
-    let first = redact_secret_spans_impl(raw, true);
+    let normalized = strip_non_escape_invisibles(raw);
+    let first = redact_secret_spans_impl(&normalized, true);
     redact_secret_spans_impl(&first, false)
 }
 
-/// Scrubs direct and invisible-char-split `K-INV-12` secret spans from diagnostic text.
+/// Scrubs direct and escape/invisible-char-split `K-INV-12` secret spans from diagnostic text.
 pub fn scrub_secret_text(raw: &str) -> String {
     let direct = redact_secret_spans(raw);
     if direct
         .chars()
         .any(|c| (c.is_control() && !matches!(c, '\n' | '\t')) || crate::is_disallowed_invisible(c))
     {
-        let stripped = strip_terminal_escapes(&direct);
-        let redacted_stripped = redact_secret_spans(&stripped);
-        if redacted_stripped != stripped {
-            return redacted_stripped;
+        for candidate in [
+            strip_terminal_escapes(&direct),
+            strip_escapes_preserve_body(&direct),
+            strip_controls_and_invisibles(&direct),
+        ] {
+            let redacted = redact_secret_spans(&candidate);
+            if redacted != candidate {
+                return redacted;
+            }
         }
     }
     direct
@@ -261,6 +285,94 @@ fn skip_st_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, allow_
             break;
         }
     }
+}
+
+fn skip_optional_osc_param_header(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    let mut probe = chars.clone();
+    let mut count = 0usize;
+    while let Some(&c) = probe.peek() {
+        if c.is_ascii_digit() {
+            let _ = probe.next();
+            count += 1;
+        } else if c == ';' {
+            for _ in 0..=count {
+                let _ = chars.next();
+            }
+            return;
+        } else {
+            return;
+        }
+    }
+}
+
+/// Strips escape introducers, CSI/`nF` sequences, OSC parameter prefixes, ST terminators,
+/// disallowed controls, and invisible scalars without swallowing OSC/DCS/APC/PM/SOS bodies.
+fn strip_escapes_preserve_body(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    skip_csi_sequence(&mut chars);
+                }
+                Some(']') => {
+                    let _ = chars.next();
+                    skip_optional_osc_param_header(&mut chars);
+                }
+                Some('P' | 'X' | '^' | '_' | '\\') => {
+                    let _ = chars.next();
+                }
+                Some('(' | ')' | '*' | '+' | '#' | '%') => {
+                    while let Some(&c) = chars.peek() {
+                        if ('!'..='/').contains(&c) {
+                            let _ = chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    if let Some(&c) = chars.peek()
+                        && ('0'..='~').contains(&c)
+                    {
+                        let _ = chars.next();
+                    }
+                }
+                Some('0'..='~') => {
+                    let _ = chars.next();
+                }
+                _ => {}
+            },
+            '\u{009B}' => {
+                skip_csi_sequence(&mut chars);
+            }
+            '\u{009D}' => {
+                skip_optional_osc_param_header(&mut chars);
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009C}' | '\u{009E}' | '\u{009F}' => {}
+            '\r' => {}
+            _ if (ch.is_control() && !matches!(ch, '\n' | '\t'))
+                || crate::is_disallowed_invisible(ch) => {}
+            _ => cleaned.push(ch),
+        }
+    }
+    cleaned
+}
+
+/// Strips only `\r`, disallowed controls, and invisible characters without consuming
+/// any printable character following an escape introducer.
+fn strip_controls_and_invisibles(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch == '\r'
+            || (ch.is_control() && !matches!(ch, '\n' | '\t'))
+            || crate::is_disallowed_invisible(ch)
+        {
+            continue;
+        }
+        cleaned.push(ch);
+    }
+    cleaned
 }
 
 /// Strips 7-bit ANSI and 8-bit C1 terminal escape sequences, `\r`, disallowed controls,
@@ -578,5 +690,37 @@ mod tests {
         );
         assert!(check_no_secret_patterns("-----begin private key-----").is_err());
         assert!(check_no_secret_patterns("-----be\x1b[31mgin private key-----").is_err());
+    }
+
+    #[test]
+    fn closes_osc_dcs_apc_escape_swallow_and_esc_invisible_secret_bypasses() {
+        for sample in [
+            "SRX-PQC-\x1b]0;SK1:unterminated_osc_canary",
+            "\x1b]0;sk_\u{200B}live_osc_canary\x07",
+            "\x1b_SRX-PQC-\x1b[31mSK1:apc_canary\x1b\\",
+            "gh\x1bPp_dcs_canary",
+            "\u{009D}0;Bearer\u{200B} c1_osc_bearer_canary\u{009C}",
+            "\u{009F}sk_\u{3164}live_c1_apc_canary\u{009C}",
+            "\x1bSRX-PQC-\u{200B}SK1:esc_inv_canary",
+        ] {
+            assert!(
+                check_no_secret_patterns(sample).is_err(),
+                "check_no_secret_patterns missed {sample:?}"
+            );
+            let scrubbed = scrub_secret_text(sample);
+            assert!(
+                !scrubbed.contains("canary") && scrubbed.contains("[REDACTED:K-INV-12]"),
+                "scrub_secret_text leaked for {sample:?}: {scrubbed:?}"
+            );
+            let stripped = scrub_and_strip_terminal_escapes(sample);
+            assert!(
+                !stripped.contains("canary"),
+                "scrub_and_strip_terminal_escapes leaked for {sample:?}: {stripped:?}"
+            );
+        }
+        assert_eq!(
+            scrub_and_strip_terminal_escapes("\x1b[31merr \x1bSRX-PQC-\u{200B}SK1:esc_inv_canary"),
+            "err [REDACTED:K-INV-12]"
+        );
     }
 }
