@@ -954,16 +954,19 @@ impl RelEnv {
                 let (out, op_traps) = match op {
                     UnOp::Neg => {
                         let neg_iv = iv.iv_neg();
+                        let inner_signed_ty = (!is_int_literal_expr(inner))
+                            .then(|| self.expr_int_ty(inner, consts))
+                            .flatten()
+                            .filter(is_signed_int_ir_ty);
                         if is_int_literal_expr(inner) {
                             (neg_iv, false)
-                        } else {
-                            let ty_iv = self
-                                .expr_int_ty(expr, consts)
-                                .and_then(|t| Interval::from_ir_ty(&t))
-                                .unwrap_or_else(|| {
-                                    Interval::new(i128::from(i64::MIN), i128::from(i64::MAX))
-                                });
+                        } else if let Some(t) = inner_signed_ty
+                            && let Some(ty_iv) = Interval::from_ir_ty(&t)
+                        {
                             clip_trapping_interval(neg_iv, ty_iv)
+                        } else {
+                            // Unsigned unary negation wraps to `I64` in C11 (`srx_sn_wrap_sub_u64`).
+                            (wrap_interval_64(neg_iv, true).0, false)
                         }
                     }
                     UnOp::Not => {
@@ -1914,5 +1917,26 @@ mod soundness_tests {
             !iv.contains(i128::from((-4_i64 as u64).wrapping_shl(1))),
             "an `I64` shift has no value above `i64::MAX`: {iv:?}"
         );
+    }
+
+    #[test]
+    fn eval_interval_checked_unsigned_neg_wraps_to_i64_without_trapping() {
+        let mut env = RelEnv::default();
+        let u64_iv = Interval::new(0, i128::from(u64::MAX));
+        env.set_ty_bound("x", u64_iv);
+        env.set_var("x", u64_iv, None);
+        let sp = Span::single(1, 1);
+        let expr = Expr::Unary {
+            op: UnOp::Neg,
+            expr: Box::new(Expr::Ident("x".to_owned(), sp)),
+            span: sp,
+        };
+        let (iv, form, traps) = env.eval_interval_checked(&expr, &BTreeMap::new());
+        assert_eq!(
+            iv,
+            Interval::new(i128::from(i64::MIN), i128::from(i64::MAX))
+        );
+        assert_eq!(form, None);
+        assert!(!traps);
     }
 }

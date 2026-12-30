@@ -200,6 +200,10 @@ impl<'a> Analyzer<'a> {
                 } else if prior_mut_roots.is_empty()
                     || !expr_mentions_any_ident(&ct.expr, &prior_mut_roots)
                 {
+                    if plain_env.eval_interval_checked(&ct.expr, &self.consts).2 {
+                        plain_env.unreachable = true;
+                        break;
+                    }
                     plain_env.refine_cond(&ct.expr, true, &self.consts);
                 }
             }
@@ -256,6 +260,9 @@ impl<'a> Analyzer<'a> {
                 } else if prior_mut_roots.is_empty()
                     || !expr_mentions_any_ident(&ct.expr, &prior_mut_roots)
                 {
+                    if env.eval_interval_checked(&ct.expr, &self.consts).2 && !env.unreachable {
+                        env.definite_trap = true;
+                    }
                     env.refine_cond(&ct.expr, true, &self.consts);
                 }
             }
@@ -2078,6 +2085,8 @@ impl<'a> Analyzer<'a> {
                     .resolve_ty(scrutinee)
                     .or_else(|| self.infer_expr_ty(scrutinee));
                 let mut mutated = BTreeSet::new();
+                let mut any_arm_reachable = false;
+                let mut all_arms_trapped = !arms.is_empty();
                 for arm in arms {
                     let mut arm_env = env.clone();
                     if let Some(b) = &arm.binding {
@@ -2114,10 +2123,23 @@ impl<'a> Analyzer<'a> {
                     } else {
                         let _ = self.eval_expr(&mut arm_env, &arm.expr);
                     }
+                    if !arm_env.unreachable {
+                        any_arm_reachable = true;
+                        all_arms_trapped &= arm_env.definite_trap;
+                    }
                     collect_expr_mutated(&arm.expr, &self.mut_ref_env, &mut mutated);
                 }
                 for m in &mutated {
                     self.rebind_mutated_prefix(env, m);
+                }
+                if !env.unreachable
+                    && any_arm_reachable
+                    && all_arms_trapped
+                    && scrut_ty
+                        .as_ref()
+                        .is_some_and(|st| match_is_exhaustive(self.module, st, arms))
+                {
+                    env.definite_trap = true;
                 }
                 (Interval::top(), None)
             }
@@ -2146,13 +2168,28 @@ impl<'a> Analyzer<'a> {
                 for m in &cond_muts {
                     self.rebind_mutated_prefix(&mut e_env, m);
                 }
-                let _ = self.eval_stmts(then_body, t_env, false);
-                let _ = self.eval_stmts(else_body, e_env, false);
+                let (t_out, t_exit) = self.eval_stmts(then_body, t_env, false);
+                let (e_out, e_exit) = self.eval_stmts(else_body, e_env, false);
                 let mut mutated = BTreeSet::new();
                 collect_mutated(then_body, &self.mut_ref_env, &mut mutated);
                 collect_mutated(else_body, &self.mut_ref_env, &mut mutated);
                 for m in &mutated {
                     self.rebind_mutated_prefix(env, m);
+                }
+                let branch_out = match (t_exit, e_exit) {
+                    (true, true) => {
+                        env.unreachable = true;
+                        None
+                    }
+                    (true, false) => Some(e_out),
+                    (false, true) => Some(t_out),
+                    (false, false) => Some(t_out.join(&e_out)),
+                };
+                if let Some(out) = branch_out
+                    && !env.unreachable
+                    && out.definite_trap
+                {
+                    env.definite_trap = true;
                 }
                 (Interval::top(), None)
             }

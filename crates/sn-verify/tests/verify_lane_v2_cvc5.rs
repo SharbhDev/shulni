@@ -4401,3 +4401,100 @@ pub fn short_circuit_and_ok(x: U8) -> U8 ! {} requires x == 255 ensures result =
     }
     Ok(())
 }
+
+#[test]
+fn v2_live_solver_signed_neg_branch_and_requires_trap_soundness() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let src = "\
+pub fn neg_i64_gt_min(x: I64) -> I64 ! {} ensures result > -9223372036854775808 {
+    -x
+}
+
+pub fn if_stmt_both_trap(c: Bool, x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    if c {
+        let _a: U8 = x + 1
+    } else {
+        let _b: U8 = x + 1
+    }
+    1
+}
+
+pub fn if_expr_multi_stmt_trap(x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    let _y: U8 = if true {
+        let t: U8 = x + 1
+        t
+    } else {
+        0
+    }
+    1
+}
+
+pub fn if_single_branch_trap_ok(c: Bool, x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    if c {
+        let _a: U8 = x + 1
+    }
+    1
+}
+
+pub fn match_both_trap(o: Option<U8>, x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    let _y: U8 = match o {
+        Some(_) => x + 1,
+        None => x + 1,
+    }
+    1
+}
+
+pub fn match_partial_trap_ok(o: Option<U8>, x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    let _y: U8 = match o {
+        Some(_) => x + 1,
+        None => 0,
+    }
+    1
+}
+
+pub fn trapping_plain_requires(x: U8) -> U8 ! {} requires x == 255 requires (x + 1) > 0 ensures result == 1 {
+    1
+}
+";
+    let rep = verify_source("v2_neg_branch_traps.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+
+    for name in [
+        "if_stmt_both_trap",
+        "if_expr_multi_stmt_trap",
+        "match_both_trap",
+        "trapping_plain_requires",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Unknown,
+            "expected V2 Unknown for {name}, got {f:#?}"
+        );
+    }
+    assert!(
+        rep.find_fn("trapping_plain_requires")
+            .ok_or("missing trapping_plain_requires")?
+            .vacuous
+    );
+
+    for name in [
+        "neg_i64_gt_min",
+        "if_single_branch_trap_ok",
+        "match_partial_trap_ok",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected V2 Proved for {name}, got {f:#?}"
+        );
+    }
+    Ok(())
+}

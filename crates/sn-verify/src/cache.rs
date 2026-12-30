@@ -9,8 +9,8 @@ use std::path::Path;
 
 const MAX_CACHE_BYTES: u64 = 16 * 1024;
 
-pub const VERIFIER_VERSION: &str = "sn-verify-v1.44";
-pub const VERIFIER_VERSION_V2: &str = "sn-verify-v2.41";
+pub const VERIFIER_VERSION: &str = "sn-verify-v1.45";
+pub const VERIFIER_VERSION_V2: &str = "sn-verify-v2.42";
 
 fn sanitize_cex(raw: &str) -> String {
     scrub_and_strip_terminal_escapes(raw).replace(['\n', '\r', '\t'], " ")

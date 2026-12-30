@@ -535,6 +535,10 @@ enum CaseKind {
     BuggyFallbackImmBorrowAliasCallDiv,
     BuggyIfBlockLetU8Shift,
     BuggyTopLetShadowParamFallthroughEnsures,
+    BuggyIfBothTrapEnsures,
+    BuggyMatchBothTrapEnsures,
+    SafeTrapOvfAddGtU8,
+    SafeNegI8GtMin,
 }
 
 impl CaseKind {
@@ -680,6 +684,8 @@ impl CaseKind {
                 | Self::BuggyBareRetEnsuresViolation
                 | Self::BuggyNarrowArgOkDiffOob
                 | Self::BuggyGuardMutByValEnsuresDiv
+                | Self::BuggyIfBothTrapEnsures
+                | Self::BuggyMatchBothTrapEnsures
         )
     }
 }
@@ -1457,7 +1463,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::BuggyV2BitwiseVacuousRequiresDiv,
             ),
         },
-        _ => match (idx / 16) % 31 {
+        _ => match (idx / 16) % 35 {
             0 => (
                 format!(
                     "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i <= {arr_len} {{\n    let a: [U64; {arr_len}] = [0; {arr_len}]\n    a[i]\n}}\n"
@@ -1638,6 +1644,30 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggyUntypedArrLitOob,
             ),
+            30 => (
+                format!(
+                    "pub fn {fn_name}(c: Bool, x: U8) -> U8 ! {{}} requires x == 255 ensures result == 1 {{\n    if c {{\n        let _a: U8 = x + 1\n    }} else {{\n        let _b: U8 = x + 1\n    }}\n    1\n}}\n"
+                ),
+                CaseKind::BuggyIfBothTrapEnsures,
+            ),
+            31 => (
+                format!(
+                    "pub fn {fn_name}(o: Option<U8>, x: U8) -> U8 ! {{}} requires x == 255 ensures result == 1 {{\n    let _y: U8 = match o {{\n        Some(_) => x + 1,\n        None => x + 1,\n    }}\n    1\n}}\n"
+                ),
+                CaseKind::BuggyMatchBothTrapEnsures,
+            ),
+            32 => (
+                format!(
+                    "pub fn {fn_name}(x: U8) -> U8 ! {{}} requires x < 255 ensures result > x {{\n    x + 1\n}}\n"
+                ),
+                CaseKind::SafeTrapOvfAddGtU8,
+            ),
+            33 => (
+                format!(
+                    "pub fn {fn_name}(x: I8) -> I8 ! {{}} requires x > -128 ensures result > -128 {{\n    -x\n}}\n"
+                ),
+                CaseKind::SafeNegI8GtMin,
+            ),
             _ => (
                 format!(
                     "pub fn {fn_name}(a: U8) -> U64 ! {{}} {{\n    let m = a / 2\n    m << 8\n}}\n"
@@ -1720,6 +1750,16 @@ fn append_driver_call(drv: &mut String, idx: usize, name: &str, kind: CaseKind) 
         CaseKind::EnsuresAddGuarded => {
             drv.push_str(&format!(
                 "    sink ^= (uint64_t)sn_{name}(0u, 0u);\n    sink ^= (uint64_t)sn_{name}({cap}u, {cap}u);\n"
+            ));
+        }
+        CaseKind::SafeTrapOvfAddGtU8 => {
+            drv.push_str(&format!(
+                "    sink ^= (uint64_t)sn_{name}(0u);\n    sink ^= (uint64_t)sn_{name}(254u);\n"
+            ));
+        }
+        CaseKind::SafeNegI8GtMin => {
+            drv.push_str(&format!(
+                "    sink ^= (uint64_t)sn_{name}(-127);\n    sink ^= (uint64_t)sn_{name}(127);\n"
             ));
         }
         _ => {}
@@ -1837,7 +1877,12 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
                 let mut queries_by_fn: BTreeMap<String, Vec<SolverAnswer>> = BTreeMap::new();
                 for obl in &smt_report.obligations {
                     if let Some((kind, _)) = kind_by_fn.get(&obl.fn_name)
-                        && *kind != CaseKind::BuggyV2BitwiseVacuousRequiresDiv
+                        && !matches!(
+                            *kind,
+                            CaseKind::BuggyV2BitwiseVacuousRequiresDiv
+                                | CaseKind::BuggyIfBothTrapEnsures
+                                | CaseKind::BuggyMatchBothTrapEnsures
+                        )
                     {
                         let ans =
                             run_smt2_query(solver, &obl.script, config.rlimit, config.timeout_ms);
@@ -1860,6 +1905,31 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
                             ));
                         }
                         solver_checked_fns = solver_checked_fns.saturating_add(1);
+                        continue;
+                    }
+                    if matches!(
+                        *kind,
+                        CaseKind::BuggyIfBothTrapEnsures | CaseKind::BuggyMatchBothTrapEnsures
+                    ) {
+                        let v2_cfg = VerifyConfig {
+                            lane: VerifyLane::V2,
+                            cvc5_path: Some(solver.clone()),
+                            rlimit: config.rlimit,
+                            timeout_ms: config.timeout_ms,
+                            ..VerifyConfig::default()
+                        };
+                        let v2_rep = verify_source(&format!("{fn_name}.sn"), fn_src, &v2_cfg)
+                            .map_err(|d| format!("batch {batch_idx} v2 failed: {d:?}"))?;
+                        let v2_fn = v2_rep
+                            .find_fn(fn_name)
+                            .ok_or_else(|| format!("batch {batch_idx}: missing v2 {fn_name}"))?;
+                        if v2_fn.verdict != VerifyVerdict::Unknown {
+                            return Err(format!(
+                                "SOUNDNESS BUG: V2 failed to keep always-trapping branch case Unknown for {fn_name}: {v2_fn:#?}"
+                            ));
+                        }
+                        solver_checked_fns = solver_checked_fns.saturating_add(1);
+                        solver_queries = solver_queries.saturating_add(1);
                         continue;
                     }
                     if *kind == CaseKind::BuggyV2BitwiseVacuousRequiresDiv {

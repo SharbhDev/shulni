@@ -919,3 +919,58 @@ pub fn u8_wrap_add_mod(x: U8) -> U8 ! {} requires x == 255 ensures result == 0 {
     );
     Ok(())
 }
+
+#[test]
+fn emit_smt2_signed_neg_and_branches_propagate_trap_guards() -> Result<(), String> {
+    let src = "\
+pub fn neg_i64(x: I64) -> I64 ! {} ensures result > -9223372036854775808 {
+    -x
+}
+
+pub fn if_both_trap(c: Bool, x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    if c {
+        let _a: U8 = x + 1
+    } else {
+        let _b: U8 = x + 1
+    }
+    1
+}
+
+pub fn match_both_trap(o: Option<U8>, x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    let _y: U8 = match o {
+        Some(_) => x + 1,
+        None => x + 1,
+    }
+    1
+}
+";
+    let report = emit_source_smt2("neg_branch_guards.sn", src, TargetProfile::default(), false)
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    let s_neg = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "neg_i64" && o.kind == ObligationKind::Ensures)
+        .ok_or("missing neg_i64 Ensures")?;
+    assert_valid_smt2(&s_neg.script);
+    assert!(
+        s_neg.script.contains("; No-overflow trap guards") && s_neg.script.contains("distinct"),
+        "signed -x must emit distinct MIN trap guard:\n{}",
+        s_neg.script
+    );
+
+    for name in ["if_both_trap", "match_both_trap"] {
+        let obl = report
+            .obligations
+            .iter()
+            .find(|o| o.fn_name == name && o.kind == ObligationKind::Ensures)
+            .ok_or_else(|| format!("missing {name} Ensures"))?;
+        assert_valid_smt2(&obl.script);
+        assert!(
+            obl.script.contains("; No-overflow trap guards"),
+            "{name} must carry branch trap guards:\n{}",
+            obl.script
+        );
+    }
+    Ok(())
+}

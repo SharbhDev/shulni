@@ -1685,6 +1685,7 @@ fn apply_assign_bin(
     let ri = rhs.as_i128().ok_or(Flow::Abort)?;
     match op {
         BinOp::Add | BinOp::Sub | BinOp::Mul => {
+            let (op_lo, op_hi) = int_ty_bounds(op_ty).ok_or(Flow::Abort)?;
             let (lo, hi) = int_ty_bounds(target_ty).ok_or(Flow::Abort)?;
             let exact = match op {
                 BinOp::Add => li.checked_add(ri),
@@ -1693,7 +1694,7 @@ fn apply_assign_bin(
                 _ => None,
             }
             .ok_or(Flow::Abort)?;
-            if exact < lo || exact > hi {
+            if exact < op_lo || exact > op_hi || exact < lo || exact > hi {
                 return Err(Flow::Abort);
             }
             Ok(Val::Int(exact))

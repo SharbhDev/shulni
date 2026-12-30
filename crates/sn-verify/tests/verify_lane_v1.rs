@@ -2283,8 +2283,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.44");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.41");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.45");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.42");
 
     let src = "\
 @trusted_extern
@@ -6418,5 +6418,98 @@ fn strict_no_trap_requires_overflow_proof_for_ensures_claims() -> Result<(), Str
         report.find_fn("f").ok_or("missing report")?.verdict,
         VerifyVerdict::Proved
     );
+    Ok(())
+}
+
+#[test]
+fn v1_signed_neg_branch_and_requires_trap_soundness() -> Result<(), String> {
+    let src = "\
+pub fn neg_i64_gt_min(x: I64) -> I64 ! {} ensures result > -9223372036854775808 {
+    -x
+}
+
+pub fn if_stmt_both_trap(c: Bool, x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    if c {
+        let _a: U8 = x + 1
+    } else {
+        let _b: U8 = x + 1
+    }
+    1
+}
+
+pub fn if_expr_multi_stmt_trap(x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    let _y: U8 = if true {
+        let t: U8 = x + 1
+        t
+    } else {
+        0
+    }
+    1
+}
+
+pub fn if_single_branch_trap_ok(c: Bool, x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    if c {
+        let _a: U8 = x + 1
+    }
+    1
+}
+
+pub fn match_both_trap(o: Option<U8>, x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    let _y: U8 = match o {
+        Some(_) => x + 1,
+        None => x + 1,
+    }
+    1
+}
+
+pub fn match_partial_trap_ok(o: Option<U8>, x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    let _y: U8 = match o {
+        Some(_) => x + 1,
+        None => 0,
+    }
+    1
+}
+
+pub fn trapping_plain_requires(x: U8) -> U8 ! {} requires x == 255 requires (x + 1) > 0 ensures result == 1 {
+    1
+}
+";
+    let rep = verify_source("v1_neg_branch_traps.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "if_stmt_both_trap",
+        "if_expr_multi_stmt_trap",
+        "match_both_trap",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Unknown,
+            "expected Unknown for {name}, got {f:#?}"
+        );
+    }
+
+    let vac = rep
+        .find_fn("trapping_plain_requires")
+        .ok_or("missing trapping_plain_requires")?;
+    assert_eq!(vac.verdict, VerifyVerdict::Unknown, "{vac:#?}");
+    assert!(
+        vac.vacuous,
+        "expected vacuous=true for trapping_plain_requires: {vac:#?}"
+    );
+
+    for name in [
+        "neg_i64_gt_min",
+        "if_single_branch_trap_ok",
+        "match_partial_trap_ok",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected Proved for {name}, got {f:#?}"
+        );
+    }
     Ok(())
 }

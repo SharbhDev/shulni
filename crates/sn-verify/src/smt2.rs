@@ -7,8 +7,8 @@ use crate::analyzer::{
     MutRefEnv, ObligationKind, ObligationStatus, analyze_function_with_summaries,
     build_module_summaries, build_path_expr, collect_call_arg_mut_roots, collect_expr_mutated,
     collect_mutated, eval_module_consts, expr_contains_break, expr_mentions_any_ident,
-    is_opaque_secret_fn, is_vacuous_requires_v1, match_arm_binding_ty, path_is_mutated,
-    stmts_contain_break, unwrap_ref_ty,
+    is_opaque_secret_fn, is_vacuous_requires_v1, match_arm_binding_ty, match_is_exhaustive,
+    path_is_mutated, stmts_contain_break, unwrap_ref_ty,
 };
 use crate::domain::{
     IntBuiltin, arith_int_ty, expr_to_path, int_builtin_ret_ty, is_int_ir_ty, is_int_literal_expr,
@@ -1090,10 +1090,7 @@ impl<'a> SmtEmitter<'a> {
                             signed: true,
                         };
                         let coerced = coerce_term_to_sort(&t, target)?;
-                        if t.is_lit.is_none() {
-                            let min_bv = bv_signed_min(64);
-                            ctx.push_trap_guard(format!("(distinct {coerced} {min_bv})"));
-                        }
+                        // Unsigned unary negation wraps to `I64` in C11 (`srx_sn_wrap_sub_u64`).
                         Some(EncTerm {
                             expr: format!("(bvneg {coerced})"),
                             sort: target,
@@ -1693,8 +1690,19 @@ impl<'a> SmtEmitter<'a> {
                 self.walk_expr(ctx, scrutinee);
                 let scrut_ty = self.resolve_expr_ty(ctx, scrutinee);
                 let mut mutated = BTreeSet::new();
+                let mut cur_declared = ctx.declared_syms.clone();
+                let mut cur_next_ssa = ctx.next_ssa;
+                let mut cur_next_fresh = ctx.next_fresh;
+                let base_decls = ctx.decls.len();
+                let base_asserts = ctx.asserts.len();
+                let base_guards = ctx.trap_guards.len();
+                let mut arm_records: Vec<(Vec<String>, Vec<String>, Vec<String>)> =
+                    Vec::with_capacity(arms.len());
                 for arm in arms {
                     let mut arm_ctx = ctx.clone();
+                    arm_ctx.declared_syms = cur_declared;
+                    arm_ctx.next_ssa = cur_next_ssa;
+                    arm_ctx.next_fresh = cur_next_fresh;
                     if let Some(b) = &arm.binding {
                         arm_ctx.remove_prefix(b);
                         arm_ctx.shadowed_names.insert(b.clone());
@@ -1706,10 +1714,34 @@ impl<'a> SmtEmitter<'a> {
                         }
                     }
                     self.walk_expr(&mut arm_ctx, &arm.expr);
+                    cur_declared = arm_ctx.declared_syms;
+                    cur_next_ssa = arm_ctx.next_ssa;
+                    cur_next_fresh = arm_ctx.next_fresh;
+                    let arm_decls = arm_ctx.decls.split_off(base_decls);
+                    let arm_asserts = arm_ctx.asserts.split_off(base_asserts);
+                    let arm_guards = arm_ctx.trap_guards.split_off(base_guards);
+                    arm_records.push((arm_decls, arm_asserts, arm_guards));
                     collect_expr_mutated(&arm.expr, &self.mut_ref_env, &mut mutated);
                 }
                 for m in &mutated {
                     ctx.havoc_prefix(m);
+                }
+                if !arms.is_empty()
+                    && scrut_ty
+                        .as_ref()
+                        .is_some_and(|st| match_is_exhaustive(self.module, st, arms))
+                    && arm_records.iter().all(|(_, _, g)| !g.is_empty())
+                {
+                    let mut arm_conjs = Vec::with_capacity(arm_records.len());
+                    for (arm_decls, mut arm_asserts, arm_guards) in arm_records {
+                        ctx.decls.extend(arm_decls);
+                        arm_asserts.extend(arm_guards);
+                        arm_conjs.push(conjoin_smt_bools(arm_asserts));
+                    }
+                    ctx.declared_syms.extend(cur_declared);
+                    ctx.next_ssa = ctx.next_ssa.max(cur_next_ssa);
+                    ctx.next_fresh = ctx.next_fresh.max(cur_next_fresh);
+                    ctx.push_trap_guard(disjoin_smt_bools(arm_conjs));
                 }
             }
             Expr::If {
@@ -1728,21 +1760,47 @@ impl<'a> SmtEmitter<'a> {
                 } else {
                     None
                 };
+                let base_decls = ctx.decls.len();
+                let base_guards = ctx.trap_guards.len();
                 let mut t_ctx = ctx.clone();
                 if let Some(ref c) = c_smt {
                     t_ctx.asserts.push(c.clone());
                 }
+                let t_assert_start = t_ctx.asserts.len();
+                let t_exit = self.walk_stmts(then_body, &mut t_ctx, false);
                 let mut e_ctx = ctx.clone();
+                e_ctx.declared_syms = t_ctx.declared_syms.clone();
+                e_ctx.next_ssa = t_ctx.next_ssa;
+                e_ctx.next_fresh = t_ctx.next_fresh;
                 if let Some(ref c) = c_smt {
                     e_ctx.asserts.push(format!("(not {c})"));
                 }
-                let _ = self.walk_stmts(then_body, &mut t_ctx, false);
-                let _ = self.walk_stmts(else_body, &mut e_ctx, false);
-                let mut mutated = BTreeSet::new();
-                collect_mutated(then_body, &self.mut_ref_env, &mut mutated);
-                collect_mutated(else_body, &self.mut_ref_env, &mut mutated);
-                for m in &mutated {
-                    ctx.havoc_prefix(m);
+                let e_assert_start = e_ctx.asserts.len();
+                let e_exit = self.walk_stmts(else_body, &mut e_ctx, false);
+                match (t_exit, e_exit) {
+                    (true, true) => {}
+                    (true, false) => *ctx = e_ctx,
+                    (false, true) => *ctx = t_ctx,
+                    (false, false) => {
+                        let mut mutated = BTreeSet::new();
+                        collect_mutated(then_body, &self.mut_ref_env, &mut mutated);
+                        collect_mutated(else_body, &self.mut_ref_env, &mut mutated);
+                        for m in &mutated {
+                            ctx.havoc_prefix(m);
+                        }
+                        if let Some(ref c) = c_smt {
+                            merge_branch_trap_guards(
+                                ctx,
+                                c,
+                                base_decls,
+                                base_guards,
+                                &t_ctx,
+                                t_assert_start,
+                                &e_ctx,
+                                e_assert_start,
+                            );
+                        }
+                    }
                 }
             }
             Expr::Loop { body, .. } => {
@@ -2077,16 +2135,23 @@ impl<'a> SmtEmitter<'a> {
                         } else {
                             None
                         };
+                        let base_decls = ctx.decls.len();
+                        let base_guards = ctx.trap_guards.len();
                         let mut t_ctx = ctx.clone();
                         if let Some(ref c) = c_smt {
                             t_ctx.asserts.push(c.clone());
                         }
+                        let t_assert_start = t_ctx.asserts.len();
+                        let branch_tail = check_tail_return && is_last && !else_body.is_empty();
+                        let t_exit = self.walk_stmts(then_body, &mut t_ctx, branch_tail);
                         let mut e_ctx = ctx.clone();
+                        e_ctx.declared_syms = t_ctx.declared_syms.clone();
+                        e_ctx.next_ssa = t_ctx.next_ssa;
+                        e_ctx.next_fresh = t_ctx.next_fresh;
                         if let Some(ref c) = c_smt {
                             e_ctx.asserts.push(format!("(not {c})"));
                         }
-                        let branch_tail = check_tail_return && is_last && !else_body.is_empty();
-                        let t_exit = self.walk_stmts(then_body, &mut t_ctx, branch_tail);
+                        let e_assert_start = e_ctx.asserts.len();
                         let e_exit = self.walk_stmts(else_body, &mut e_ctx, branch_tail);
                         match (t_exit, e_exit) {
                             (true, true) => {
@@ -2101,6 +2166,18 @@ impl<'a> SmtEmitter<'a> {
                                 collect_mutated(else_body, &self.mut_ref_env, &mut mutated);
                                 for m in &mutated {
                                     ctx.havoc_prefix(m);
+                                }
+                                if let Some(ref c) = c_smt {
+                                    merge_branch_trap_guards(
+                                        ctx,
+                                        c,
+                                        base_decls,
+                                        base_guards,
+                                        &t_ctx,
+                                        t_assert_start,
+                                        &e_ctx,
+                                        e_assert_start,
+                                    );
                                 }
                             }
                         }
@@ -2757,6 +2834,57 @@ fn conjoin_smt_bools(mut guards: Vec<String>) -> String {
         guards.pop().unwrap_or_else(|| "true".to_owned())
     } else {
         format!("(and {})", guards.join(" "))
+    }
+}
+
+fn disjoin_smt_bools(mut guards: Vec<String>) -> String {
+    if guards.len() == 1 {
+        guards.pop().unwrap_or_else(|| "false".to_owned())
+    } else {
+        format!("(or {})", guards.join(" "))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn merge_branch_trap_guards(
+    ctx: &mut FnCtx,
+    cond_expr: &str,
+    base_decls: usize,
+    base_guards: usize,
+    t_ctx: &FnCtx,
+    t_assert_start: usize,
+    e_ctx: &FnCtx,
+    e_assert_start: usize,
+) {
+    let t_new_guards = &t_ctx.trap_guards[base_guards..];
+    if !t_new_guards.is_empty() {
+        ctx.decls.extend(t_ctx.decls[base_decls..].iter().cloned());
+        ctx.declared_syms
+            .extend(t_ctx.declared_syms.iter().cloned());
+        ctx.next_ssa = ctx.next_ssa.max(t_ctx.next_ssa);
+        ctx.next_fresh = ctx.next_fresh.max(t_ctx.next_fresh);
+        let t_new_asserts = &t_ctx.asserts[t_assert_start..];
+        if !t_new_asserts.is_empty() {
+            let body = conjoin_smt_bools(t_new_asserts.to_vec());
+            ctx.asserts.push(format!("(=> {cond_expr} {body})"));
+        }
+        let guard_body = conjoin_smt_bools(t_new_guards.to_vec());
+        ctx.push_trap_guard(format!("(=> {cond_expr} {guard_body})"));
+    }
+    let e_new_guards = &e_ctx.trap_guards[base_guards..];
+    if !e_new_guards.is_empty() {
+        ctx.decls.extend(e_ctx.decls[base_decls..].iter().cloned());
+        ctx.declared_syms
+            .extend(e_ctx.declared_syms.iter().cloned());
+        ctx.next_ssa = ctx.next_ssa.max(e_ctx.next_ssa);
+        ctx.next_fresh = ctx.next_fresh.max(e_ctx.next_fresh);
+        let e_new_asserts = &e_ctx.asserts[e_assert_start..];
+        if !e_new_asserts.is_empty() {
+            let body = conjoin_smt_bools(e_new_asserts.to_vec());
+            ctx.asserts.push(format!("(=> (not {cond_expr}) {body})"));
+        }
+        let guard_body = conjoin_smt_bools(e_new_guards.to_vec());
+        ctx.push_trap_guard(format!("(=> (not {cond_expr}) {guard_body})"));
     }
 }
 
