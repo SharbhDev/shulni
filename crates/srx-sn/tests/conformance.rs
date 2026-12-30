@@ -5934,41 +5934,50 @@ pub fn run(a: Adder, x: U64) -> U64 ! {} {
 }
 
 fn run_xtask_bench(args: &[&str]) -> Result<std::process::Output, String> {
-    static BUILT: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    static BUILT: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let repo_root = manifest_dir
         .parent()
         .and_then(std::path::Path::parent)
         .ok_or_else(|| "failed locating repo root".to_owned())?;
-    let xtask_manifest = repo_root.join("crates/sn-xtask/Cargo.toml");
-    let build_res = BUILT.get_or_init(|| {
-        let out = Command::new("cargo")
-            .current_dir(repo_root)
-            .args(["build", "--quiet", "--manifest-path"])
-            .arg(&xtask_manifest)
-            .output()
-            .map_err(|e| format!("failed building sn-xtask: {e}"))?;
-        if out.status.success() {
-            Ok(())
-        } else {
-            Err(format!(
-                "cargo build sn-xtask failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-            ))
-        }
-    });
-    if let Err(err) = build_res {
-        return Err(err.clone());
-    }
-    Command::new("cargo")
+    let binary = BUILT
+        .get_or_init(|| build_xtask_bench(repo_root))
+        .as_ref()
+        .map_err(Clone::clone)?;
+    Command::new(binary)
         .current_dir(repo_root)
-        .args(["run", "--quiet", "--manifest-path"])
-        .arg(&xtask_manifest)
-        .arg("--")
         .arg("bench")
         .args(args)
         .output()
-        .map_err(|e| format!("failed running cargo xtask bench {args:?}: {e}"))
+        .map_err(|e| format!("failed running {} bench {args:?}: {e}", binary.display()))
+}
+
+fn build_xtask_bench(repo_root: &Path) -> Result<PathBuf, String> {
+    let target_dir = repo_root.join(
+        std::env::var_os("CARGO_TARGET_DIR")
+            .map_or_else(|| PathBuf::from("crates/sn-xtask/target"), PathBuf::from),
+    );
+    let out = Command::new(env!("CARGO"))
+        .current_dir(repo_root)
+        .args(["build", "--quiet", "--manifest-path"])
+        .arg(repo_root.join("crates/sn-xtask/Cargo.toml"))
+        .arg("--target-dir")
+        .arg(&target_dir)
+        .output()
+        .map_err(|e| format!("failed building sn-xtask: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "cargo build sn-xtask failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    let binary = target_dir
+        .join("debug")
+        .join(format!("sn-xtask{}", std::env::consts::EXE_SUFFIX));
+    if !binary.is_file() {
+        return Err(format!("cargo build did not produce {}", binary.display()));
+    }
+    Ok(binary)
 }
 
 #[test]
