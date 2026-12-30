@@ -418,10 +418,10 @@ impl<W: WorldPack> ViperGame<W> {
             &mut self.sparks,
             &mut self.rng,
             self.reduced_motion,
-            10,
-            pal[0],
-            pos,
             MAX_SPARKS,
+            pos,
+            pal[0],
+            10,
         );
         push_ring(&mut self.rings, pos, pal[1], MAX_RINGS, self.reduced_motion);
         audio.push(AudioCue::GemMatch as u8);
@@ -447,10 +447,10 @@ impl<W: WorldPack> ViperGame<W> {
             &mut self.sparks,
             &mut self.rng,
             self.reduced_motion,
-            18,
-            pal[1],
-            [self.px, 0.5, self.pz],
             MAX_SPARKS,
+            [self.px, 0.5, self.pz],
+            pal[1],
+            18,
         );
         push_ring(
             &mut self.rings,
@@ -579,10 +579,10 @@ impl<W: WorldPack> FlagshipGame for ViperGame<W> {
                     &mut self.sparks,
                     &mut self.rng,
                     self.reduced_motion,
-                    14,
-                    pal[2],
-                    [b.x, 0.45, b.z],
                     MAX_SPARKS,
+                    [b.x, 0.45, b.z],
+                    pal[2],
+                    14,
                 );
                 push_ring(
                     &mut self.rings,
@@ -606,10 +606,10 @@ impl<W: WorldPack> FlagshipGame for ViperGame<W> {
                         &mut self.sparks,
                         &mut self.rng,
                         self.reduced_motion,
-                        5,
-                        pal[3],
-                        [b.x, 0.38, b.z],
                         MAX_SPARKS,
+                        [b.x, 0.38, b.z],
+                        pal[3],
+                        5,
                     );
                     if self.crystals[ci].hp == 0 {
                         self.crystals.swap_remove(ci);

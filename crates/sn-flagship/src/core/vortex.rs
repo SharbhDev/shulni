@@ -307,10 +307,10 @@ impl<W: WorldPack> VortexGame<W> {
             &mut self.sparks,
             &mut self.rng,
             self.reduced_motion,
-            18,
-            pal[1],
-            pos,
             MAX_SPARKS,
+            pos,
+            pal[1],
+            18,
         );
         push_ring(&mut self.rings, pos, pal[1], MAX_RINGS, self.reduced_motion);
         self.flash_t = 0.28;
@@ -426,10 +426,10 @@ impl<W: WorldPack> FlagshipGame for VortexGame<W> {
                         &mut self.sparks,
                         &mut self.rng,
                         self.reduced_motion,
-                        10,
-                        pal[1],
-                        pos,
                         MAX_SPARKS,
+                        pos,
+                        pal[1],
+                        10,
                     );
                     push_ring(&mut self.rings, pos, pal[0], MAX_RINGS, self.reduced_motion);
                     self.enemies.swap_remove(ei);

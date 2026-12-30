@@ -280,10 +280,10 @@ impl<W: WorldPack> SliceGame<W> {
             &mut self.sparks,
             &mut self.rng,
             self.reduced_motion,
-            16,
-            pal[2],
-            [wx, wy, 0.35],
             MAX_FX_SPARKS,
+            [wx, wy, 0.35],
+            pal[2],
+            16,
         );
         push_ring(
             &mut self.rings,
@@ -376,10 +376,10 @@ impl<W: WorldPack> SliceGame<W> {
             &mut self.sparks,
             &mut self.rng,
             self.reduced_motion,
-            12,
-            pal[0],
-            [wx, wy, 0.35],
             MAX_FX_SPARKS,
+            [wx, wy, 0.35],
+            pal[0],
+            12,
         );
         audio.push(AudioCue::SpecialBlast as u8);
 
