@@ -6,8 +6,9 @@ use crate::core::protocol::{
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, InstanceDraw, MAT_BALL_SOLID, MAT_BALL_STRIPE, MAT_CARBON, MAT_CHROME, MAT_ENERGY,
-    MAT_FELT, MAT_WOOD, ParticleDraw, SceneFrame, Spark, pack_header_flags, step_sparks,
+    HudSnapshot, InstanceDraw, MAT_ASPHALT_WET, MAT_BALL_SOLID, MAT_BALL_STRIPE, MAT_CARBON,
+    MAT_CHROME, MAT_ENERGY, MAT_FELT, MAT_LACQUER, MAT_WOOD, ParticleDraw, SceneFrame, Spark,
+    pack_header_flags, step_sparks,
 };
 use crate::core::sim::{FlagshipGame, PoolMutator, WorldPack};
 use core::f32::consts::{FRAC_PI_2, TAU};
@@ -628,23 +629,25 @@ impl<W: WorldPack> FlagshipGame for PoolGame<W> {
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
+        let opt = self.world.optics(self.cvd_safe);
         let pal = self.world.match3_gem_palette(self.cvd_safe);
-        let accent = self.world.runner_courier_visor();
+        let accent = opt.primary;
         let _rail_rgb = self.world.runner_rail_color();
         let felt = match self.world.pool_mutator() {
-            PoolMutator::LaserSight => [0.06, 0.34, 0.30],
-            PoolMutator::PowerBreak => [0.22, 0.28, 0.20],
-            PoolMutator::RefractBank => [0.10, 0.20, 0.42],
+            PoolMutator::LaserSight => [0.014, 0.036, 0.044],
+            PoolMutator::PowerBreak => [0.024, 0.022, 0.032],
+            PoolMutator::RefractBank => [0.016, 0.026, 0.048],
         };
-        let trim = [0.34, 0.14, 0.08];
+        let cushion = [0.022, 0.044, 0.062];
+        let trim = [0.014, 0.018, 0.030];
 
         frame.setup_top(self.time_s, 2.0, [0.0, 16.0, 9.4], [0.0, 0.0, 0.0], 0.60);
         frame.set_env(
             self.world.runner_bg_fog(),
             0.006,
-            [1.0, 0.96, 0.88],
+            self.world.runner_light(),
             [-0.34, 0.86, 0.38],
-            0.0,
+            0.82,
         );
         frame.ortho_light(
             [-10.0, 10.0, -7.0, 7.0, 0.5, 32.0],
@@ -652,6 +655,7 @@ impl<W: WorldPack> FlagshipGame for PoolGame<W> {
             [0.0, 0.0, 0.0],
         );
         frame.set_fx(self.reduced_motion, self.flash_t * 0.22, true);
+        frame.mirror_floor_y = Some(-0.05);
         frame.push_light([-3.2, 6.5, 0.0], 16.0, [1.0, 0.95, 0.84], 1.8);
         frame.push_light([3.2, 6.5, 0.0], 16.0, [1.0, 0.95, 0.84], 1.8);
         if self.flash_t > 0.02 {
@@ -669,7 +673,7 @@ impl<W: WorldPack> FlagshipGame for PoolGame<W> {
             [14.2 / 9.6, 1.0, 7.8 / 8.4],
             felt,
             0.0,
-            MAT_FELT,
+            MAT_ASPHALT_WET,
         );
         for s in [-1.0_f32, 1.0_f32] {
             frame.mat_trrs(
@@ -679,7 +683,16 @@ impl<W: WorldPack> FlagshipGame for PoolGame<W> {
                 [2.2, 2.2, 7.45 / 4.2],
                 trim,
                 0.0,
-                MAT_WOOD,
+                MAT_LACQUER,
+            );
+            frame.mat_trrs(
+                MeshId::Rail,
+                [0.0, 0.24, s * (TZ + 0.38)],
+                [FRAC_PI_2, 0.0, 0.0],
+                [0.42, 0.28, 7.45 / 4.2],
+                accent,
+                0.82,
+                MAT_ENERGY,
             );
             frame.mat_trs(
                 MeshId::Rail,
@@ -687,7 +700,15 @@ impl<W: WorldPack> FlagshipGame for PoolGame<W> {
                 [2.2, 2.2, 4.18 / 4.2],
                 trim,
                 0.0,
-                MAT_WOOD,
+                MAT_LACQUER,
+            );
+            frame.mat_trs(
+                MeshId::Rail,
+                [s * (TX + 0.38), 0.24, 0.0],
+                [0.42, 0.28, 4.18 / 4.2],
+                accent,
+                0.82,
+                MAT_ENERGY,
             );
             for sx in [-3.4_f32, 3.4_f32] {
                 frame.mat_trrs(
@@ -695,7 +716,7 @@ impl<W: WorldPack> FlagshipGame for PoolGame<W> {
                     [sx, 0.04, s * (TZ + 0.14)],
                     [FRAC_PI_2, 0.0, 0.0],
                     [1.1, 1.85, 2.70 / 4.2],
-                    felt,
+                    cushion,
                     0.0,
                     MAT_FELT,
                 );
@@ -704,7 +725,7 @@ impl<W: WorldPack> FlagshipGame for PoolGame<W> {
                 MeshId::Rail,
                 [s * (TX + 0.14), 0.04, 0.0],
                 [1.1, 1.85, 2.92 / 4.2],
-                felt,
+                cushion,
                 0.0,
                 MAT_FELT,
             );

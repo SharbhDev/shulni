@@ -6,8 +6,8 @@ use crate::core::protocol::{
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame,
-    ShockRing, Spark, pack_header_flags, push_ring, step_rings, step_sparks,
+    HudSnapshot, MAT_BRUSHED_STEEL, MAT_CHROME, MAT_ENERGY, MAT_LACQUER, SceneFrame, ShockRing,
+    Spark, pack_header_flags, push_ring, step_rings, step_sparks,
 };
 use crate::core::sim::{FlagshipGame, StackMutator, WorldPack};
 use core::f32::consts::FRAC_PI_2;
@@ -447,10 +447,11 @@ impl<W: WorldPack> FlagshipGame for StackGame<W> {
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
+        let opt = self.world.optics(self.cvd_safe);
         let accent = match self.world.stack_mutator() {
-            StackMutator::LockClear => [0.14, 0.88, 1.0],
-            StackMutator::MoltenRow => [1.0, 0.48, 0.14],
-            StackMutator::ChromaticCascade => [0.76, 0.38, 1.0],
+            StackMutator::LockClear => opt.primary,
+            StackMutator::MoltenRow => opt.secondary,
+            StackMutator::ChromaticCascade => opt.iso,
         };
         let well_h = (BOARD_H as f32) * CELL;
         let well_w = (BOARD_W as f32) * CELL;
@@ -484,16 +485,24 @@ impl<W: WorldPack> FlagshipGame for StackGame<W> {
         frame.push_light([light_pos[0], light_pos[1], 1.8], 6.0, active_col, 1.25);
         frame.push_light([0.0, well_h + 0.8, 1.2], 7.0, accent, 0.95);
 
-        // Brushed-steel well frame, chrome corner caps & energy floor strip.
+        // Obsidian well frame, inner neon laser rails, chrome corner caps & floor/top strips.
         for s in [-1.0_f32, 1.0_f32] {
             let fx = s * (well_w * 0.5 + 0.20);
             frame.mat_trs(
                 MeshId::BevelCube,
                 [fx, well_h * 0.5, 0.0],
                 [0.24, well_h + 0.3, 0.72],
-                [0.22, 0.28, 0.36],
-                0.18,
-                MAT_BRUSHED_STEEL,
+                [0.016, 0.022, 0.036],
+                0.0,
+                MAT_LACQUER,
+            );
+            frame.mat_trs(
+                MeshId::BevelCube,
+                [s * (well_w * 0.5 + 0.06), well_h * 0.5, 0.28],
+                [0.06, well_h + 0.26, 0.08],
+                accent,
+                1.05,
+                MAT_ENERGY,
             );
             for cy in [-0.04_f32, well_h + 0.16] {
                 frame.mat_trs(
@@ -511,16 +520,24 @@ impl<W: WorldPack> FlagshipGame for StackGame<W> {
             [0.0, -0.04, 0.0],
             [well_w + 0.64, 0.22, 0.78],
             accent,
-            0.48,
+            0.92,
+            MAT_ENERGY,
+        );
+        frame.mat_trs(
+            MeshId::BevelCube,
+            [0.0, well_h + 0.16, 0.0],
+            [well_w + 0.56, 0.08, 0.24],
+            accent,
+            0.78,
             MAT_ENERGY,
         );
         frame.mat_trs(
             MeshId::BevelCube,
             [0.0, well_h * 0.5, -0.58],
             [well_w + 0.20, well_h + 0.20, 0.18],
-            [0.06, 0.09, 0.14],
-            0.03,
-            MAT_CARBON,
+            [0.012, 0.016, 0.028],
+            0.0,
+            MAT_LACQUER,
         );
 
         // Locked stack blocks.

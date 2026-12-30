@@ -6,9 +6,9 @@ use crate::core::protocol::{
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, InstanceDraw, MAT_BALL_STRIPE, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME,
-    MAT_ENERGY, MAT_LACQUER, SceneFrame, ShockRing, Spark, emit_sparks, pack_header_flags,
-    push_ring, step_rings, step_sparks,
+    HudSnapshot, InstanceDraw, MAT_BALL_STRIPE, MAT_BRUSHED_STEEL, MAT_CHROME, MAT_ENERGY,
+    MAT_LACQUER, SceneFrame, ShockRing, Spark, emit_sparks, pack_header_flags, push_ring,
+    step_rings, step_sparks,
 };
 use crate::core::sim::{FlagshipGame, HopMutator, WorldPack};
 
@@ -466,14 +466,29 @@ impl<W: WorldPack> FlagshipGame for HopGame<W> {
                 };
                 let p = tile_pos(r, c);
                 let v = self.tiles[idx];
-                let (col, mat, em) = if v >= tgt {
-                    (pal[3], MAT_ENERGY, 0.92)
+                let (body_col, rim_col, rim_em) = if v >= tgt {
+                    ([0.022, 0.052, 0.068], pal[3], 1.15)
                 } else if v > 0 {
-                    (pal[1], MAT_LACQUER, 0.45)
+                    ([0.036, 0.028, 0.052], pal[1], 0.82)
                 } else {
-                    ([0.14, 0.19, 0.27], MAT_CARBON, 0.10)
+                    ([0.018, 0.026, 0.044], pal[0], 0.34)
                 };
-                frame.mat_trs(MeshId::BevelCube, p, [1.08, 0.72, 1.02], col, em, mat);
+                frame.mat_trs(
+                    MeshId::BevelCube,
+                    p,
+                    [1.08, 0.72, 1.02],
+                    body_col,
+                    0.0,
+                    MAT_LACQUER,
+                );
+                frame.mat_trs(
+                    MeshId::BevelCube,
+                    [p[0], p[1] + 0.37, p[2]],
+                    [1.04, 0.04, 0.98],
+                    rim_col,
+                    rim_em,
+                    MAT_ENERGY,
+                );
             }
         }
         for (bit, xoff, c) in [(1u8, -1.25f32, 0), (2u8, 1.25f32, 4)] {
@@ -609,6 +624,12 @@ impl<W: WorldPack> FlagshipGame for HopGame<W> {
         }
         frame.emit_streaks(&self.sparks, 0.09, 0.42, 1.5);
         frame.emit_rings(&self.rings, 0.42, 0.32, 1.65);
+        frame.emit_rain(
+            [0.0, 2.0, 0.0],
+            self.time_s,
+            self.world.optics(self.cvd_safe).rain,
+            self.reduced_motion,
+        );
     }
 
     fn hud(&self) -> HudSnapshot {

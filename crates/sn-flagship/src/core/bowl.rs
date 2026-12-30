@@ -6,9 +6,9 @@ use crate::core::protocol::{
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, InstanceDraw, MAT_BALL_STRIPE, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_ENERGY,
-    MAT_LACQUER, MAT_WOOD, ParticleDraw, SceneFrame, ShockRing, pack_header_flags, push_ring,
-    step_rings, step_sparks,
+    HudSnapshot, InstanceDraw, MAT_ASPHALT_WET, MAT_BALL_STRIPE, MAT_BRUSHED_STEEL, MAT_ENERGY,
+    MAT_LACQUER, ParticleDraw, SceneFrame, ShockRing, pack_header_flags, push_ring, step_rings,
+    step_sparks,
 };
 use crate::core::sim::{BowlMutator, FlagshipGame, WorldPack};
 use core::f32::consts::{FRAC_PI_2, TAU};
@@ -470,16 +470,13 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
-        let accent = self.world.runner_courier_visor();
-        let lane_rgb = match self.world.bowl_mutator() {
-            BowlMutator::LaserPin => [0.68, 0.50, 0.28],
-            BowlMutator::HeavyStrike => [0.58, 0.36, 0.22],
-            BowlMutator::RefractSplit => [0.36, 0.52, 0.68],
-        };
+        let opt = self.world.optics(self.cvd_safe);
+        let accent = opt.primary;
+        let lane_rgb = [0.018, 0.026, 0.044];
         let ball_rgb = match self.world.bowl_mutator() {
-            BowlMutator::LaserPin => [0.12, 0.84, 0.96],
-            BowlMutator::HeavyStrike => [0.96, 0.42, 0.14],
-            BowlMutator::RefractSplit => [0.76, 0.36, 0.98],
+            BowlMutator::LaserPin => opt.primary,
+            BowlMutator::HeavyStrike => opt.secondary,
+            BowlMutator::RefractSplit => opt.iso,
         };
         let cam_z = if self.rolling {
             (self.bz + 9.2).clamp(-1.0, 14.5)
@@ -498,7 +495,7 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
             0.012,
             self.world.runner_light(),
             [-0.26, 0.88, 0.42],
-            0.42,
+            0.84,
         );
         frame.ortho_light(
             [-5.0, 5.0, -14.0, 14.0, 0.5, 34.0],
@@ -506,17 +503,18 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
             [0.0, 0.0, -2.0],
         );
         frame.set_fx(self.reduced_motion, self.flash_t * 0.25, true);
+        frame.mirror_floor_y = Some(-0.05);
         frame.push_light([self.bx, 0.72, self.bz], 5.5, ball_rgb, 1.3);
         frame.push_light([0.0, 1.6, HEADPIN_Z], 6.5, accent, 1.1);
 
-        // Main maple lane slab, steel gutters, and glowing energy rails.
+        // Wet obsidian glass lane slab, steel gutters, and glowing energy rails.
         frame.mat_trs(
             MeshId::Slab,
             [0.0, -0.05, -2.0],
             [LANE_HW * 2.0 / 9.6, 1.0, 22.8 / 8.4],
             lane_rgb,
             0.0,
-            MAT_WOOD,
+            MAT_ASPHALT_WET,
         );
         for s in [-1.0_f32, 1.0_f32] {
             frame.mat_trs(
@@ -541,17 +539,17 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
             MeshId::BevelCube,
             [0.0, 0.72, END_Z + 0.4],
             [LANE_HW * 2.55, 1.55, 0.35],
-            [0.05, 0.06, 0.09],
+            [0.014, 0.018, 0.030],
             0.0,
-            MAT_CARBON,
+            MAT_LACQUER,
         );
         frame.mat_trs(
             MeshId::BevelCube,
             [0.0, 1.38, END_Z + 1.25],
             [LANE_HW * 2.58, 0.46, 1.45],
-            [0.10, 0.13, 0.19],
+            [0.014, 0.018, 0.030],
             0.0,
-            MAT_CARBON,
+            MAT_LACQUER,
         );
         for s in [-1.0_f32, 1.0_f32] {
             frame.mat_trs(
@@ -569,6 +567,14 @@ impl<W: WorldPack> FlagshipGame for BowlGame<W> {
             [LANE_HW * 2.38, 0.10, 0.08],
             accent,
             1.25,
+            MAT_ENERGY,
+        );
+        frame.mat_trs(
+            MeshId::BevelCube,
+            [0.0, 1.14, END_Z + 1.98],
+            [LANE_HW * 2.52, 0.07, 0.06],
+            accent,
+            1.05,
             MAT_ENERGY,
         );
         frame.mat_trrs(

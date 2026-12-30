@@ -6,8 +6,8 @@ use crate::core::protocol::{
     MeshId, OPT_CVD_SAFE, OPT_REDUCED_MOTION, OPT_RESTART,
 };
 use crate::core::scene::{
-    HudSnapshot, InstanceDraw, MAT_BRUSHED_STEEL, MAT_CARBON, MAT_CHROME, MAT_ENERGY, MAT_FELT,
-    MAT_GOLF_BALL, MAT_LACQUER, MAT_WOOD, ParticleDraw, SceneFrame, ShockRing, pack_header_flags,
+    HudSnapshot, InstanceDraw, MAT_ASPHALT_WET, MAT_BRUSHED_STEEL, MAT_CHROME, MAT_ENERGY,
+    MAT_FELT, MAT_GOLF_BALL, MAT_LACQUER, ParticleDraw, SceneFrame, ShockRing, pack_header_flags,
     push_ring, step_rings,
 };
 use crate::core::sim::{FlagshipGame, GolfMutator, WorldPack};
@@ -532,12 +532,13 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
     }
 
     fn build_scene(&self, frame: &mut SceneFrame) {
-        let accent = self.world.runner_courier_visor();
+        let opt = self.world.optics(self.cvd_safe);
+        let accent = opt.primary;
         let pal = self.world.match3_gem_palette(self.cvd_safe);
         let turf = match self.world.golf_mutator() {
-            GolfMutator::GravWell => [0.08, 0.24, 0.22],
-            GolfMutator::MagmaBumper => [0.16, 0.14, 0.12],
-            GolfMutator::PortalPair => [0.10, 0.17, 0.26],
+            GolfMutator::GravWell => [0.014, 0.038, 0.042],
+            GolfMutator::MagmaBumper => [0.028, 0.022, 0.028],
+            GolfMutator::PortalPair => [0.016, 0.026, 0.048],
         };
 
         frame.setup_top(self.time_s, 2.0, [0.0, 14.2, 12.8], [0.0, 0.0, 0.2], 0.64);
@@ -546,7 +547,7 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
             0.006,
             self.world.runner_light(),
             [-0.34, 0.86, 0.38],
-            0.0,
+            0.80,
         );
         frame.ortho_light(
             [-10.0, 10.0, -8.0, 8.0, 0.5, 32.0],
@@ -554,6 +555,7 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
             [0.0, 0.0, 0.0],
         );
         frame.set_fx(self.reduced_motion, self.flash_t * 0.25, true);
+        frame.mirror_floor_y = Some(-0.05);
         frame.push_light(
             [self.def.hx, 2.2, self.def.hz],
             11.0,
@@ -568,25 +570,42 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
             [15.4 / 9.6, 1.0, 9.4 / 8.4],
             turf,
             0.0,
-            MAT_FELT,
+            MAT_ASPHALT_WET,
         );
         for side in [-1.0_f32, 1.0_f32] {
             frame.mat_trs(
                 MeshId::Rail,
                 [side * GX, 0.08, 0.0],
                 [1.6, 2.2, 9.4 / 8.4],
-                [0.36, 0.22, 0.14],
+                [0.014, 0.018, 0.030],
                 0.0,
-                MAT_WOOD,
+                MAT_LACQUER,
+            );
+            frame.mat_trs(
+                MeshId::Rail,
+                [side * GX, 0.24, 0.0],
+                [0.42, 0.28, 9.4 / 8.4],
+                accent,
+                0.88,
+                MAT_ENERGY,
             );
             frame.mat_trrs(
                 MeshId::Rail,
                 [0.0, 0.08, side * GZ],
                 [FRAC_PI_2, 0.0, 0.0],
                 [1.6, 2.2, 15.6 / 8.4],
-                [0.36, 0.22, 0.14],
+                [0.014, 0.018, 0.030],
                 0.0,
-                MAT_WOOD,
+                MAT_LACQUER,
+            );
+            frame.mat_trrs(
+                MeshId::Rail,
+                [0.0, 0.24, side * GZ],
+                [FRAC_PI_2, 0.0, 0.0],
+                [0.42, 0.28, 15.6 / 8.4],
+                accent,
+                0.88,
+                MAT_ENERGY,
             );
         }
 
@@ -595,9 +614,9 @@ impl<W: WorldPack> FlagshipGame for GolfGame<W> {
                 MeshId::Rail,
                 [b.cx, 0.0, b.cz],
                 [b.hx / 0.13, 2.4, b.hz / 4.2],
-                [0.16, 0.20, 0.28],
+                [0.016, 0.022, 0.036],
                 0.0,
-                MAT_CARBON,
+                MAT_LACQUER,
             );
             frame.mat_trs(
                 MeshId::Rail,

@@ -749,32 +749,49 @@ impl<W: WorldPack> FlagshipGame for BreakerGame<W> {
             [0.0, 0.0, 0.0],
         );
 
+        let opt = self.world.optics(self.cvd_safe);
+        let rail_col = opt.primary;
         frame.mat_trs(
             MeshId::BoardFrame,
             [0.0, 0.0, -0.55],
             [1.14, 1.04, 1.0],
-            self.world.match3_board_color(),
-            0.02,
-            MAT_CARBON,
+            [0.014, 0.018, 0.032],
+            0.0,
+            MAT_LACQUER,
         );
-        let rail_col = self.world.runner_courier_visor();
         for side in [-1.0f32, 1.0] {
             frame.mat_trs(
                 MeshId::BevelCube,
                 [side * (ARENA_W + 0.16), 0.0, 0.12],
                 [0.24, 9.6, 0.44],
+                [0.016, 0.022, 0.036],
+                0.0,
+                MAT_LACQUER,
+            );
+            frame.mat_trs(
+                MeshId::BevelCube,
+                [side * (ARENA_W + 0.06), 0.0, 0.28],
+                [0.08, 9.52, 0.08],
                 rail_col,
-                0.38,
-                MAT_CHROME,
+                1.15,
+                MAT_ENERGY,
             );
         }
         frame.mat_trs(
             MeshId::BevelCube,
             [0.0, ARENA_TOP + 0.16, 0.12],
             [ARENA_W * 2.0 + 0.56, 0.24, 0.44],
+            [0.016, 0.022, 0.036],
+            0.0,
+            MAT_LACQUER,
+        );
+        frame.mat_trs(
+            MeshId::BevelCube,
+            [0.0, ARENA_TOP + 0.06, 0.28],
+            [ARENA_W * 2.0 + 0.20, 0.08, 0.08],
             rail_col,
-            0.38,
-            MAT_CHROME,
+            1.15,
+            MAT_ENERGY,
         );
         for side in [-1.0_f32, 1.0] {
             frame.mat_trs(
