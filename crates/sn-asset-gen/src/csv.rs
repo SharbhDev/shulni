@@ -193,7 +193,10 @@ fn parse_unquoted_field(
 }
 
 fn parse_col_type(raw: &str, path: &str) -> Result<ColType, Diagnostic> {
-    if raw.contains("Secret") || raw.to_ascii_lowercase().starts_with("secret<") {
+    if crate::security::strip_terminal_escapes(raw)
+        .to_ascii_lowercase()
+        .contains("secret")
+    {
         return Err(Diagnostic::secret_leak(
             path,
             "Secret<T> columns are forbidden in static CSV assets (SN-INV-01).",
@@ -375,6 +378,15 @@ pub fn lower_csv(spec: &AssetSpec, bytes: &[u8]) -> Result<(String, usize), Diag
     }
     let src = std::str::from_utf8(bytes)
         .map_err(|_| Diagnostic::invalid_spec(&spec.src, "CSV asset must be valid UTF-8."))?;
+    if src.chars().any(|c| {
+        (c.is_control() && c != '\n' && c != '\r' && c != '\t')
+            || crate::security::is_bidi_or_invisible(c)
+    }) {
+        return Err(Diagnostic::invalid_spec(
+            &spec.src,
+            "Control or invisible character rejected in CSV asset.",
+        ));
+    }
     let rows = parse_rfc4180(src, &spec.src)?;
     if rows.len() < 2 {
         return Err(Diagnostic::invalid_spec(
@@ -534,6 +546,30 @@ mod tests {
                 .as_ref()
                 .is_some_and(|d| d.message.contains("Invalid U32 CSV cell")),
             "unexpected diagnostic: {empty_u32:?}"
+        );
+        assert_eq!(
+            lower_csv(&spec(256), "id:U32\n1\u{202E}\n".as_bytes())
+                .err()
+                .map(|d| d.code),
+            Some(DiagCode::AssetInvalidSpec)
+        );
+        assert_eq!(
+            lower_csv(&spec(256), b"id:U32\n\x071\n")
+                .err()
+                .map(|d| d.code),
+            Some(DiagCode::AssetInvalidSpec)
+        );
+        assert_eq!(
+            lower_csv(&spec(256), b"key:wrap<secret<U64>>\n1\n")
+                .err()
+                .map(|d| d.code),
+            Some(DiagCode::AssetSecretLeak)
+        );
+        assert_eq!(
+            parse_col_type("wrap<s\x1b[31mecret<U64>>", "assets/routes.csv")
+                .err()
+                .map(|d| d.code),
+            Some(DiagCode::AssetSecretLeak)
         );
     }
 }

@@ -82,7 +82,12 @@ fn collect_sn_files_under_gen_bounded(
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
         let name = entry.file_name();
-        let name_str = name.to_string_lossy();
+        let Some(name_str) = name.to_str() else {
+            return Err(Diagnostic::path_unsafe(
+                rel_dir,
+                "Non-UTF-8 filename rejected inside src/gen/.",
+            ));
+        };
         let rel_child = format!("{rel_dir}/{name_str}");
         let ftype = entry.file_type().map_err(|e| {
             Diagnostic::path_unsafe(&rel_child, format!("Failed reading entry type: {e}"))
@@ -95,7 +100,12 @@ fn collect_sn_files_under_gen_bounded(
         }
         if ftype.is_dir() {
             collect_sn_files_under_gen_bounded(base_dir, &rel_child, depth + 1, seen, out)?;
-        } else if ftype.is_file() && name_str.ends_with(".sn") {
+        } else if !ftype.is_file() {
+            return Err(Diagnostic::path_unsafe(
+                &rel_child,
+                "Refusing non-regular entry inside src/gen/.",
+            ));
+        } else if name_str.ends_with(".sn") {
             out.push(rel_child);
         }
     }

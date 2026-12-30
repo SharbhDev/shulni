@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostics::Diagnostic;
-use crate::security::validate_safe_rel_path;
+use crate::security::{is_bidi_or_invisible, validate_safe_rel_path};
 use crate::tables::{find_forbidden_crypto_token, is_iso_c_keyword};
 
 pub const MAX_MANIFEST_BYTES: usize = 1_048_576;
@@ -180,8 +180,10 @@ fn parse_toml_string(raw: &str) -> Result<String, String> {
             }
         } else if ch == '"' {
             return Err("Unescaped quote inside basic string literal.".to_owned());
-        } else if ch.is_control() && ch != '\t' {
-            return Err("Raw control character forbidden in basic string literal.".to_owned());
+        } else if (ch.is_control() && ch != '\t') || is_bidi_or_invisible(ch) {
+            return Err(
+                "Raw control or invisible character forbidden in basic string literal.".to_owned(),
+            );
         } else {
             out.push(ch);
         }
@@ -198,6 +200,9 @@ fn parse_toml_value(raw: &str) -> Result<TomlVal, String> {
         return parse_toml_string(trimmed).map(TomlVal::Str);
     }
     if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        if trimmed.len() > 1 && trimmed.starts_with('0') {
+            return Err("Leading zeros are not allowed in integer literals.".to_owned());
+        }
         let val = trimmed
             .parse::<u64>()
             .map_err(|_| format!("Unsigned integer overflow: '{trimmed}'."))?;
@@ -277,6 +282,17 @@ pub fn parse_manifest(src: &str, path_label: &str) -> Result<AssetsManifest, Dia
 
     for (idx, raw_line) in src.lines().enumerate() {
         let line_no = idx + 1;
+        if raw_line
+            .chars()
+            .any(|c| (c.is_control() && c != '\t') || is_bidi_or_invisible(c))
+        {
+            return Err(Diagnostic::invalid_spec(
+                path_label,
+                format!(
+                    "Line {line_no}: control or invisible character rejected in sn.assets.toml."
+                ),
+            ));
+        }
         let stripped = strip_comment(raw_line)
             .map_err(|e| Diagnostic::invalid_spec(path_label, format!("Line {line_no}: {e}")))?;
         let line = stripped.trim();
@@ -503,6 +519,20 @@ pub fn parse_manifest(src: &str, path_label: &str) -> Result<AssetsManifest, Dia
         });
     }
 
+    for a in &seen_outs {
+        for b in &seen_outs {
+            if b.len() > a.len()
+                && b.starts_with(a.as_str())
+                && b.as_bytes().get(a.len()) == Some(&b'/')
+            {
+                return Err(Diagnostic::invalid_spec(
+                    path_label,
+                    format!("Asset out path '{a}' collides with directory prefix of '{b}'."),
+                ));
+            }
+        }
+    }
+
     assets.sort_by(|a, b| a.name.cmp(&b.name));
 
     Ok(AssetsManifest {
@@ -637,6 +667,26 @@ max_rodata_bytes = 1024
         let case_dup = SAMPLE.replace("src/gen/routes.sn", "src/gen/Boot_Lut.sn");
         assert_eq!(
             parse_manifest(&case_dup, "m").err().map(|d| d.code),
+            Some(DiagCode::AssetInvalidSpec)
+        );
+        let bidi_str = SAMPLE.replace("boot_lut", "boot\u{202E}lut");
+        assert_eq!(
+            parse_manifest(&bidi_str, "m").err().map(|d| d.code),
+            Some(DiagCode::AssetInvalidSpec)
+        );
+        let ctrl_comment = format!("{SAMPLE}\n# bad \x07 comment\n");
+        assert_eq!(
+            parse_manifest(&ctrl_comment, "m").err().map(|d| d.code),
+            Some(DiagCode::AssetInvalidSpec)
+        );
+        let leading_zero = SAMPLE.replace("1024", "01024");
+        assert_eq!(
+            parse_manifest(&leading_zero, "m").err().map(|d| d.code),
+            Some(DiagCode::AssetInvalidSpec)
+        );
+        let prefix_dup = SAMPLE.replace("src/gen/routes.sn", "src/gen/boot_lut.sn/child.sn");
+        assert_eq!(
+            parse_manifest(&prefix_dup, "m").err().map(|d| d.code),
             Some(DiagCode::AssetInvalidSpec)
         );
     }

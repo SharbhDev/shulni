@@ -507,12 +507,20 @@ pub fn scan_no_crypto_leaf(text: &str, path_label: &str) -> Result<(), Diagnosti
     Ok(())
 }
 
+const MAX_STDERR_SANITIZE_BYTES: usize = 8 * 1024;
+const MAX_STDERR_SCAN_BYTES: usize = MAX_STDERR_SANITIZE_BYTES * 8;
+
 pub fn sanitize_stderr_text(raw: &str) -> String {
     if contains_secret_prefix(raw).is_some() {
         return "[REDACTED:K-INV-12]".to_owned();
     }
-    let cleaned = strip_terminal_escapes(raw);
-    let mut out = String::with_capacity(cleaned.len());
+    let mut scan_end = raw.len().min(MAX_STDERR_SCAN_BYTES);
+    while scan_end > 0 && !raw.is_char_boundary(scan_end) {
+        scan_end -= 1;
+    }
+    let mut truncated = raw.len() > scan_end;
+    let cleaned = strip_terminal_escapes(&raw[..scan_end]);
+    let mut out = String::with_capacity(cleaned.len().min(MAX_STDERR_SANITIZE_BYTES));
     for ch in cleaned.chars() {
         if ch == '\n' {
             out.push(' ');
@@ -521,10 +529,20 @@ pub fn sanitize_stderr_text(raw: &str) -> String {
         }
     }
     if contains_secret_prefix(&out).is_some() {
-        "[REDACTED:K-INV-12]".to_owned()
-    } else {
-        out
+        return "[REDACTED:K-INV-12]".to_owned();
     }
+    if out.len() > MAX_STDERR_SANITIZE_BYTES {
+        truncated = true;
+        let mut end = MAX_STDERR_SANITIZE_BYTES;
+        while end > 0 && !out.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.truncate(end);
+    }
+    if truncated {
+        out.push_str(" ... [truncated]");
+    }
+    out
 }
 
 pub fn ensure_safe_dir_all(root: &Path, rel_dir: &str) -> Result<(), Diagnostic> {
@@ -992,5 +1010,18 @@ mod tests {
         }
         let _ = fs::remove_dir_all(&base);
         Ok(())
+    }
+
+    #[test]
+    fn sanitize_stderr_text_truncates_oversized_output_at_char_boundary() {
+        let long_msg = "a".repeat(MAX_STDERR_SANITIZE_BYTES + 128);
+        let clean = sanitize_stderr_text(&long_msg);
+        assert!(clean.ends_with(" ... [truncated]"), "{clean}");
+        assert_eq!(
+            clean.len(),
+            MAX_STDERR_SANITIZE_BYTES + " ... [truncated]".len()
+        );
+        let huge_secret = format!("{} SRX-SECRET:tail", "b".repeat(MAX_STDERR_SCAN_BYTES + 32));
+        assert_eq!(sanitize_stderr_text(&huge_secret), "[REDACTED:K-INV-12]");
     }
 }

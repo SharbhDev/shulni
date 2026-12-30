@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use diagnostics::{EXIT_CLI, EXIT_ERROR, EXIT_OK};
 use security::{has_control_or_invisible, sanitize_stderr_text};
 
-const MAX_CLI_ARGS: usize = 32;
+pub const MAX_CLI_ARGS: usize = 32;
 const MAX_CLI_ARG_BYTES: usize = 4_096;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
