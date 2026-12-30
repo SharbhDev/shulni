@@ -1,12 +1,12 @@
 //! Shulni-specific `WorldPack` (`forge` foundry runner + `crucible` 8x8 Match-3).
 
 use crate::core::sim::{
-    BlitzMutator, BomberMutator, BowlMutator, BreakerMutator, ClimbMutator, CrossMutator,
-    CycleMutator, DefendMutator, DigMutator, DriftMutator, GolfMutator, HockeyMutator, HopMutator,
-    InvadeMutator, JoustMutator, LanderMutator, Match3Mutator, MazeMutator, MeteorMutator,
-    MissileMutator, PinballMutator, PoolMutator, RollMutator, RunnerMutator, SliceMutator,
-    StackMutator, StarMutator, TankMutator, TowerMutator, ViperMutator, VortexMutator, WorldOptics,
-    WorldPack,
+    BlitzMutator, BomberMutator, BowlMutator, BreakerMutator, BurstMutator, ClimbMutator,
+    CrossMutator, CycleMutator, DefendMutator, DigMutator, DriftMutator, GolfMutator,
+    HockeyMutator, HopMutator, InvadeMutator, JoustMutator, LanderMutator, Match3Mutator,
+    MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PoolMutator, RollMutator,
+    RunnerMutator, SliceMutator, StackMutator, StarMutator, TankMutator, TowerMutator,
+    ViperMutator, VortexMutator, WorldOptics, WorldPack,
 };
 
 /// Clean-room Shulni biome definitions for `forge` and `crucible`.
@@ -138,6 +138,10 @@ impl WorldPack for ShulniWorld {
         "FORGE SLICE"
     }
 
+    fn burst_title(self) -> &'static str {
+        "FORGE BURST"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
@@ -260,6 +264,10 @@ impl WorldPack for ShulniWorld {
 
     fn slice_mutator(self) -> SliceMutator {
         SliceMutator::SlagShield
+    }
+
+    fn burst_mutator(self) -> BurstMutator {
+        BurstMutator::SlagBomb
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -454,6 +462,10 @@ impl WorldPack for ShulniWorld {
 
     fn slice_caption_start(self) -> &'static str {
         "WASD/Arrows move, Space+direction carves territory, Shift/B activates Slag Shield."
+    }
+
+    fn burst_caption_start(self) -> &'static str {
+        "A/D or Arrows aim cannon, Space fires orb, B arms Slag Bomb blast."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

@@ -344,6 +344,17 @@ pub enum SliceMutator {
     PrismCut,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Orb Burst cannon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BurstMutator {
+    /// Sharbh `burst`: `B` arms a rainbow wild orb matching all adjacent clusters.
+    CedarPrism,
+    /// Shulni `slagburst`: `B` arms a bomb orb clearing a 1-ring hex blast.
+    SlagBomb,
+    /// Prangri `prismburst`: `B` fires a vertical laser clearing the aimed column.
+    PrismLaser,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -377,6 +388,7 @@ pub trait WorldPack: Copy {
     fn climb_title(self) -> &'static str;
     fn blitz_title(self) -> &'static str;
     fn slice_title(self) -> &'static str;
+    fn burst_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -408,6 +420,7 @@ pub trait WorldPack: Copy {
     fn climb_mutator(self) -> ClimbMutator;
     fn blitz_mutator(self) -> BlitzMutator;
     fn slice_mutator(self) -> SliceMutator;
+    fn burst_mutator(self) -> BurstMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -452,6 +465,7 @@ pub trait WorldPack: Copy {
     fn climb_caption_start(self) -> &'static str;
     fn blitz_caption_start(self) -> &'static str;
     fn slice_caption_start(self) -> &'static str;
+    fn burst_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 
     /// Per-world cinema optics palette (`Sharbh` Legacy cyan, `Shulni` Ares crimson, `Prangri` ISO silver).
