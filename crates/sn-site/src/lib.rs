@@ -344,6 +344,10 @@ pub(crate) fn write_regular_atomic(path: &Path, bytes: &[u8]) -> Result<(), Site
         return Err(SiteError::Io(e));
     }
     drop(file);
+    if let Err(e) = reject_symlink_ancestors(parent) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
     if let Err(e) = reject_symlink_or_nonfile(path) {
         let _ = fs::remove_file(&tmp);
         return Err(e);
@@ -456,7 +460,7 @@ pub fn sha256_sri(bytes: &[u8]) -> String {
 }
 
 fn stage_arcade_assets(arcade_dir: &Path, out_dir: &Path) -> Result<ArcadeAssets, SiteError> {
-    reject_symlink_dir(arcade_dir)?;
+    reject_symlink_ancestors(arcade_dir)?;
     let wasm_src = arcade_dir.join("sn_arcade.wasm");
     let boot_src = arcade_dir.join("boot.js");
     if !fs::symlink_metadata(&wasm_src)
@@ -497,7 +501,7 @@ pub fn sha256_hex12(bytes: &[u8]) -> String {
 }
 
 fn stage_island_assets(island_dir: &Path, out_dir: &Path) -> Result<IslandAssets, SiteError> {
-    reject_symlink_dir(island_dir)?;
+    reject_symlink_ancestors(island_dir)?;
     let wasm_src = island_dir.join("sn_island.wasm");
     let boot_src = island_dir.join("boot.js");
     if !fs::symlink_metadata(&wasm_src)
@@ -535,7 +539,7 @@ fn stage_island_assets(island_dir: &Path, out_dir: &Path) -> Result<IslandAssets
 }
 
 fn stage_flagship_assets(flagship_dir: &Path, out_dir: &Path) -> Result<FlagshipAssets, SiteError> {
-    reject_symlink_dir(flagship_dir)?;
+    reject_symlink_ancestors(flagship_dir)?;
     let wasm_src = flagship_dir.join("sn_flagship.wasm");
     let boot_src = flagship_dir.join("boot.js");
     if !fs::symlink_metadata(&wasm_src)
@@ -591,25 +595,30 @@ fn stage_flagship_assets(flagship_dir: &Path, out_dir: &Path) -> Result<Flagship
     })
 }
 
+fn prepare_clean_output_dir(out_dir: &Path) -> Result<(), SiteError> {
+    reject_symlink_ancestors(out_dir)?;
+    match fs::symlink_metadata(out_dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(SiteError::SecurityViolation(format!(
+                    "output directory '{}' must be a regular non-symlink directory",
+                    out_dir.display()
+                )));
+            }
+            fs::remove_dir_all(out_dir)?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(SiteError::Io(e)),
+    }
+    ensure_real_dir(out_dir)
+}
+
 pub fn build_site(opts: &BuildOptions) -> Result<BuildManifest, SiteError> {
     let data = ingest_repo(&opts.repo)?;
     let wave_bundle = waves::compile_wave_bundle(&opts.repo)?;
     let drills = drills::load_drills(&opts.repo)?;
 
-    match fs::symlink_metadata(&opts.out) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                return Err(SiteError::SecurityViolation(format!(
-                    "output directory '{}' must be a regular non-symlink directory",
-                    opts.out.display()
-                )));
-            }
-            fs::remove_dir_all(&opts.out)?;
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(SiteError::Io(e)),
-    }
-    ensure_real_dir(&opts.out)?;
+    prepare_clean_output_dir(&opts.out)?;
 
     write_theme_and_assets(
         &opts.repo,
@@ -715,18 +724,23 @@ pub fn build_site(opts: &BuildOptions) -> Result<BuildManifest, SiteError> {
 }
 
 pub fn check_site(opts: &CheckOptions) -> Result<CheckReport, SiteError> {
+    static CHECK_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let mut manifests = Vec::new();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
+    let pid = std::process::id();
     for target in &opts.verify_targets {
         let owned_temp;
         let out_dir = match &opts.out {
             Some(base) => base.join(target.as_str()),
             None => {
-                owned_temp =
-                    std::env::temp_dir().join(format!("sn-site-check-{}-{nanos}", target.as_str()));
+                let seq = CHECK_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+                owned_temp = std::env::temp_dir().join(format!(
+                    "sn-site-check-{}-{pid}-{nanos}-{seq}",
+                    target.as_str()
+                ));
                 owned_temp
             }
         };
@@ -984,6 +998,15 @@ mod hardening_tests {
         assert!(!existing_sub.join("new_sub").exists());
         assert!(read_regular_capped(&dir_link.join("existing_sub").join("file.txt"), 64).is_err());
         assert!(write_regular_atomic(&nested.join("out.txt"), b"nope").is_err());
+
+        assert!(prepare_clean_output_dir(&dir_link.join("existing_sub")).is_err());
+        assert_eq!(
+            fs::read(existing_sub.join("file.txt")).ok().as_deref(),
+            Some(&b"secret"[..])
+        );
+        assert!(stage_arcade_assets(&dir_link.join("existing_sub"), &dir).is_err());
+        assert!(stage_island_assets(&dir_link.join("existing_sub"), &dir).is_err());
+        assert!(stage_flagship_assets(&dir_link.join("existing_sub"), &dir).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 
