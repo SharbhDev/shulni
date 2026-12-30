@@ -1,8 +1,8 @@
 //! Validates `.srx/gates.yaml`, `.srx/c11-toolchains.yaml`, and `bench/llm/tasks.yaml`.
 
+use crate::{is_real_dir, read_regular_utf8_capped, reject_symlink_ancestors};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, OpenOptions};
-use std::io::Read;
+use std::fs;
 use std::path::Path;
 
 const EXPECTED_PRIMARY_GATES: usize = 18;
@@ -12,10 +12,6 @@ const EXPECTED_G2_TASKS: usize = 30;
 const VALID_STATUSES: &[&str] = &["planned", "scaffold", "harness_ready", "passed", "blocked"];
 const MAX_GATE_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_GATE_SCAN_ENTRIES: usize = 16_384;
-
-fn is_real_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
-}
 
 fn is_real_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
@@ -35,7 +31,12 @@ fn is_safe_receipt_token(s: &str) -> bool {
 fn is_safe_repo_evidence_path(repo_root: &Path, rel: &str) -> bool {
     use std::path::Component;
 
-    if rel.is_empty() || rel.chars().any(is_forbidden_text_char) {
+    if rel.is_empty()
+        || rel.contains('\\')
+        || rel.contains(':')
+        || rel.chars().any(is_forbidden_text_char)
+        || reject_symlink_ancestors(repo_root).is_err()
+    {
         return false;
     }
     let rel_path = Path::new(rel);
@@ -68,55 +69,6 @@ fn is_safe_repo_evidence_path(repo_root: &Path, rel: &str) -> bool {
         }
     }
     true
-}
-
-fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, String> {
-    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-        return Err(format!(
-            "path '{}' must be a regular non-symlink file",
-            path.display()
-        ));
-    }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
-    }
-    let file = opts.open(path).map_err(|e| e.to_string())?;
-    let fmeta = file.metadata().map_err(|e| e.to_string())?;
-    if !fmeta.file_type().is_file() {
-        return Err(format!("path '{}' is not a regular file", path.display()));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if meta.dev() != fmeta.dev() || meta.ino() != fmeta.ino() {
-            return Err(format!(
-                "path '{}' changed during open (TOCTOU rejected)",
-                path.display()
-            ));
-        }
-    }
-    if fmeta.len() > max_bytes {
-        return Err(format!(
-            "file '{}' exceeds {max_bytes} byte limit",
-            path.display()
-        ));
-    }
-    let mut buf = Vec::new();
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut buf)
-        .map_err(|e| e.to_string())?;
-    if buf.len() as u64 > max_bytes {
-        return Err(format!(
-            "file '{}' exceeds {max_bytes} byte limit",
-            path.display()
-        ));
-    }
-    String::from_utf8(buf).map_err(|e| format!("invalid UTF-8: {e}"))
 }
 
 fn read_gate_ledger(repo_root: &Path) -> Result<String, String> {
@@ -230,26 +182,39 @@ const PROHIBITED_ENTITLEMENT_TOKENS: &[&str] = &[
 pub fn check_zero_entitlement_boundary(repo_root: &Path) -> Result<(), String> {
     let mut errors = Vec::new();
     let root_manifest = repo_root.join("Cargo.toml");
-    if is_real_file(&root_manifest)
-        && let Ok(text) = read_regular_utf8_capped(&root_manifest, MAX_GATE_FILE_BYTES)
-        && text.contains("sharbh-enterprise")
-    {
-        errors.push("Prohibited reference to 'sharbh-enterprise' in Cargo.toml.".to_owned());
+    if is_real_file(&root_manifest) {
+        match read_regular_utf8_capped(&root_manifest, MAX_GATE_FILE_BYTES) {
+            Ok(text) => {
+                if text.contains("sharbh-enterprise") {
+                    errors.push(
+                        "Prohibited reference to 'sharbh-enterprise' in Cargo.toml.".to_owned(),
+                    );
+                }
+            }
+            Err(e) => {
+                errors.push(format!("Failed scanning Cargo.toml: {e}"));
+            }
+        }
     }
 
     let crates_dir = repo_root.join("crates");
     if is_real_dir(&crates_dir) {
         for manifest in read_crate_manifests(&crates_dir) {
-            if let Ok(text) = read_regular_utf8_capped(&manifest, MAX_GATE_FILE_BYTES)
-                && text.contains("sharbh-enterprise")
-            {
-                let rel = manifest
-                    .strip_prefix(repo_root)
-                    .unwrap_or(&manifest)
-                    .display();
-                errors.push(format!(
-                    "Prohibited reference to 'sharbh-enterprise' in {rel}."
-                ));
+            let rel = manifest
+                .strip_prefix(repo_root)
+                .unwrap_or(&manifest)
+                .display();
+            match read_regular_utf8_capped(&manifest, MAX_GATE_FILE_BYTES) {
+                Ok(text) => {
+                    if text.contains("sharbh-enterprise") {
+                        errors.push(format!(
+                            "Prohibited reference to 'sharbh-enterprise' in {rel}."
+                        ));
+                    }
+                }
+                Err(e) => {
+                    errors.push(format!("Failed scanning {rel}: {e}"));
+                }
             }
         }
         let mut visited = 0usize;
@@ -311,6 +276,15 @@ fn walk_zero_entitlement_rs(
             continue;
         };
         if meta.file_type().is_symlink() {
+            if let Ok(rel) = path.strip_prefix(&crates_dir)
+                && rel.components().any(|c| c.as_os_str() == "src")
+                && path.extension().and_then(|e| e.to_str()) == Some("rs")
+            {
+                let display = path.strip_prefix(repo_root).unwrap_or(&path).display();
+                errors.push(format!(
+                    "Refusing symlinked Rust source file '{display}' during zero-entitlement check."
+                ));
+            }
             continue;
         }
         if meta.is_dir() {
@@ -332,12 +306,18 @@ fn walk_zero_entitlement_rs(
         if !rel.components().any(|c| c.as_os_str() == "src") {
             continue;
         }
-        let Ok(text) = read_regular_utf8_capped(&path, MAX_GATE_FILE_BYTES) else {
-            continue;
+        let display = path.strip_prefix(repo_root).unwrap_or(&path).display();
+        let text = match read_regular_utf8_capped(&path, MAX_GATE_FILE_BYTES) {
+            Ok(t) => t,
+            Err(e) => {
+                errors.push(format!(
+                    "Failed scanning {display} for entitlement tokens: {e}"
+                ));
+                continue;
+            }
         };
         for token in PROHIBITED_ENTITLEMENT_TOKENS {
             if text.contains(token) {
-                let display = path.strip_prefix(repo_root).unwrap_or(&path).display();
                 errors.push(format!(
                     "Prohibited commercial entitlement token '{token}' in {display}."
                 ));
@@ -372,6 +352,11 @@ fn gate_scalar(raw: &str) -> &str {
 }
 
 fn parse_gate_rows(raw: &str) -> Result<Vec<GateRow<'_>>, String> {
+    if raw.chars().any(is_forbidden_text_char) {
+        return Err(
+            ".srx/gates.yaml contains forbidden control or invisible/BiDi character.".to_owned(),
+        );
+    }
     let mut pqc = None;
     let mut rows: Vec<GateRow<'_>> = Vec::new();
     let mut ids = BTreeSet::new();
@@ -515,15 +500,25 @@ fn is_lower_sha256_hex(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && !s.bytes().all(|b| b == b'0')
 }
 
 fn inspect_toolchains(raw: &str) -> Result<usize, String> {
+    if raw.chars().any(is_forbidden_text_char) {
+        return Err(
+            ".srx/c11-toolchains.yaml contains forbidden control or invisible/BiDi character."
+                .to_owned(),
+        );
+    }
     if raw.contains("unpinned-host-dev") {
         return Err("Replace unpinned-host-dev with a SHA-256 pin or a reason.".to_owned());
     }
     let mut targets = std::collections::BTreeMap::<&str, ToolchainPin<'_>>::new();
     let mut entry = None;
     for line in raw.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
         if let Some(target) = line.strip_prefix("- target:") {
             let target = toolchain_scalar(target);
             if target.is_empty() || targets.contains_key(target) {
@@ -756,6 +751,7 @@ fn parse_bootstrap_receipt(path: &Path, raw: &str) -> Result<BootstrapReceipt, S
 }
 
 fn collect_bootstrap_receipt_paths(dir: &Path) -> Result<Vec<std::path::PathBuf>, String> {
+    reject_symlink_ancestors(dir)?;
     if !is_real_dir(dir) {
         return Err(format!(
             "Bootstrap receipts directory does not exist or is a symlink: {}.",
@@ -1763,6 +1759,107 @@ gates:
         };
         assert!(err.starts_with("DetectorInert: SN-ASSURE-06"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn gates_toolchains_receipts_and_entitlement_fail_closed_hardening()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::{
+            check_bootstrap_receipts, check_zero_entitlement_boundary, inspect_gates,
+            inspect_toolchains,
+        };
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let dir = std::env::temp_dir().join(format!(
+            "sn-gates-hard-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
+        ));
+        fs::create_dir_all(dir.join("ok_dir"))?;
+        fs::write(dir.join("ok_dir/file.txt"), "ok\n")?;
+
+        // BiDi/control chars and backslash/drive evidence paths rejected.
+        assert!(inspect_gates("gates:\n  - id: G\u{202E}0\n    status: planned\n", &dir).is_err());
+        assert!(
+            inspect_gates(
+                "gates:\n  - id: G0\n    status: harness_ready\n    evidence: \"ok_dir\\\\file.txt\"\n",
+                &dir
+            )
+            .is_err()
+        );
+        assert!(
+            inspect_gates(
+                "gates:\n  - id: G0\n    status: harness_ready\n    evidence: \"C:file.txt\"\n",
+                &dir
+            )
+            .is_err()
+        );
+
+        // Toolchains: reject BiDi, all-zero SHA-256, and ignore commented lines.
+        let zeros = "0".repeat(64);
+        let valid_sha = "a".repeat(64);
+        assert!(
+            inspect_toolchains(&format!(
+                "- target: t1\n  sha256: \"{valid_sha}\"\n# \u{202E}bidi\n"
+            ))
+            .is_err()
+        );
+        assert!(inspect_toolchains(&format!("- target: t1\n  sha256: \"{zeros}\"\n")).is_err());
+        assert_eq!(
+            inspect_toolchains(&format!(
+                "- target: t1\n  # sha256: invalid\n  sha256: \"{valid_sha}\"\n"
+            ))?,
+            1
+        );
+
+        // Bootstrap receipts: reject all-zero SHA-256 and symlinked ancestor.
+        let rcpt_dir = dir.join("receipts");
+        fs::create_dir_all(&rcpt_dir)?;
+        fs::write(
+            rcpt_dir.join("bootstrap-linux.txt"),
+            format!(
+                "schema_version=1\nos=linux\narch=x86_64\nstage2b_sha256={zeros}\nstage2c_sha256={zeros}\nunscaled_2a_sha256={valid_sha}\nunscaled_2b_sha256={valid_sha}\n"
+            ),
+        )?;
+        assert!(check_bootstrap_receipts(&rcpt_dir, 1).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let real_parent = dir.join("real_parent");
+            let sub = real_parent.join("sub");
+            fs::create_dir_all(&sub)?;
+            fs::write(
+                sub.join("bootstrap-linux.txt"),
+                format!(
+                    "schema_version=1\nos=linux\narch=x86_64\nstage2b_sha256={valid_sha}\nstage2c_sha256={valid_sha}\nunscaled_2a_sha256={valid_sha}\nunscaled_2b_sha256={valid_sha}\n"
+                ),
+            )?;
+            let link_parent = dir.join("link_parent");
+            symlink(&real_parent, &link_parent)?;
+            assert!(check_bootstrap_receipts(&link_parent.join("sub"), 1).is_err());
+        }
+
+        // Zero-entitlement boundary fails on invalid UTF-8 .rs and symlinked .rs under crates/*/src/.
+        let ent_dir = dir.join("ent");
+        let src_dir = ent_dir.join("crates/foo/src");
+        fs::create_dir_all(&src_dir)?;
+        fs::write(src_dir.join("bad.rs"), [0xFF, 0xFE])?;
+        assert!(check_zero_entitlement_boundary(&ent_dir).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            fs::remove_file(src_dir.join("bad.rs"))?;
+            let ext = ent_dir.join("ext.rs");
+            fs::write(&ext, "pub fn ok() {}\n")?;
+            symlink(&ext, src_dir.join("sym.rs"))?;
+            assert!(check_zero_entitlement_boundary(&ent_dir).is_err());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
 }
