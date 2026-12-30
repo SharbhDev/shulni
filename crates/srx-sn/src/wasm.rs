@@ -4130,9 +4130,14 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 };
                 let addr = self.alloc_stack_addr(&st_ty);
                 self.emit_memzero(addr, st.size);
-                for (fname, fval) in fields {
+                for (idx, (fname, fval)) in fields.iter().enumerate() {
                     if let Some(fd) = st.fields.iter().find(|d| d.name == *fname) {
                         let fty = fd.ty.clone();
+                        if self.is_zero_init_expr(fval, &fty)
+                            && fields[..idx].iter().all(|(prev, _)| prev != fname)
+                        {
+                            continue;
+                        }
                         let foff = u32::try_from(fd.offset).unwrap_or(0);
                         if self.mod_ctx.is_composite(&fty) {
                             let _ = self.lower_expr_expected(fval, Some(&fty));
@@ -4190,6 +4195,9 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 for (i, e) in elems.iter().enumerate() {
                     let off = u32::try_from(i.saturating_mul(elem_sz)).unwrap_or(0);
                     if self.mod_ctx.is_composite(&elem_ty) {
+                        if self.is_zero_init_expr(e, &elem_ty) {
+                            continue;
+                        }
                         let _ = self.lower_expr_expected(e, Some(&elem_ty));
                         let src_l = self.alloc_temp(ValType::I32);
                         self.emit_local_set(src_l);
@@ -5163,6 +5171,59 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
             self.emit_local_get(addr);
         }
         ret_ty
+    }
+
+    fn is_zero_init_expr(&self, expr: &Expr, ty: &IrTy) -> bool {
+        match expr {
+            Expr::Int(0, _) => matches!(
+                ty,
+                IrTy::U8
+                    | IrTy::U16
+                    | IrTy::U32
+                    | IrTy::U64
+                    | IrTy::I8
+                    | IrTy::I16
+                    | IrTy::I32
+                    | IrTy::I64
+                    | IrTy::Bool
+                    | IrTy::F32
+                    | IrTy::F64
+            ),
+            Expr::Bool(false, _) => matches!(ty, IrTy::Bool),
+            Expr::ArrayRepeat { value, len, .. } => {
+                if let IrTy::Array(inner, arr_len) = ty {
+                    *len == *arr_len
+                        && i32::try_from(self.mod_ctx.layout_of(ty).0).is_ok()
+                        && self.is_zero_init_expr(value, inner)
+                } else {
+                    false
+                }
+            }
+            Expr::ArrayLit(elems, _) => {
+                if let IrTy::Array(inner, _) = ty {
+                    elems.iter().all(|e| self.is_zero_init_expr(e, inner))
+                } else {
+                    false
+                }
+            }
+            Expr::StructLit { name, fields, .. } => {
+                if let IrTy::Named(tn) = ty
+                    && tn == name
+                    && let Some(sub_st) = self.mod_ctx.structs.get(name.as_str()).copied()
+                {
+                    fields.iter().all(|(fnm, fv)| {
+                        sub_st
+                            .fields
+                            .iter()
+                            .find(|fd| fd.name == *fnm)
+                            .is_some_and(|fd| self.is_zero_init_expr(fv, &fd.ty))
+                    })
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
     }
 }
 

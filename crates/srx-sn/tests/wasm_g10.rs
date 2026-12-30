@@ -2589,3 +2589,83 @@ pub fn red_is(x: U64) -> Bool ! {} {
         ],
     )
 }
+
+#[test]
+fn g10_struct_lit_zero_field_elision_preserves_values_and_shrinks_code() -> Result<(), String> {
+    let src = "\
+struct Inner {
+    a: U64,
+    b: [U32; 8],
+    c: Bool,
+}
+struct Big {
+    inner: Inner,
+    z64: [U64; 32],
+    z32: [U32; 32],
+    zbool: [Bool; 32],
+    zlit: [U64; 4],
+    zscalar: U64,
+    count: U32,
+    tags: [U8; 8],
+    flag: Bool,
+    neg: I64,
+}
+fn make_big() -> Big ! {} {
+    Big {
+        inner: Inner { a: 0, b: [0; 8], c: false },
+        z64: [0; 32],
+        z32: [0; 32],
+        zbool: [false; 32],
+        zlit: [0, 0, 0, 0],
+        zscalar: 0,
+        count: 7,
+        tags: [255; 8],
+        flag: true,
+        neg: -42,
+    }
+}
+pub fn check_zeros(x: U64) -> U64 ! {} {
+    let b = make_big()
+    if b.inner.a == 0 && b.inner.b[7] == 0 && !b.inner.c && b.z64[0] == 0 && b.z64[31] == 0 && b.z32[0] == 0 && b.z32[31] == 0 && !b.zbool[0] && !b.zbool[31] && b.zlit[3] == 0 && b.zscalar == 0 {
+        1
+    } else {
+        0
+    }
+}
+pub fn check_nonzero(x: U64) -> U64 ! {} {
+    let b = make_big()
+    if b.count == 7 && b.tags[0] == 255 && b.tags[7] == 255 && b.flag && b.neg == -42 {
+        1
+    } else {
+        0
+    }
+}
+pub fn check_composite_arr_zero(x: U64) -> U64 ! {} {
+    let xs: [Inner; 2] = [Inner { a: 0, b: [0; 8], c: false }, Inner { a: 9, b: [0; 8], c: true }]
+    if xs[0].a == 0 && xs[0].b[7] == 0 && !xs[0].c && xs[1].a == 9 && xs[1].b[0] == 0 && xs[1].c {
+        1
+    } else {
+        0
+    }
+}
+";
+    let ir = check_source("zero_elision.sn", src).map_err(|e| format!("{e:?}"))?;
+    let w_art = wasm::emit_wasm(&ir, "zero_elision").map_err(|e| format!("{e:?}"))?;
+    assert!(
+        w_art.wasm_bytes.len() < 2048,
+        "expected compact zero-elided wasm (< 2048 B), got {} B",
+        w_art.wasm_bytes.len()
+    );
+    if !has_node() {
+        return Ok(());
+    }
+    assert_c11_wasm_results(
+        "zero_elision",
+        src,
+        &[
+            ("check_zeros", "0ull", "0n", 1, true),
+            ("check_nonzero", "0ull", "0n", 1, true),
+            ("check_composite_arr_zero", "0ull", "0n", 1, true),
+        ],
+    )
+}
