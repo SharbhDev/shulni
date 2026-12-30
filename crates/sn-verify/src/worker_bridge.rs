@@ -9,11 +9,13 @@
 use crate::scrub::{is_disallowed_invisible, scrub_and_strip_terminal_escapes};
 use crate::types::{FnAnalysis, ObligationKind, ObligationReport, ObligationStatus, VerifyVerdict};
 use crate::worker_json::{
-    JsonVal, expect_obj, get_arr, get_bool, get_opt_str, get_str, get_u64, get_usize, parse_json,
+    JsonVal, bounded_error_token, expect_obj, get_arr, get_bool, get_opt_str, get_str, get_u64,
+    get_usize, parse_json,
 };
 use crate::{
     FnVerifyReport, ModuleVerifyReport, VerifyLane, json_escape, sanitize_diagnostic_text,
 };
+use std::collections::BTreeMap;
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
@@ -34,6 +36,7 @@ pub const DEFAULT_WORKER_RPC_TIMEOUT_MS: u64 = 30_000;
 pub const MAX_WORKER_RPC_TIMEOUT_MS: u64 = 300_000;
 pub const MAX_WORKER_FUNCTIONS: usize = 16_384;
 pub const MAX_WORKER_OBLIGATIONS_PER_FN: usize = 4_096;
+const WORKER_EXIT_GRACE_MS: u64 = 250;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VerifyWorkerOp {
@@ -55,7 +58,7 @@ impl VerifyWorkerOp {
             "pkg-check" => Ok(Self::PkgCheck),
             other => Err(format!(
                 "unsupported verify worker op '{}'",
-                sanitize_diagnostic_text(other)
+                bounded_error_token(other, 64)
             )),
         }
     }
@@ -126,7 +129,7 @@ fn obligation_kind_from_wire(raw: &str) -> Result<ObligationKind, String> {
         "vacuous_requires" => Ok(ObligationKind::VacuousRequires),
         other => Err(format!(
             "unknown obligation kind '{}'",
-            sanitize_diagnostic_text(other)
+            bounded_error_token(other, 64)
         )),
     }
 }
@@ -146,7 +149,7 @@ fn obligation_status_from_wire(raw: &str) -> Result<ObligationStatus, String> {
         "unknown" => Ok(ObligationStatus::Unknown),
         other => Err(format!(
             "unknown obligation status '{}'",
-            sanitize_diagnostic_text(other)
+            bounded_error_token(other, 64)
         )),
     }
 }
@@ -160,7 +163,7 @@ fn verdict_from_wire(raw: &str) -> Result<VerifyVerdict, String> {
         "unavailable" => Ok(VerifyVerdict::Unavailable),
         other => Err(format!(
             "unknown verify verdict '{}'",
-            sanitize_diagnostic_text(other)
+            bounded_error_token(other, 64)
         )),
     }
 }
@@ -171,7 +174,7 @@ fn lane_from_wire(raw: &str) -> Result<VerifyLane, String> {
         "v2" => Ok(VerifyLane::V2),
         other => Err(format!(
             "unknown verify lane '{}'",
-            sanitize_diagnostic_text(other)
+            bounded_error_token(other, 64)
         )),
     }
 }
@@ -253,10 +256,10 @@ pub fn read_framed_message<R: BufRead>(reader: &mut R) -> Result<Option<String>,
             return Err("invalid worker header name".to_owned());
         }
         if raw_val
-            .bytes()
-            .any(|b| (b < 0x20 && b != b'\t') || b == 0x7F)
+            .chars()
+            .any(|c| (c.is_control() && c != '\t') || is_disallowed_invisible(c))
         {
-            return Err("invalid control byte in worker header value".to_owned());
+            return Err("control or invisible character in worker header value".to_owned());
         }
         if raw_name.eq_ignore_ascii_case("content-length") {
             if content_length.is_some() {
@@ -312,10 +315,41 @@ pub fn encode_verify_request(req: &VerifyWorkerRequest) -> String {
     out
 }
 
+fn reject_unknown_keys(
+    obj: &BTreeMap<String, JsonVal>,
+    allowed: &[&str],
+    ctx: &str,
+) -> Result<(), String> {
+    for key in obj.keys() {
+        if !allowed.contains(&key.as_str()) {
+            return Err(format!(
+                "unexpected JSON field '{}' in {ctx}",
+                bounded_error_token(key, 64)
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Decodes and validates a schema v1 [`VerifyWorkerRequest`].
 pub fn decode_verify_request(raw: &str) -> Result<VerifyWorkerRequest, String> {
     let val = parse_json(raw)?;
     let obj = expect_obj(&val, "verify request")?;
+    reject_unknown_keys(
+        obj,
+        &[
+            "schema_version",
+            "op",
+            "path",
+            "lane",
+            "strict_no_trap",
+            "rlimit",
+            "timeout_ms",
+            "cache_dir",
+            "cvc5_path",
+        ],
+        "verify request",
+    )?;
     let ver = get_u64(obj, "schema_version")?;
     if ver != VERIFY_WORKER_SCHEMA_VERSION {
         return Err(format!(
@@ -427,6 +461,11 @@ pub fn encode_verify_response(res: &Result<ModuleVerifyReport, String>) -> Strin
 
 fn decode_obligation(val: &JsonVal) -> Result<ObligationReport, String> {
     let obj = expect_obj(val, "obligation")?;
+    reject_unknown_keys(
+        obj,
+        &["kind", "line", "col", "status", "detail"],
+        "obligation",
+    )?;
     Ok(ObligationReport {
         kind: obligation_kind_from_wire(get_str(obj, "kind")?)?,
         line: get_usize(obj, "line")?,
@@ -438,6 +477,26 @@ fn decode_obligation(val: &JsonVal) -> Result<ObligationReport, String> {
 
 fn decode_fn_report(val: &JsonVal) -> Result<FnVerifyReport, String> {
     let obj = expect_obj(val, "function report")?;
+    reject_unknown_keys(
+        obj,
+        &[
+            "handle",
+            "name",
+            "lane",
+            "solver_rlimit",
+            "is_no_trap",
+            "verdict",
+            "proved",
+            "refuted",
+            "unknown",
+            "vacuous",
+            "verify_ms",
+            "cache_hit",
+            "cex",
+            "obligations",
+        ],
+        "function report",
+    )?;
     let obl_arr = get_arr(obj, "obligations")?;
     if obl_arr.len() > MAX_WORKER_OBLIGATIONS_PER_FN {
         return Err(format!(
@@ -487,13 +546,25 @@ pub fn decode_verify_response(raw: &str) -> Result<Result<ModuleVerifyReport, St
         ));
     }
     if !get_bool(obj, "ok")? {
+        reject_unknown_keys(obj, &["schema_version", "ok", "error"], "verify response")?;
         let err = sanitize_diagnostic_text(get_str(obj, "error")?);
         return Ok(Err(err));
     }
+    reject_unknown_keys(obj, &["schema_version", "ok", "report"], "verify response")?;
     let rep_val = obj
         .get("report")
         .ok_or_else(|| "missing JSON field 'report'".to_owned())?;
     let rep_obj = expect_obj(rep_val, "report")?;
+    reject_unknown_keys(
+        rep_obj,
+        &[
+            "trusted_extern_fns",
+            "crypto_leaf_fns",
+            "assumed_requires_fns",
+            "functions",
+        ],
+        "report",
+    )?;
     let fn_arr = get_arr(rep_obj, "functions")?;
     if fn_arr.len() > MAX_WORKER_FUNCTIONS {
         return Err(format!(
@@ -513,6 +584,14 @@ pub fn decode_verify_response(raw: &str) -> Result<Result<ModuleVerifyReport, St
     }))
 }
 
+fn normalize_exec_path(path: PathBuf) -> PathBuf {
+    if !path.is_absolute() && path.parent().is_none_or(|p| p.as_os_str().is_empty()) {
+        Path::new(".").join(path)
+    } else {
+        path
+    }
+}
+
 /// Validates a worker binary path against length, control chars, ancestor symlinks, and file type.
 pub fn validate_worker_binary_path(path: &Path) -> Result<PathBuf, String> {
     let raw = path
@@ -529,7 +608,7 @@ pub fn validate_worker_binary_path(path: &Path) -> Result<PathBuf, String> {
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return Err("verify worker binary must be a regular non-symlink file".to_owned());
     }
-    Ok(validated)
+    Ok(normalize_exec_path(validated))
 }
 
 fn is_shulni_workspace_root(dir: &Path) -> bool {
@@ -582,6 +661,27 @@ pub fn resolve_verify_worker_bin(explicit: Option<&Path>) -> Result<Option<PathB
     Ok(None)
 }
 
+fn validate_request_paths(req: &VerifyWorkerRequest) -> Result<(), String> {
+    let raw_path = req
+        .path
+        .to_str()
+        .ok_or_else(|| "request path must be valid UTF-8".to_owned())?;
+    let _ = validate_wire_path(raw_path, "request path")?;
+    if let Some(cache_dir) = &req.cache_dir {
+        let raw_cache = cache_dir
+            .to_str()
+            .ok_or_else(|| "cache_dir must be valid UTF-8".to_owned())?;
+        let _ = validate_wire_path(raw_cache, "cache_dir")?;
+    }
+    if let Some(cvc5_path) = &req.cvc5_path {
+        let raw_cvc5 = cvc5_path
+            .to_str()
+            .ok_or_else(|| "cvc5_path must be valid UTF-8".to_owned())?;
+        let _ = validate_wire_path(raw_cvc5, "cvc5_path")?;
+    }
+    Ok(())
+}
+
 fn reap_child(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
@@ -620,6 +720,7 @@ pub fn invoke_verify_worker(
     rpc_timeout_ms: u64,
 ) -> Result<ModuleVerifyReport, String> {
     let bin = validate_worker_binary_path(worker_bin)?;
+    validate_request_paths(req)?;
     let timeout = Duration::from_millis(rpc_timeout_ms.clamp(1_000, MAX_WORKER_RPC_TIMEOUT_MS));
     let deadline = Instant::now() + timeout;
     let mut child = Command::new(&bin)
@@ -654,10 +755,13 @@ pub fn invoke_verify_worker(
         }
     };
 
-    let stderr_handle = thread::spawn(move || {
+    let (stderr_tx, stderr_rx) = mpsc::channel();
+    let _stderr_handle = thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = stderr.take(MAX_STDERR_BYTES as u64).read_to_end(&mut buf);
-        scrub_and_strip_terminal_escapes(&String::from_utf8_lossy(&buf))
+        let _ = stderr_tx.send(scrub_and_strip_terminal_escapes(&String::from_utf8_lossy(
+            &buf,
+        )));
     });
 
     let (tx, rx) = mpsc::channel();
@@ -677,8 +781,6 @@ pub fn invoke_verify_worker(
             Ok(inner) => inner,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 reap_child(&mut child);
-                let _ = stdout_handle.join();
-                let _ = stderr_handle.join();
                 return Err(format!(
                     "verify worker timed out after {} ms",
                     timeout.as_millis()
@@ -701,8 +803,6 @@ pub fn invoke_verify_worker(
         match wait_child_until(&mut child, deadline)? {
             Some(st) => Some(st),
             None => {
-                let _ = stdout_handle.join();
-                let _ = stderr_handle.join();
                 return Err(format!(
                     "verify worker did not exit within {} ms",
                     timeout.as_millis()
@@ -711,7 +811,9 @@ pub fn invoke_verify_worker(
         }
     };
     let _ = stdout_handle.join();
-    let stderr_snip = stderr_handle.join().unwrap_or_default();
+    let stderr_snip = stderr_rx
+        .recv_timeout(Duration::from_millis(WORKER_EXIT_GRACE_MS))
+        .unwrap_or_default();
     let stderr_suffix = {
         let trimmed = stderr_snip.trim();
         if trimmed.is_empty() {
@@ -730,5 +832,26 @@ pub fn invoke_verify_worker(
                 .map_or_else(|| "signal".to_owned(), |c| c.to_string())
         )),
         Err(err) => Err(format!("{err}{stderr_suffix}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_exec_path_prefixes_only_single_segment_relative_names() {
+        assert_eq!(
+            normalize_exec_path(PathBuf::from("sn-verify-worker")),
+            Path::new(".").join("sn-verify-worker")
+        );
+        assert_eq!(
+            normalize_exec_path(PathBuf::from("bin/worker")),
+            PathBuf::from("bin/worker")
+        );
+        assert_eq!(
+            normalize_exec_path(PathBuf::from("/usr/bin/worker")),
+            PathBuf::from("/usr/bin/worker")
+        );
     }
 }

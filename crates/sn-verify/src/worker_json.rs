@@ -11,6 +11,15 @@ pub(crate) const MAX_JSON_DEPTH: usize = 32;
 pub(crate) const MAX_JSON_NODES: usize = 65_536;
 pub(crate) const MAX_JSON_STRING_BYTES: usize = 1_048_576;
 
+pub(crate) fn bounded_error_token(raw: &str, max_chars: usize) -> String {
+    let mut scan_end = raw.len().min(512);
+    while scan_end > 0 && !raw.is_char_boundary(scan_end) {
+        scan_end -= 1;
+    }
+    let scrubbed = crate::sanitize_diagnostic_text(&raw[..scan_end]);
+    scrubbed.chars().take(max_chars).collect()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum JsonVal {
     Null,
@@ -228,7 +237,7 @@ impl<'a> Parser<'a> {
         let text = std::str::from_utf8(digits)
             .map_err(|_| "invalid ASCII digits in JSON number".to_owned())?;
         text.parse::<u64>()
-            .map_err(|_| format!("JSON integer '{text}' overflows u64"))
+            .map_err(|_| "JSON integer overflows u64".to_owned())
     }
 
     fn parse_value(&mut self, depth: usize) -> Result<JsonVal, String> {
@@ -289,8 +298,10 @@ impl<'a> Parser<'a> {
                     self.consume(b':')?;
                     let val = self.parse_value(depth + 1)?;
                     if map.insert(key.clone(), val).is_some() {
-                        let safe_key = crate::scrub::scrub_and_strip_terminal_escapes(&key);
-                        return Err(format!("duplicate JSON object key '{safe_key}'"));
+                        return Err(format!(
+                            "duplicate JSON object key '{}'",
+                            bounded_error_token(&key, 64)
+                        ));
                     }
                     self.skip_ws();
                     match self.peek() {
@@ -444,5 +455,40 @@ mod tests {
         let esc_ctrl = parse_json("\"\\\x1b\"").err().unwrap_or_default();
         assert!(esc_ctrl.contains("0x1b"), "err={esc_ctrl}");
         assert!(!esc_ctrl.contains('\x1b'), "err={esc_ctrl}");
+    }
+
+    #[test]
+    fn bounds_and_scrubs_duplicate_key_overflow_and_escape_errors() {
+        let dup_secret =
+            r#"{"SRX-PQC-SK1:dup_secret\u001b[31m":1,"SRX-PQC-SK1:dup_secret\u001b[31m":2}"#;
+        let err_dup = match parse_json(dup_secret) {
+            Ok(v) => panic!("expected error, got {v:?}"),
+            Err(e) => e,
+        };
+        assert!(err_dup.contains("[REDACTED:K-INV-12]"), "{err_dup}");
+        assert!(!err_dup.contains("dup_secret"), "{err_dup}");
+        assert!(!err_dup.contains('\x1b'), "{err_dup}");
+
+        let long_key = "k".repeat(500);
+        let dup_long = format!("{{\"{long_key}\":1,\"{long_key}\":2}}");
+        let err_long = match parse_json(&dup_long) {
+            Ok(v) => panic!("expected error, got {v:?}"),
+            Err(e) => e,
+        };
+        assert!(err_long.len() < 160, "error too long: {}", err_long.len());
+
+        let big_int = format!("{{\"n\":{}}}", "9".repeat(1_000));
+        let err_int = match parse_json(&big_int) {
+            Ok(v) => panic!("expected error, got {v:?}"),
+            Err(e) => e,
+        };
+        assert!(err_int.len() < 100, "error too long: {}", err_int.len());
+
+        let err_esc = match parse_json("{\"a\":\"\\\x1b\"}") {
+            Ok(v) => panic!("expected error, got {v:?}"),
+            Err(e) => e,
+        };
+        assert!(!err_esc.contains('\x1b'), "{err_esc}");
+        assert!(err_esc.contains("0x1b"), "{err_esc}");
     }
 }

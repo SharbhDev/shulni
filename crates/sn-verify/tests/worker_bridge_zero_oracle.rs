@@ -340,3 +340,134 @@ fn worker_stdio_matches_in_process_oracle_for_check_and_pkg_check() -> Result<()
     );
     Ok(())
 }
+
+#[test]
+fn framing_rejects_control_and_invisible_header_values() {
+    for bad in [
+        b"X-Test: ok\x1b[31m\r\nContent-Length: 2\r\n\r\n{}".as_slice(),
+        b"X-Test: a\0b\r\nContent-Length: 2\r\n\r\n{}".as_slice(),
+        "X-Test: a\u{202E}b\r\nContent-Length: 2\r\n\r\n{}".as_bytes(),
+    ] {
+        assert!(read_framed_message(&mut BufReader::new(bad)).is_err());
+    }
+}
+
+#[test]
+fn wire_decoders_reject_unknown_keys_and_scrub_and_bound_enum_errors() {
+    let extra_req = r#"{"schema_version":1,"op":"check","path":"a.sn","lane":"v1","strict_no_trap":false,"rlimit":1,"timeout_ms":1,"extra_SRX-PQC-SK1:secret1":true}"#;
+    let err_req_key = match decode_verify_request(extra_req) {
+        Ok(v) => panic!("expected error, got {v:?}"),
+        Err(e) => e,
+    };
+    assert!(err_req_key.contains("[REDACTED:K-INV-12]"), "{err_req_key}");
+    assert!(!err_req_key.contains("secret1"), "{err_req_key}");
+
+    let extra_err_resp = r#"{"schema_version":1,"ok":false,"error":"nope","extra":1}"#;
+    assert!(decode_verify_response(extra_err_resp).is_err());
+
+    let extra_ok_resp = r#"{"schema_version":1,"ok":true,"report":{"trusted_extern_fns":0,"crypto_leaf_fns":0,"assumed_requires_fns":0,"functions":[]},"extra":1}"#;
+    assert!(decode_verify_response(extra_ok_resp).is_err());
+
+    let long_op = "x".repeat(500);
+    let bad_op_req = format!(
+        r#"{{"schema_version":1,"op":"{long_op}","path":"a.sn","lane":"v1","strict_no_trap":false,"rlimit":1,"timeout_ms":1}}"#
+    );
+    let err_op = match decode_verify_request(&bad_op_req) {
+        Ok(v) => panic!("expected error, got {v:?}"),
+        Err(e) => e,
+    };
+    assert!(err_op.len() < 160, "error too long: {}", err_op.len());
+}
+
+#[test]
+fn invoke_verify_worker_validates_request_paths_before_spawn() -> Result<(), String> {
+    let dir = unique_temp_dir("req-paths");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let bin = dir.join("worker");
+    fs::write(&bin, b"#!/bin/sh\nexit 0\n").map_err(|e| e.to_string())?;
+
+    let huge = "a".repeat(sn_verify::worker_bridge::MAX_WORKER_PATH_BYTES + 1);
+    for bad in [PathBuf::from("bad\x01.sn"), PathBuf::from(&huge)] {
+        let req = VerifyWorkerRequest {
+            op: VerifyWorkerOp::Check,
+            path: bad,
+            lane: VerifyLane::V1,
+            strict_no_trap: false,
+            rlimit: 1,
+            timeout_ms: 1_000,
+            cache_dir: None,
+            cvc5_path: None,
+        };
+        assert!(sn_verify::worker_bridge::invoke_verify_worker(&bin, &req, 1_000).is_err());
+    }
+
+    #[cfg(unix)]
+    {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        let non_utf8 = PathBuf::from(OsString::from_vec(vec![0xFF, 0xFE]));
+        let req = VerifyWorkerRequest {
+            op: VerifyWorkerOp::Check,
+            path: non_utf8,
+            lane: VerifyLane::V1,
+            strict_no_trap: false,
+            rlimit: 1,
+            timeout_ms: 1_000,
+            cache_dir: None,
+            cvc5_path: None,
+        };
+        assert!(sn_verify::worker_bridge::invoke_verify_worker(&bin, &req, 1_000).is_err());
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn invoke_verify_worker_reaps_worker_that_hangs_after_response() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Instant;
+
+    let dir = unique_temp_dir("reap-hang");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let bin = dir.join("hang-worker.sh");
+    let body = r#"{"schema_version":1,"ok":true,"report":{"trusted_extern_fns":0,"crypto_leaf_fns":0,"assumed_requires_fns":0,"functions":[]}}"#;
+    let script = format!(
+        "#!/bin/sh\ncat >/dev/null\nprintf 'Content-Length: %d\\r\\n\\r\\n%s' {} '{}'\nsleep 30\n",
+        body.len(),
+        body
+    );
+    fs::write(&bin, script).map_err(|e| e.to_string())?;
+    let mut perms = fs::metadata(&bin).map_err(|e| e.to_string())?.permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&bin, perms).map_err(|e| e.to_string())?;
+
+    let req = VerifyWorkerRequest {
+        op: VerifyWorkerOp::Check,
+        path: PathBuf::from("a.sn"),
+        lane: VerifyLane::V1,
+        strict_no_trap: false,
+        rlimit: 1,
+        timeout_ms: 1_000,
+        cache_dir: None,
+        cvc5_path: None,
+    };
+    let start = Instant::now();
+    let err = match sn_verify::worker_bridge::invoke_verify_worker(&bin, &req, 1_000) {
+        Ok(report) => panic!("expected timeout error, got {report:?}"),
+        Err(e) => e,
+    };
+    assert!(
+        err.contains("did not exit within 1000 ms"),
+        "unexpected error: {err}"
+    );
+    assert!(
+        start.elapsed().as_secs() < 5,
+        "worker wait hung for {:?}",
+        start.elapsed()
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
