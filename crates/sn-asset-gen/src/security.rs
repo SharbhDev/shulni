@@ -386,8 +386,10 @@ pub(crate) fn validate_cli_path_components(path: &Path) -> Result<(), String> {
             let seg = raw_seg
                 .to_str()
                 .ok_or_else(|| "CLI path component must be valid UTF-8.".to_owned())?;
-            if seg.ends_with(' ') || seg.ends_with('.') {
-                return Err(format!("Trailing dot or space rejected: '{seg}'."));
+            if seg.contains(':') || seg.ends_with(' ') || seg.ends_with('.') {
+                return Err(format!(
+                    "Unsafe colon, trailing dot, or space rejected: '{seg}'."
+                ));
             }
             if is_windows_reserved_device_name(seg) {
                 return Err(format!("Reserved Windows device name rejected: '{seg}'."));

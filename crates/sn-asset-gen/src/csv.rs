@@ -122,6 +122,12 @@ fn parse_quoted_field(
             if i + 1 < bytes.len() && bytes[i + 1] == b'"' {
                 out.push(b'"');
                 i += 2;
+                if out.len() > MAX_CSV_FIELD_BYTES {
+                    return Err(Diagnostic::invalid_spec(
+                        path,
+                        format!("CSV field exceeds {MAX_CSV_FIELD_BYTES} byte limit."),
+                    ));
+                }
             } else {
                 let s = String::from_utf8(out).map_err(|_| {
                     Diagnostic::invalid_spec(path, "Invalid UTF-8 in quoted CSV field.")
@@ -580,6 +586,16 @@ mod tests {
                 .err()
                 .map(|d| d.code),
             Some(DiagCode::AssetSecretLeak)
+        );
+        let too_many_quotes = format!(
+            "tag:[U8; 4]\n\"{}\"\n",
+            "\"\"".repeat(MAX_CSV_FIELD_BYTES + 1)
+        );
+        assert_eq!(
+            lower_csv(&spec(256), too_many_quotes.as_bytes())
+                .err()
+                .map(|d| d.code),
+            Some(DiagCode::AssetInvalidSpec)
         );
     }
 

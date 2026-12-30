@@ -264,7 +264,8 @@ fn expect_uint(
 }
 
 fn is_under_src_gen(rel: &str) -> bool {
-    rel == "src/gen" || rel.starts_with("src/gen/")
+    let lower = rel.to_ascii_lowercase();
+    lower == "src/gen" || lower.starts_with("src/gen/")
 }
 
 pub fn parse_manifest(src: &str, path_label: &str) -> Result<AssetsManifest, Diagnostic> {
@@ -689,5 +690,13 @@ max_rodata_bytes = 1024
             parse_manifest(&prefix_dup, "m").err().map(|d| d.code),
             Some(DiagCode::AssetInvalidSpec)
         );
+        for case_src in ["SRC/GEN/boot_lut.bin", "Src/Gen/boot_lut.sn", "SRC/GEN"] {
+            let m = SAMPLE.replace("assets/boot_lut.bin", case_src);
+            assert_eq!(
+                parse_manifest(&m, "m").err().map(|d| d.code),
+                Some(DiagCode::AssetInvalidSpec),
+                "expected rejection for case-aliased src {case_src:?}"
+            );
+        }
     }
 }

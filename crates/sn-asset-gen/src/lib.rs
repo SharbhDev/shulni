@@ -11,8 +11,8 @@ pub mod tables;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use diagnostics::{EXIT_CLI, EXIT_ERROR, EXIT_OK};
-use security::{has_control_or_invisible, sanitize_stderr_text};
+use diagnostics::{EXIT_CLI, EXIT_ERROR, EXIT_OK, EXIT_STALE};
+use security::{has_control_or_invisible, sanitize_stderr_text, validate_cli_path_components};
 
 pub const MAX_CLI_ARGS: usize = 32;
 const MAX_CLI_ARG_BYTES: usize = 4_096;
@@ -61,15 +61,18 @@ pub fn parse_args(raw_args: &[OsString]) -> Result<CliArgs, String> {
                 return Err(format!("Unknown flag '{}'.", sanitize_stderr_text(other)));
             }
             path => {
-                if path.trim().is_empty() {
-                    return Err("Manifest path must not be empty.".to_owned());
+                if path.trim().is_empty() || path.trim() != path {
+                    return Err(
+                        "Manifest path must not be empty or have leading/trailing whitespace."
+                            .to_owned(),
+                    );
                 }
                 if manifest_path.is_some() {
                     return Err("Expected exactly one <manifest-path> argument.".to_owned());
                 }
-                let p = PathBuf::from(path);
-                security::validate_cli_path_components(&p)?;
-                manifest_path = Some(p);
+                let candidate = PathBuf::from(path);
+                validate_cli_path_components(&candidate)?;
+                manifest_path = Some(candidate);
             }
         }
     }
@@ -104,12 +107,13 @@ pub fn run_cli(raw_args: &[OsString]) -> u8 {
     match emit::run_manifest(&manifest_path, args.check_only) {
         Ok(()) => EXIT_OK,
         Err(diags) => {
-            let mut code = EXIT_ERROR;
+            let code =
+                if !diags.is_empty() && diags.iter().all(|x| x.code.exit_code() == EXIT_STALE) {
+                    EXIT_STALE
+                } else {
+                    EXIT_ERROR
+                };
             for d in &diags {
-                let d_code = d.code.exit_code();
-                if d_code == 1 && diags.iter().all(|x| x.code.exit_code() == 1) {
-                    code = 1;
-                }
                 eprintln!("{}", sanitize_stderr_text(&d.to_string()));
             }
             code
@@ -158,12 +162,20 @@ mod tests {
         }
 
         for bad_path in [
+            " sn.assets.toml",
+            "sn.assets.toml ",
             "CON.toml",
             "CONIN$.toml",
             "CONOUT$.toml",
             "COM0.toml",
             "LPT0.toml",
             "dir/CON .toml",
+            "dir/CON.toml",
+            "dir/nul",
+            "dir/COM0.toml",
+            "dir/CONIN$.toml",
+            "dir/sn.assets.toml:ads",
+            "dir./sn.assets.toml",
             "dir/sn.assets.toml.",
             "dir /sn.assets.toml",
         ] {
