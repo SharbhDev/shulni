@@ -1,7 +1,8 @@
 //! Documentation, header, link, Mermaid, arXiv, ASD-STE100, and version checks.
 
 use crate::{
-    collect_files_with_ext, read_regular_utf8_capped, read_version, to_posix, write_atomic_nofollow,
+    collect_files_with_ext, is_real_dir, read_regular_utf8_capped, read_version,
+    reject_symlink_ancestors, to_posix, write_atomic_nofollow,
 };
 use std::fs::{self, DirEntry};
 use std::path::{Component, Path, PathBuf};
@@ -9,15 +10,33 @@ use std::path::{Component, Path, PathBuf};
 const MAX_DOC_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_DIR_ENTRIES: usize = 4096;
 
-fn is_real_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
-}
-
 fn is_real_file(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
 }
 
+fn inspect_optional_regular_file(path: &Path, rel: &str, errors: &mut Vec<String>) -> bool {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
+        && let Err(e) = reject_symlink_ancestors(parent)
+    {
+        errors.push(format!("{rel}: unsafe parent path ({e})."));
+        return false;
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.file_type().is_symlink() && meta.file_type().is_file() => true,
+        Ok(_) => {
+            errors.push(format!("{rel} must be a regular non-symlink file."));
+            false
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => {
+            errors.push(format!("Cannot inspect '{rel}': {e}"));
+            false
+        }
+    }
+}
+
 fn read_dir_bounded(dir: &Path, label: &str, max_entries: usize) -> Result<Vec<DirEntry>, String> {
+    reject_symlink_ancestors(dir)?;
     if !is_real_dir(dir) {
         return Err(format!("{label} must be a regular non-symlink directory"));
     }
@@ -228,14 +247,20 @@ pub fn check_with_options(repo_root: &Path, strict: bool) -> Result<(), String> 
     let mut files = Vec::new();
     for rel in ROOT_DOCS {
         let p = repo_root.join(rel);
-        if is_real_file(&p) {
+        let prev_errs = errors.len();
+        if inspect_optional_regular_file(&p, rel, &mut errors) {
             files.push(p);
-        } else if *rel == "DEFERRED.md" {
+        } else if *rel == "DEFERRED.md" && errors.len() == prev_errs {
             // DEFERRED.md lands in Wave C; warn only if absent? Let's require once created or skip cleanly.
             // To keep Wave A pre-commit green before Wave C lands, check only existing files here
             // and require DEFERRED.md presence if plan/ exists.
-            if repo_root.join("plan").is_dir() {
+            let plan_dir = repo_root.join("plan");
+            if let Err(e) = reject_symlink_ancestors(&plan_dir) {
+                errors.push(format!("plan/: unsafe path ({e})."));
+            } else if is_real_dir(&plan_dir) {
                 errors.push("Missing required root file DEFERRED.md.".to_owned());
+            } else if fs::symlink_metadata(&plan_dir).is_ok() {
+                errors.push("plan/ must be a regular non-symlink directory.".to_owned());
             }
         }
     }
@@ -264,7 +289,11 @@ pub fn check_with_options(repo_root: &Path, strict: bool) -> Result<(), String> 
     }
     check_other_doc_authors(repo_root, &mut errors)?;
 
-    if is_real_file(&repo_root.join("fuzz/Cargo.toml")) {
+    if inspect_optional_regular_file(
+        &repo_root.join("fuzz/Cargo.toml"),
+        "fuzz/Cargo.toml",
+        &mut errors,
+    ) {
         let fuzz_cargo =
             read_regular_utf8_capped(&repo_root.join("fuzz/Cargo.toml"), MAX_DOC_BYTES)
                 .map_err(|e| format!("Failed reading fuzz/Cargo.toml: {e}"))?;
@@ -276,7 +305,7 @@ pub fn check_with_options(repo_root: &Path, strict: bool) -> Result<(), String> 
         }
     }
 
-    if is_real_file(&repo_root.join("DEFERRED.md")) {
+    if inspect_optional_regular_file(&repo_root.join("DEFERRED.md"), "DEFERRED.md", &mut errors) {
         let deferred = read_regular_utf8_capped(&repo_root.join("DEFERRED.md"), MAX_DOC_BYTES)
             .map_err(|e| format!("Failed reading DEFERRED.md: {e}"))?;
         if !deferred.contains("| ID |") {
@@ -284,8 +313,11 @@ pub fn check_with_options(repo_root: &Path, strict: bool) -> Result<(), String> 
         }
     }
 
-    if is_real_file(&repo_root.join(".srx/reference-facts.yaml"))
-        && let Err(ref_errs) = crate::refcheck::check(repo_root)
+    if inspect_optional_regular_file(
+        &repo_root.join(".srx/reference-facts.yaml"),
+        ".srx/reference-facts.yaml",
+        &mut errors,
+    ) && let Err(ref_errs) = crate::refcheck::check(repo_root)
     {
         errors.extend(ref_errs);
     }
@@ -395,18 +427,36 @@ fn check_author(rel: &str, content: &str, required: bool, errors: &mut Vec<Strin
 }
 
 fn check_other_doc_authors(repo_root: &Path, errors: &mut Vec<String>) -> Result<(), String> {
-    let mut paths = read_dir_bounded(repo_root, "repository root", MAX_DIR_ENTRIES)?
-        .into_iter()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
-        .filter(|path| {
-            !path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| ROOT_DOCS.contains(&name))
-        })
-        .filter(|path| is_real_file(path))
-        .collect::<Vec<_>>();
+    let mut paths = Vec::new();
+    for entry in read_dir_bounded(repo_root, "repository root", MAX_DIR_ENTRIES)? {
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "md") {
+            continue;
+        }
+        if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| ROOT_DOCS.contains(&name))
+        {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(repo_root)
+            .map(to_posix)
+            .unwrap_or_else(|_| to_posix(&path));
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if !meta.file_type().is_symlink() && meta.file_type().is_file() => {
+                paths.push(path);
+            }
+            Ok(meta) if meta.file_type().is_dir() && !meta.file_type().is_symlink() => {}
+            Ok(_) => {
+                errors.push(format!("{rel} must be a regular non-symlink file."));
+            }
+            Err(e) => {
+                errors.push(format!("Cannot inspect '{rel}': {e}"));
+            }
+        }
+    }
     for dir in [".agents", "bench", "tools"] {
         paths.extend(collect_files_with_ext(&repo_root.join(dir), "md")?);
     }
@@ -558,9 +608,6 @@ fn check_relative_links(
     prose: &str,
     errors: &mut Vec<String>,
 ) {
-    let Some(parent) = path.parent() else {
-        return;
-    };
     let mut rest = prose;
     while let Some(open) = rest.find("](") {
         let after = &rest[open + 2..];
@@ -577,35 +624,72 @@ fn check_relative_links(
         {
             continue;
         }
+        if target.chars().any(crate::is_control_or_invisible) {
+            errors.push(format!(
+                "{rel}:{line_no}: relative link contains forbidden control or invisible characters."
+            ));
+            continue;
+        }
         let target_no_frag = target.split('#').next().unwrap_or(target);
         if target_no_frag.is_empty() {
             continue;
         }
         let posix_target = target_no_frag.replace('\\', "/");
-        let joined = if let Some(abs) = posix_target.strip_prefix('/') {
-            repo_root.join(abs)
-        } else {
-            parent.join(&posix_target)
+        let Some(normalized) = resolve_repo_relative_link(repo_root, path, &posix_target) else {
+            errors.push(format!(
+                "{rel}:{line_no}: relative link '{target}' escapes repository root."
+            ));
+            continue;
         };
-        let normalized = normalize_path(&joined);
         if !normalized.exists() {
             errors.push(format!("{rel}:{line_no}: broken relative link '{target}'."));
         }
     }
 }
 
-fn normalize_path(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
+fn resolve_repo_relative_link(
+    repo_root: &Path,
+    path: &Path,
+    posix_target: &str,
+) -> Option<PathBuf> {
+    let mut stack: Vec<&std::ffi::OsStr> = Vec::new();
+    let rel_target = if let Some(abs) = posix_target.strip_prefix('/') {
+        abs
+    } else {
+        let base_rel = match path.strip_prefix(repo_root) {
+            Ok(stripped) => stripped,
+            Err(_) if !path.is_absolute() => path,
+            Err(_) => return None,
+        };
+        if let Some(parent) = base_rel.parent() {
+            for comp in parent.components() {
+                match comp {
+                    Component::CurDir => {}
+                    Component::Normal(seg) => stack.push(seg),
+                    Component::ParentDir => {
+                        stack.pop()?;
+                    }
+                    Component::RootDir | Component::Prefix(_) => return None,
+                }
+            }
+        }
+        posix_target
+    };
+    for comp in Path::new(rel_target).components() {
         match comp {
             Component::CurDir => {}
+            Component::Normal(seg) => stack.push(seg),
             Component::ParentDir => {
-                out.pop();
+                stack.pop()?;
             }
-            other => out.push(other.as_os_str()),
+            Component::RootDir | Component::Prefix(_) => return None,
         }
     }
-    out
+    let mut out = repo_root.to_path_buf();
+    for seg in stack {
+        out.push(seg);
+    }
+    Some(out)
 }
 
 fn check_crate_versions(
@@ -624,19 +708,42 @@ fn check_crate_versions(
     }
 
     let crates_dir = repo_root.join("crates");
-    if !crates_dir.exists() {
-        return Ok(());
+    reject_symlink_ancestors(&crates_dir)?;
+    match fs::symlink_metadata(&crates_dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("Failed inspecting crates/: {e}")),
+        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_dir() => {
+            return Err("crates/ must be a regular non-symlink directory".to_owned());
+        }
+        Ok(_) => {}
     }
     let entries = read_dir_bounded(&crates_dir, "crates/", MAX_DIR_ENTRIES)?;
     for entry in entries {
-        let cargo = entry.path().join("Cargo.toml");
-        if !is_real_file(&cargo) {
+        let entry_path = entry.path();
+        let entry_rel = entry_path
+            .strip_prefix(repo_root)
+            .map(to_posix)
+            .unwrap_or_else(|_| to_posix(&entry_path));
+        let ft = entry
+            .file_type()
+            .map_err(|e| format!("Failed inspecting '{entry_rel}': {e}"))?;
+        if ft.is_symlink() {
+            errors.push(format!(
+                "{entry_rel}: symlinked crate directory is forbidden."
+            ));
             continue;
         }
+        if !ft.is_dir() {
+            continue;
+        }
+        let cargo = entry_path.join("Cargo.toml");
         let rel = cargo
             .strip_prefix(repo_root)
             .map(to_posix)
             .unwrap_or_else(|_| to_posix(&cargo));
+        if !inspect_optional_regular_file(&cargo, &rel, errors) {
+            continue;
+        }
         let text = read_regular_utf8_capped(&cargo, MAX_DOC_BYTES)
             .map_err(|e| format!("Failed reading '{rel}': {e}"))?;
         let inherits = text.lines().any(|l| l.trim() == "version.workspace = true");
@@ -653,11 +760,22 @@ fn check_crate_versions(
 fn check_root_configs(repo_root: &Path, errors: &mut Vec<String>) {
     for rel in REQUIRED_ROOT_CONFIGS {
         let p = repo_root.join(rel);
+        if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty())
+            && let Err(e) = reject_symlink_ancestors(parent)
+        {
+            errors.push(format!("{rel}: unsafe parent path ({e})."));
+            continue;
+        }
         match fs::symlink_metadata(&p) {
             Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() && meta.len() > 0 => {
-                if *rel == ".srx/allowed_signers"
-                    && let Ok(content) = read_regular_utf8_capped(&p, MAX_DOC_BYTES)
-                {
+                if *rel == ".srx/allowed_signers" {
+                    let content = match read_regular_utf8_capped(&p, MAX_DOC_BYTES) {
+                        Ok(c) => c,
+                        Err(e) => {
+                            errors.push(format!("Cannot read .srx/allowed_signers: {e}"));
+                            continue;
+                        }
+                    };
                     if content.to_ascii_lowercase().contains("private key") {
                         errors.push(
                             ".srx/allowed_signers must never contain a private key.".to_owned(),
@@ -690,120 +808,200 @@ fn check_root_configs(repo_root: &Path, errors: &mut Vec<String>) {
 fn check_sovereignty_guards(repo_root: &Path, errors: &mut Vec<String>) {
     // 1. Path-locked .github/CODEOWNERS.
     let co_path = repo_root.join(".github/CODEOWNERS");
-    match fs::symlink_metadata(&co_path) {
-        Ok(m) if !m.file_type().is_symlink() && m.is_file() => {
-            if let Ok(content) = read_regular_utf8_capped(&co_path, MAX_DOC_BYTES) {
-                let entries: Vec<&str> = content
-                    .lines()
-                    .map(|l| l.split('#').next().unwrap_or("").trim())
-                    .filter(|l| !l.is_empty())
-                    .filter_map(|l| l.split_whitespace().next())
-                    .collect();
-                for lock in [
-                    "/LICENSE",
-                    "/NOTICE",
-                    "/DCO",
-                    "/TRADEMARKS.md",
-                    "/REUSE.toml",
-                    "/.srx/allowed_signers",
-                    "/.github/workflows/",
-                ] {
-                    if !entries.contains(&lock) {
-                        errors.push(format!(
-                            ".github/CODEOWNERS missing required sovereignty path lock '{lock}'."
-                        ));
+    if let Some(parent) = co_path.parent()
+        && let Err(e) = reject_symlink_ancestors(parent)
+    {
+        errors.push(format!(".github/CODEOWNERS: unsafe parent path ({e})."));
+    } else {
+        match fs::symlink_metadata(&co_path) {
+            Ok(m) if !m.file_type().is_symlink() && m.is_file() => {
+                if let Ok(content) = read_regular_utf8_capped(&co_path, MAX_DOC_BYTES) {
+                    let entries: Vec<&str> = content
+                        .lines()
+                        .map(|l| l.split('#').next().unwrap_or("").trim())
+                        .filter(|l| !l.is_empty())
+                        .filter_map(|l| l.split_whitespace().next())
+                        .collect();
+                    for lock in [
+                        "/LICENSE",
+                        "/NOTICE",
+                        "/DCO",
+                        "/TRADEMARKS.md",
+                        "/REUSE.toml",
+                        "/.srx/allowed_signers",
+                        "/.github/workflows/",
+                    ] {
+                        if !entries.contains(&lock) {
+                            errors.push(format!(
+                                ".github/CODEOWNERS missing required sovereignty path lock '{lock}'."
+                            ));
+                        }
                     }
+                } else {
+                    errors.push("Cannot read .github/CODEOWNERS.".to_owned());
                 }
-            } else {
-                errors.push("Cannot read .github/CODEOWNERS.".to_owned());
             }
+            _ => errors.push("Missing or non-regular .github/CODEOWNERS file.".to_owned()),
         }
-        _ => errors.push("Missing or non-regular .github/CODEOWNERS file.".to_owned()),
     }
 
     // 2. REUSE.toml: zero bare '**' catch-all, covers sn-base LLVM-exception and every crate dir.
     let reuse_path = repo_root.join("REUSE.toml");
-    let reuse_text = match fs::symlink_metadata(&reuse_path) {
-        Ok(m) if !m.file_type().is_symlink() && m.is_file() => {
-            match read_regular_utf8_capped(&reuse_path, MAX_DOC_BYTES) {
-                Ok(t) => {
-                    let stripped: String = t
-                        .lines()
-                        .map(|l| l.split('#').next().unwrap_or(""))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    if stripped.contains("\"**\"") || stripped.contains("'**'") {
-                        errors
-                            .push("REUSE.toml must not contain a bare '**' catch-all.".to_owned());
-                    }
-                    if !stripped.contains("\"stdlib/sn-base/**\"") {
-                        errors.push(
-                            "REUSE.toml missing required LLVM-exception path \"stdlib/sn-base/**\"."
-                                .to_owned(),
-                        );
-                    }
-                    if repo_root.join("crates/sn-base").exists()
-                        && !stripped.contains("\"crates/sn-base/**\"")
-                    {
-                        errors.push(
-                            "REUSE.toml missing required LLVM-exception path \"crates/sn-base/**\"."
-                                .to_owned(),
-                        );
-                    }
-                    for dir in ["tools", "compiler"] {
-                        let needle = format!("\"{dir}/**\"");
-                        if repo_root.join(dir).is_dir() && !stripped.contains(&needle) {
-                            errors.push(format!("REUSE.toml missing coverage entry {needle}."));
+    let reuse_text = if let Some(parent) = reuse_path.parent().filter(|p| !p.as_os_str().is_empty())
+        && let Err(e) = reject_symlink_ancestors(parent)
+    {
+        errors.push(format!("REUSE.toml: unsafe parent path ({e})."));
+        None
+    } else {
+        match fs::symlink_metadata(&reuse_path) {
+            Ok(m) if !m.file_type().is_symlink() && m.is_file() => {
+                match read_regular_utf8_capped(&reuse_path, MAX_DOC_BYTES) {
+                    Ok(t) => {
+                        let stripped: String = t
+                            .lines()
+                            .map(|l| l.split('#').next().unwrap_or(""))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        if stripped.contains("\"**\"") || stripped.contains("'**'") {
+                            errors.push(
+                                "REUSE.toml must not contain a bare '**' catch-all.".to_owned(),
+                            );
                         }
+                        if !stripped.contains("\"stdlib/sn-base/**\"") {
+                            errors.push(
+                                "REUSE.toml missing required LLVM-exception path \"stdlib/sn-base/**\"."
+                                    .to_owned(),
+                            );
+                        }
+                        let sn_base_dir = repo_root.join("crates/sn-base");
+                        if let Err(e) = reject_symlink_ancestors(&sn_base_dir) {
+                            errors.push(format!("crates/sn-base: unsafe path ({e})."));
+                        } else {
+                            match fs::symlink_metadata(&sn_base_dir) {
+                                Ok(meta) if !meta.file_type().is_symlink() => {
+                                    if !stripped.contains("\"crates/sn-base/**\"") {
+                                        errors.push(
+                                            "REUSE.toml missing required LLVM-exception path \"crates/sn-base/**\"."
+                                                .to_owned(),
+                                        );
+                                    }
+                                }
+                                Ok(_) => {
+                                    errors.push("crates/sn-base must not be a symlink.".to_owned())
+                                }
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                                Err(e) => {
+                                    errors.push(format!("Cannot inspect crates/sn-base: {e}"))
+                                }
+                            }
+                        }
+                        for dir in ["tools", "compiler"] {
+                            let dir_path = repo_root.join(dir);
+                            let needle = format!("\"{dir}/**\"");
+                            if let Err(e) = reject_symlink_ancestors(&dir_path) {
+                                errors.push(format!("{dir}/: unsafe path ({e})."));
+                                continue;
+                            }
+                            match fs::symlink_metadata(&dir_path) {
+                                Ok(meta)
+                                    if !meta.file_type().is_symlink()
+                                        && meta.file_type().is_dir() =>
+                                {
+                                    if !stripped.contains(&needle) {
+                                        errors.push(format!(
+                                            "REUSE.toml missing coverage entry {needle}."
+                                        ));
+                                    }
+                                }
+                                Ok(meta) if meta.file_type().is_symlink() => {
+                                    errors.push(format!(
+                                        "{dir}/ must be a regular non-symlink directory."
+                                    ));
+                                }
+                                Ok(_) => {}
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                                Err(e) => errors.push(format!("Cannot inspect {dir}/: {e}")),
+                            }
+                        }
+                        Some(stripped)
                     }
-                    Some(stripped)
-                }
-                Err(_) => {
-                    errors.push("Cannot read REUSE.toml.".to_owned());
-                    None
+                    Err(_) => {
+                        errors.push("Cannot read REUSE.toml.".to_owned());
+                        None
+                    }
                 }
             }
-        }
-        _ => {
-            errors.push("Missing or non-regular REUSE.toml file.".to_owned());
-            None
+            _ => {
+                errors.push("Missing or non-regular REUSE.toml file.".to_owned());
+                None
+            }
         }
     };
 
     // 3. Crate & fuzz manifest licenses.
     let crates_dir = repo_root.join("crates");
-    if let Ok(entries) = fs::read_dir(&crates_dir) {
-        let mut names = Vec::new();
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if (p.join("Cargo.toml").exists() || fs::symlink_metadata(p.join("Cargo.toml")).is_ok())
-                && let Some(n) = p.file_name().and_then(|s| s.to_str())
-            {
-                names.push(n.to_owned());
+    if let Err(e) = reject_symlink_ancestors(&crates_dir) {
+        errors.push(format!("crates/: unsafe path ({e})."));
+    } else {
+        match fs::symlink_metadata(&crates_dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => errors.push(format!("Cannot inspect crates/: {e}")),
+            Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_dir() => {
+                errors.push("crates/ must be a regular non-symlink directory.".to_owned());
             }
-        }
-        names.sort();
-        for name in names {
-            let rel = format!("crates/{name}/Cargo.toml");
-            let manifest = repo_root.join(&rel);
-            check_manifest_license(&manifest, &rel, name == "sn-base", errors);
-            if let Some(ref rt) = reuse_text {
-                let needle = format!("\"crates/{name}/**\"");
-                if !rt.contains(&needle) {
-                    errors.push(format!("REUSE.toml missing coverage entry {needle}."));
+            Ok(_) => match read_dir_bounded(&crates_dir, "crates/", MAX_DIR_ENTRIES) {
+                Ok(entries) => {
+                    let mut names = Vec::new();
+                    for entry in entries {
+                        let p = entry.path();
+                        let Some(n) = p.file_name().and_then(|s| s.to_str()) else {
+                            continue;
+                        };
+                        match entry.file_type() {
+                            Ok(ft) if ft.is_symlink() => {
+                                errors.push(format!(
+                                    "crates/{n}: symlinked crate directory is forbidden."
+                                ));
+                            }
+                            Ok(ft) if ft.is_dir() => {
+                                let manifest = p.join("Cargo.toml");
+                                match fs::symlink_metadata(&manifest) {
+                                    Ok(_) => names.push(n.to_owned()),
+                                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                                    Err(e) => errors
+                                        .push(format!("Cannot inspect crates/{n}/Cargo.toml: {e}")),
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(e) => errors.push(format!("Cannot inspect crates/{n}: {e}")),
+                        }
+                    }
+                    names.sort();
+                    for name in names {
+                        let rel = format!("crates/{name}/Cargo.toml");
+                        let manifest = repo_root.join(&rel);
+                        check_manifest_license(&manifest, &rel, name == "sn-base", errors);
+                        if let Some(ref rt) = reuse_text {
+                            let needle = format!("\"crates/{name}/**\"");
+                            if !rt.contains(&needle) {
+                                errors.push(format!("REUSE.toml missing coverage entry {needle}."));
+                            }
+                        }
+                    }
                 }
-            }
+                Err(e) => errors.push(e),
+            },
         }
     }
     let fuzz_manifest = repo_root.join("fuzz/Cargo.toml");
-    if fs::symlink_metadata(&fuzz_manifest).is_ok() {
+    if inspect_optional_regular_file(&fuzz_manifest, "fuzz/Cargo.toml", errors) {
         check_manifest_license(&fuzz_manifest, "fuzz/Cargo.toml", false, errors);
     }
     let stdlib_sn_base = repo_root.join("stdlib/sn-base/sn.toml");
     check_manifest_license(&stdlib_sn_base, "stdlib/sn-base/sn.toml", true, errors);
     for rel in ["tools/sn-verify/sn.toml", "compiler/srx-sn/sn.toml"] {
         let path = repo_root.join(rel);
-        if fs::symlink_metadata(&path).is_ok() {
+        if inspect_optional_regular_file(&path, rel, errors) {
             check_manifest_license(&path, rel, false, errors);
         }
     }
@@ -815,6 +1013,12 @@ fn check_manifest_license(
     expect_llvm_exception: bool,
     errors: &mut Vec<String>,
 ) {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
+        && let Err(e) = reject_symlink_ancestors(parent)
+    {
+        errors.push(format!("{rel}: unsafe parent path ({e})."));
+        return;
+    }
     let Ok(meta) = fs::symlink_metadata(path) else {
         errors.push(format!("Cannot inspect {rel}."));
         return;
@@ -853,8 +1057,23 @@ fn check_manifest_license(
 fn check_no_shell_scripts(repo_root: &Path, errors: &mut Vec<String>) -> Result<(), String> {
     for dir_name in ["scripts", "benches"] {
         let dir = repo_root.join(dir_name);
-        if !dir.is_dir() {
+        if let Err(e) = reject_symlink_ancestors(&dir) {
+            errors.push(format!("{dir_name}/: unsafe path ({e})."));
             continue;
+        }
+        match fs::symlink_metadata(&dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                errors.push(format!("Cannot inspect {dir_name}/: {e}"));
+                continue;
+            }
+            Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_dir() => {
+                errors.push(format!(
+                    "{dir_name}/ must be a regular non-symlink directory."
+                ));
+                continue;
+            }
+            Ok(_) => {}
         }
         for ext in ["sh", "bash", "ps1"] {
             for p in collect_files_with_ext(&dir, ext)? {
@@ -874,6 +1093,12 @@ fn check_no_shell_scripts(repo_root: &Path, errors: &mut Vec<String>) -> Result<
 fn check_research_artifacts(repo_root: &Path, errors: &mut Vec<String>) {
     for rel in ["research/references.bib", "research/receipts.jsonl"] {
         let p = repo_root.join(rel);
+        if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty())
+            && let Err(e) = reject_symlink_ancestors(parent)
+        {
+            errors.push(format!("{rel}: unsafe parent path ({e})."));
+            continue;
+        }
         match fs::symlink_metadata(&p) {
             Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() && meta.len() > 0 => {}
             _ => errors.push(format!("Missing or empty required research file '{rel}'.")),
@@ -1366,16 +1591,23 @@ fn check_messaging_and_drift(
     let license_summary = format_license_summary(&ws_license, &crates);
 
     let license_path = repo_root.join("LICENSE");
-    if let Ok(license_text) = read_regular_utf8_capped(&license_path, MAX_DOC_BYTES)
-        && ws_license == "Apache-2.0"
-        && !license_text.contains("Apache License")
-    {
-        errors.push("LICENSE file does not match Cargo.toml license 'Apache-2.0'.".to_owned());
+    if inspect_optional_regular_file(&license_path, "LICENSE", errors) {
+        match read_regular_utf8_capped(&license_path, MAX_DOC_BYTES) {
+            Ok(license_text)
+                if ws_license == "Apache-2.0" && !license_text.contains("Apache License") =>
+            {
+                errors.push(
+                    "LICENSE file does not match Cargo.toml license 'Apache-2.0'.".to_owned(),
+                );
+            }
+            Ok(_) => {}
+            Err(e) => errors.push(format!("Cannot read LICENSE: {e}")),
+        }
     }
 
     for rel in SYNC_TARGETS {
         let p = repo_root.join(rel);
-        if !is_real_file(&p) {
+        if !inspect_optional_regular_file(&p, rel, errors) {
             continue;
         }
         let current = read_regular_utf8_capped(&p, MAX_DOC_BYTES)
@@ -1411,7 +1643,7 @@ fn check_messaging_and_drift(
         "principles/cleanroom.md",
     ] {
         let p = repo_root.join(rel);
-        if !is_real_file(&p) {
+        if !inspect_optional_regular_file(&p, rel, errors) {
             continue;
         }
         let content = read_regular_utf8_capped(&p, MAX_DOC_BYTES)
@@ -1950,6 +2182,123 @@ trinity:
                 assert!(!c.no_std);
             }
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn relative_links_block_repo_escape_and_controls_while_allowing_valid_links() {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sn-xtask-links-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(fs::create_dir_all(dir.join("design")).is_ok());
+        assert!(fs::write(dir.join("README.md"), "# Root\n").is_ok());
+        let doc_path = dir.join("design/spec.md");
+        assert!(fs::write(&doc_path, "# Spec\n").is_ok());
+
+        let mut errs = Vec::new();
+        check_relative_links(
+            &dir,
+            &doc_path,
+            "design/spec.md",
+            1,
+            "See [ok](../README.md) and [bad](../../../../etc/passwd) and [bidi](../README.md\u{202E}).",
+            &mut errs,
+        );
+        assert!(
+            errs.iter().any(|e| e.contains("escapes repository root")),
+            "expected escape error, got {errs:?}"
+        );
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("forbidden control or invisible characters")),
+            "expected control char error, got {errs:?}"
+        );
+        assert!(
+            !errs.iter().any(|e| e.contains("../README.md")),
+            "valid link should pass, got {errs:?}"
+        );
+
+        let mut rel_errs = Vec::new();
+        check_relative_links(
+            Path::new("."),
+            Path::new("design/spec.md"),
+            "design/spec.md",
+            1,
+            "See [escape](../../outside.md).",
+            &mut rel_errs,
+        );
+        assert!(
+            rel_errs
+                .iter()
+                .any(|e| e.contains("escapes repository root")),
+            "expected relative root escape error, got {rel_errs:?}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn docs_guards_fail_closed_on_symlinks_and_symlink_ancestors() {
+        use std::os::unix::fs::symlink;
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sn-xtask-symlinks-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let real_srx = dir.join("real_srx");
+        let real_crates = dir.join("real_crates/sn-pkg");
+        let real_scripts = dir.join("real_scripts");
+        let sub = dir.join("real_sub");
+        assert!(fs::create_dir_all(&real_srx).is_ok());
+        assert!(fs::create_dir_all(&real_crates).is_ok());
+        assert!(fs::create_dir_all(&real_scripts).is_ok());
+        assert!(fs::create_dir_all(&sub).is_ok());
+        assert!(fs::create_dir_all(dir.join("crates")).is_ok());
+        assert!(fs::write(real_srx.join("allowed_signers"), "ssh-ed25519 AAAA\n").is_ok());
+        assert!(
+            fs::write(
+                real_crates.join("Cargo.toml"),
+                "[package]\nlicense.workspace = true\n"
+            )
+            .is_ok()
+        );
+        assert!(symlink(&real_srx, dir.join(".srx")).is_ok());
+        assert!(symlink(&real_crates, dir.join("crates/sn-pkg")).is_ok());
+        assert!(symlink(&real_scripts, dir.join("scripts")).is_ok());
+        assert!(symlink(&sub, dir.join("link_sub")).is_ok());
+
+        assert!(read_dir_bounded(&dir.join("link_sub"), "link_sub/", 16).is_err());
+
+        let mut cfg_errs = Vec::new();
+        check_root_configs(&dir, &mut cfg_errs);
+        assert!(
+            cfg_errs.iter().any(|e| e.contains(".srx/allowed_signers")),
+            "expected symlinked .srx error, got {cfg_errs:?}"
+        );
+
+        let mut sov_errs = Vec::new();
+        check_sovereignty_guards(&dir, &mut sov_errs);
+        assert!(
+            sov_errs
+                .iter()
+                .any(|e| e.contains("crates/sn-pkg: symlinked crate directory")),
+            "expected symlinked crate error, got {sov_errs:?}"
+        );
+
+        let mut sh_errs = Vec::new();
+        assert!(check_no_shell_scripts(&dir, &mut sh_errs).is_ok());
+        assert!(
+            sh_errs.iter().any(|e| e.contains("scripts/")),
+            "expected symlinked scripts/ error, got {sh_errs:?}"
+        );
+
         let _ = fs::remove_dir_all(&dir);
     }
 }
