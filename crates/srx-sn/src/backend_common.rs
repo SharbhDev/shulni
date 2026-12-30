@@ -6,7 +6,7 @@ use crate::frontend::{Expr, Stmt};
 use crate::ir::{FnIr, IrTy};
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Secondary `G17.3` crypto-exclusion token scan shared by `Backend Tier 1` and `Backend Tier 2`.
@@ -437,6 +437,10 @@ fn is_system_root_symlink(path: &Path) -> bool {
     }
 }
 
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+}
+
 pub(crate) fn reject_symlink_dir(dir: &Path) -> Result<(), String> {
     for ancestor in dir.ancestors() {
         if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
@@ -454,6 +458,83 @@ pub(crate) fn reject_symlink_dir(dir: &Path) -> Result<(), String> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(format!("Failed inspecting '{}': {e}", ancestor.display())),
         }
+    }
+    Ok(())
+}
+
+pub(crate) fn ensure_safe_dir_nofollow(dir: &Path) -> Result<(), String> {
+    if dir.as_os_str().is_empty() {
+        return Ok(());
+    }
+    let mut to_create: Vec<PathBuf> = Vec::new();
+    let mut cur = dir;
+    loop {
+        match fs::symlink_metadata(cur) {
+            Ok(_) => {
+                reject_symlink_dir(cur)?;
+                let dir_ok = if is_system_root_symlink(cur) {
+                    fs::metadata(cur)
+                        .map_err(|e| format!("Failed inspecting '{}': {e}", cur.display()))?
+                        .file_type()
+                        .is_dir()
+                } else {
+                    is_real_dir(cur)
+                };
+                if !dir_ok {
+                    return Err(format!(
+                        "Output directory '{}' must be a regular non-symlink directory",
+                        cur.display()
+                    ));
+                }
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                to_create.push(cur.to_path_buf());
+                match cur.parent() {
+                    Some(parent) if !parent.as_os_str().is_empty() && parent != cur => {
+                        cur = parent;
+                    }
+                    _ => break,
+                }
+            }
+            Err(err) => {
+                return Err(format!("Failed inspecting '{}': {err}", cur.display()));
+            }
+        }
+    }
+    for sub in to_create.into_iter().rev() {
+        match fs::create_dir(&sub) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(err) => {
+                return Err(format!(
+                    "Failed creating out_dir '{}': {err}",
+                    sub.display()
+                ));
+            }
+        }
+        reject_symlink_dir(&sub)?;
+        if !is_real_dir(&sub) {
+            return Err(format!(
+                "Output directory '{}' must be a regular non-symlink directory",
+                sub.display()
+            ));
+        }
+    }
+    reject_symlink_dir(dir)?;
+    let final_ok = if is_system_root_symlink(dir) {
+        fs::metadata(dir)
+            .map_err(|e| format!("Failed inspecting '{}': {e}", dir.display()))?
+            .file_type()
+            .is_dir()
+    } else {
+        is_real_dir(dir)
+    };
+    if !final_ok {
+        return Err(format!(
+            "Output directory '{}' must be a regular non-symlink directory",
+            dir.display()
+        ));
     }
     Ok(())
 }
@@ -486,6 +567,17 @@ pub(crate) fn write_regular_atomic(
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     reject_symlink_dir(parent)?;
+    let parent_ok = if is_system_root_symlink(parent) {
+        fs::metadata(parent).is_ok_and(|m| m.file_type().is_dir())
+    } else {
+        is_real_dir(parent)
+    };
+    if !parent_ok {
+        return Err(format!(
+            "Output directory '{}' must be a regular non-symlink directory",
+            parent.display()
+        ));
+    }
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -500,7 +592,8 @@ pub(crate) fn write_regular_atomic(
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
+            opts.mode(0o600)
+                .custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
         }
         match opts.open(&tmp) {
             Ok(file) => {
@@ -827,9 +920,33 @@ mod tests {
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let path = dir.join("out.bin");
         write_regular_atomic(&path, b"first", "c11")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        }
         assert_eq!(fs::read(&path).map_err(|e| e.to_string())?, b"first");
         write_regular_atomic(&path, b"second", "wasm")?;
         assert_eq!(fs::read(&path).map_err(|e| e.to_string())?, b"second");
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn ensure_safe_dir_nofollow_creates_nested_and_rejects_symlinks() -> Result<(), String> {
+        let dir = unique_temp_dir("ensure-dir");
+        let nested = dir.join("a/b/c");
+        ensure_safe_dir_nofollow(&nested)?;
+        assert!(is_real_dir(&nested));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link_dir = dir.join("link_dir");
+            symlink(&nested, &link_dir).map_err(|e| e.to_string())?;
+            assert!(ensure_safe_dir_nofollow(&link_dir).is_err());
+            assert!(ensure_safe_dir_nofollow(&link_dir.join("sub/leaf")).is_err());
+        }
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }

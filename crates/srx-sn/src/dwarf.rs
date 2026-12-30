@@ -5,7 +5,6 @@
 
 use crate::backend_common;
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
 
 fn validate_safe_stem(stem: &str) -> Result<(), String> {
@@ -330,10 +329,7 @@ pub fn write_dwarf_v5_files(
 ) -> Result<(), String> {
     validate_safe_stem(stem)?;
     if !out_dir.as_os_str().is_empty() {
-        backend_common::reject_symlink_dir(out_dir)?;
-        fs::create_dir_all(out_dir)
-            .map_err(|e| format!("Failed creating out_dir '{}': {e}", out_dir.display()))?;
-        backend_common::reject_symlink_dir(out_dir)?;
+        backend_common::ensure_safe_dir_nofollow(out_dir)?;
     }
     for (suffix, bytes) in [
         ("debug_str", &sections.debug_str),
@@ -649,6 +645,7 @@ pub fn format_wasm_trap_report(entry: &WasmSourceMapEntry) -> Result<String, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]

@@ -18,7 +18,6 @@ use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, Read as _, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 /// Maximum incoming/outgoing MCP message payload size (`8 MiB`).
@@ -32,8 +31,6 @@ const MAX_MCP_PATH_BYTES: usize = 4_096;
 const MAX_SEARCH_QUERY_BYTES: usize = 1024;
 const MAX_ERROR_TOKEN_BYTES: usize = 128;
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn is_system_root_symlink(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
@@ -142,93 +139,8 @@ pub(crate) fn read_regular_utf8_capped(path: &Path, max_bytes: usize) -> Result<
     String::from_utf8(buf).map_err(|e| format!("File '{}' is not valid UTF-8: {e}", path.display()))
 }
 
-fn check_target_not_symlink(path: &Path) -> Result<(), String> {
-    check_safe_ancestors_nofollow(path)?;
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-                return Err(format!(
-                    "Refusing to overwrite symlink or non-regular path '{}'.",
-                    path.display()
-                ));
-            }
-            Ok(())
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(format!("Failed inspecting '{}': {err}", path.display())),
-    }
-}
-
 fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    check_target_not_symlink(path)?;
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let base = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
-    let pid = std::process::id();
-    let mut opened = None;
-    for _ in 0..64u32 {
-        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp = parent.join(format!(".{base}.mcpfix.tmp.{pid}.{seq}"));
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            opts.mode(0o600)
-                .custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
-        }
-        match opts.open(&tmp) {
-            Ok(file) => {
-                opened = Some((tmp, file));
-                break;
-            }
-            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(err) => {
-                return Err(format!(
-                    "Failed creating temp fix '{}': {err}",
-                    tmp.display()
-                ));
-            }
-        }
-    }
-    let Some((tmp, mut file)) = opened else {
-        return Err(format!(
-            "Failed allocating unique temp fix for '{}'.",
-            path.display()
-        ));
-    };
-    let write_res = (|| -> Result<(), String> {
-        let meta = file
-            .metadata()
-            .map_err(|e| format!("Failed stating temp fix '{}': {e}", tmp.display()))?;
-        if !meta.file_type().is_file() {
-            return Err(format!(
-                "Temp fix '{}' is not a regular file.",
-                tmp.display()
-            ));
-        }
-        file.write_all(bytes)
-            .map_err(|e| format!("Failed writing temp fix '{}': {e}", tmp.display()))?;
-        file.sync_all()
-            .map_err(|e| format!("Failed syncing temp fix '{}': {e}", tmp.display()))?;
-        Ok(())
-    })();
-    drop(file);
-    if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
-    if let Err(err) = check_target_not_symlink(path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
-    if let Err(err) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("Failed replacing '{}': {err}", path.display()));
-    }
-    Ok(())
+    crate::backend_common::write_regular_atomic(path, bytes, "mcp")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
