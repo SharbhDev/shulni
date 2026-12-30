@@ -1635,3 +1635,99 @@ fn cli_pkg_emit_c11_and_wasm_reject_duplicate_flags_and_unsafe_paths() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn cli_emit_c11_and_wasm_reject_duplicate_flags_and_unsafe_out_paths() -> Result<(), String> {
+    use std::process::Command;
+
+    let bin = env!("CARGO_BIN_EXE_srx-sn");
+    let huge = "a".repeat(4097);
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["emit-c11", "--out-dir"],
+        vec!["emit-c11", "--abi-dir"],
+        vec!["emit-c11", "--out-dir", "a", "--out-dir", "b", "main.sn"],
+        vec!["emit-c11", "--abi-dir", "a", "--abi-dir", "b", "main.sn"],
+        vec![
+            "emit-c11",
+            "--profile",
+            "host",
+            "--profile",
+            "rp2350",
+            "main.sn",
+        ],
+        vec![
+            "emit-c11",
+            "--contracts",
+            "erase",
+            "--contracts=trap",
+            "main.sn",
+        ],
+        vec![
+            "emit-c11",
+            "--trap-sink",
+            "inline",
+            "--trap-sink=platform",
+            "main.sn",
+        ],
+        vec![
+            "emit-c11",
+            "--emit-trap-shim",
+            "--emit-trap-shim",
+            "main.sn",
+        ],
+        vec!["emit-c11", "--debug-info", "--debug-info", "main.sn"],
+        vec!["emit-c11", "--out-dir", "-bad", "main.sn"],
+        vec!["emit-c11", "--out-dir", "../escape", "main.sn"],
+        vec!["emit-c11", "--abi-dir", "../escape", "main.sn"],
+        vec!["emit-c11", "--out-dir", "bad\u{202E}dir", "main.sn"],
+        vec!["emit-c11", "--out-dir", huge.as_str(), "main.sn"],
+        vec!["emit-c11", "bad\u{202E}.sn"],
+        vec!["emit-c11", huge.as_str()],
+        vec!["emit-wasm", "--out-dir"],
+        vec!["emit-wasm", "--out-dir", "a", "--out-dir", "b", "main.sn"],
+        vec![
+            "emit-wasm",
+            "--profile",
+            "host",
+            "--profile",
+            "rp2350",
+            "main.sn",
+        ],
+        vec![
+            "emit-wasm",
+            "--contracts",
+            "erase",
+            "--contracts=trap",
+            "main.sn",
+        ],
+        vec![
+            "emit-wasm",
+            "--preset",
+            "sbc-tight",
+            "--preset=desktop-cli",
+            "main.sn",
+        ],
+        vec!["emit-wasm", "--debug-info", "--debug-info", "main.sn"],
+        vec!["emit-wasm", "--eval-v1", "--eval-v1", "main.sn"],
+        vec!["emit-wasm", "--out-dir", "-bad", "main.sn"],
+        vec!["emit-wasm", "--out-dir", "../escape", "main.sn"],
+        vec!["emit-wasm", "--out-dir", "bad\u{202E}dir", "main.sn"],
+        vec!["emit-wasm", "--out-dir", huge.as_str(), "main.sn"],
+        vec!["emit-wasm", "bad\u{202E}.sn"],
+        vec!["emit-wasm", huge.as_str()],
+    ];
+    for args in &cases {
+        let out = Command::new(bin)
+            .args(args)
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            out.status.code(),
+            Some(3),
+            "expected exit code 3 for args {args:?}, got {:?}: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    Ok(())
+}
