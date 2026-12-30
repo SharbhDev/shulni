@@ -26,21 +26,24 @@ pub fn select_boundary_sample(iv: Interval, bk: BoundaryKind) -> I64 ! {} {
     if iv_is_empty(iv) {
         return 0
     }
+    let zero: I64 = 0
+    let one: I64 = 1
+    let neg_one: I64 = -1
     match bk {
         BoundaryKind::Lo => iv.lo,
         BoundaryKind::Hi => iv.hi,
         BoundaryKind::Zero => if iv_contains(iv, 0) {
-            0
+            zero
         } else {
             iv.lo
         },
         BoundaryKind::One => if iv_contains(iv, 1) {
-            1
+            one
         } else {
             iv.hi
         },
         BoundaryKind::NegOne => if iv_contains(iv, -1) {
-            -1
+            neg_one
         } else {
             iv.lo
         },

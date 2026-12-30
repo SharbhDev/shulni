@@ -18,7 +18,7 @@ imports = []
 [[module]]
 name = "falsify"
 path = "src/falsify.sn"
-sha256 = "77e43a76b2757225451de1fe69773d8e472cc05a8a9083069ac8dabbc372963e"
+sha256 = "38373f6160f32c815b4f42d01bf4c28584e5f23c2d39bbea5fe9209c52632bb8"
 imports = ["analyzer", "domain"]
 
 [[module]]

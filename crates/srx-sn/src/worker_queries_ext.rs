@@ -850,7 +850,9 @@ mod tests {
     {
         let toks = query_semantic_tokens("0..10 3.14");
         let numbers: Vec<(i64, i64)> = toks
-            .chunks_exact(5)
+            .as_chunks::<5>()
+            .0
+            .iter()
             .filter(|t| t[3] == 6)
             .map(|t| (t[1], t[2]))
             .collect();

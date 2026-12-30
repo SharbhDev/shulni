@@ -7291,6 +7291,7 @@ struct NoTrapCtx<'a> {
     /// `let q = x / c` definitions: `q` maps to the place `x` and the constant `c`.
     div_defs: BTreeMap<String, (String, i128)>,
     sites_checked: usize,
+    report: bool,
     errs: &'a mut Vec<Diagnostic>,
     /// Arithmetic sites proven in range.
     proven: BTreeSet<SpanKey>,
@@ -7375,6 +7376,9 @@ impl<'a> NoTrapCtx<'a> {
     }
 
     fn emit_violation(&mut self, span: Span, msg: String) {
+        if !self.report {
+            return;
+        }
         self.errs.push(make_diag(
             crate::catalog::DIAG_SN_NO_TRAP_VIOLATION,
             self.file,
@@ -8082,7 +8086,7 @@ impl<'a> NoTrapCtx<'a> {
         };
         if self.arith_in_range(bin, target, value, ty) {
             self.proven.insert(span_key(span));
-        } else {
+        } else if self.report {
             let name = match op {
                 AssignOp::Add => "add",
                 AssignOp::Sub => "sub",
@@ -8102,7 +8106,7 @@ impl<'a> NoTrapCtx<'a> {
         self.sites_checked += 1;
         if self.arith_in_range(op, lhs, rhs, w) {
             self.proven.insert(span_key(span));
-        } else {
+        } else if self.report {
             let name = match op {
                 BinOp::Add => "add",
                 BinOp::Sub => "sub",
@@ -8207,6 +8211,9 @@ impl<'a> NoTrapCtx<'a> {
     }
 
     fn check_index_bounds(&mut self, target_ty: &IrTy, index: &Expr, span: Span) {
+        if !self.report {
+            return;
+        }
         self.sites_checked += 1;
         let mut cur = target_ty.clone();
         while let IrTy::Ref { inner, .. } = cur {
@@ -8238,6 +8245,9 @@ impl<'a> NoTrapCtx<'a> {
         span: Span,
         is_rem: bool,
     ) {
+        if !self.report {
+            return;
+        }
         self.sites_checked += 1;
         let rhs_ty = infer_ir_expr_ty(rhs, &self.ty_scopes, self.ty_ctx);
         if !self.is_safe_div_rem(lhs, lhs_ty, rhs, &rhs_ty) {
@@ -8261,6 +8271,9 @@ impl<'a> NoTrapCtx<'a> {
     }
 
     fn check_shift_site(&mut self, lhs_ty: &IrTy, rhs: &Expr, span: Span) {
+        if !self.report {
+            return;
+        }
         self.sites_checked += 1;
         let width = ir_int_bit_width(lhs_ty);
         if !self.is_bounded_unsigned_expr(rhs, u128::from(width)) {
@@ -8282,21 +8295,27 @@ impl<'a> NoTrapCtx<'a> {
             } => {
                 // The right operand runs only when the left operand decides nothing.
                 self.check_expr(lhs);
-                let saved = (self.rel_facts.clone(), self.aliases.clone());
+                let rel_len = self.rel_facts.len();
+                let saved_aliases = (!self.aliases.is_empty()).then(|| self.aliases.clone());
                 self.assume(lhs, *op == BinOp::And);
                 self.check_expr(rhs);
-                (self.rel_facts, self.aliases) = saved;
+                self.rel_facts.truncate(rel_len);
+                if let Some(aliases) = saved_aliases {
+                    self.aliases = aliases;
+                } else {
+                    self.aliases.clear();
+                }
                 self.kill_roots_of_expr(rhs);
             }
             Expr::Bin { op, lhs, rhs, span } => {
                 self.check_expr(lhs);
                 self.check_expr(rhs);
                 match op {
-                    BinOp::Div | BinOp::Rem => {
+                    BinOp::Div | BinOp::Rem if self.report => {
                         let lhs_ty = infer_ir_expr_ty(lhs, &self.ty_scopes, self.ty_ctx);
                         self.check_div_rem_site(lhs, &lhs_ty, rhs, *span, *op == BinOp::Rem);
                     }
-                    BinOp::Shl | BinOp::Shr => {
+                    BinOp::Shl | BinOp::Shr if self.report => {
                         let lhs_ty = infer_ir_expr_ty(lhs, &self.ty_scopes, self.ty_ctx);
                         self.check_shift_site(&lhs_ty, rhs, *span);
                     }
@@ -8322,6 +8341,9 @@ impl<'a> NoTrapCtx<'a> {
                 span,
             } => {
                 self.check_expr(inner);
+                if !self.report {
+                    return;
+                }
                 let ty = infer_ir_expr_ty(inner, &self.ty_scopes, self.ty_ctx);
                 if is_signed_ir_int(&ty) && !crate::backend_common::is_int_literal_expr(inner) {
                     self.sites_checked += 1;
@@ -8347,8 +8369,10 @@ impl<'a> NoTrapCtx<'a> {
             } => {
                 self.check_expr(target);
                 self.check_expr(index);
-                let tgt_ty = infer_ir_expr_ty(target, &self.ty_scopes, self.ty_ctx);
-                self.check_index_bounds(&tgt_ty, index, *span);
+                if self.report {
+                    let tgt_ty = infer_ir_expr_ty(target, &self.ty_scopes, self.ty_ctx);
+                    self.check_index_bounds(&tgt_ty, index, *span);
+                }
             }
             Expr::ArrayLit(elems, _) => {
                 for e in elems {
@@ -8366,35 +8390,37 @@ impl<'a> NoTrapCtx<'a> {
                 for a in args {
                     self.check_expr(a);
                 }
-                let is_builtin = matches!(
-                    callee.as_str(),
-                    "Ok" | "Err"
-                        | "Some"
-                        | "handle_new"
-                        | "Handle::new"
-                        | "ct_eq"
-                        | "unlock"
-                        | "drop_guard"
-                ) || self.ty_ctx.tagged_variants.contains_key(callee)
-                    || self
-                        .ty_ctx
-                        .enum_variants
-                        .values()
-                        .any(|vs| vs.iter().any(|v| v == callee));
-                if !is_builtin {
-                    let root = callee.split("::").next().unwrap_or(callee);
-                    let is_declared_or_imported =
-                        self.ty_ctx.fn_sigs.contains_key(callee) || self.imports.contains(root);
-                    if is_declared_or_imported {
-                        self.sites_checked += 1;
-                        if !self.no_trap_callees.contains(callee) {
-                            self.emit_violation(
-                                *span,
-                                format!(
-                                    "Call to non-'@no_trap' function '{callee}' is forbidden inside '@no_trap' function '{}'. Hint: remove '@no_trap' from '{}' or mark '{callee}' with '@no_trap' (use '@trusted_extern @no_trap' if extern).",
-                                    self.fn_name, self.fn_name
-                                ),
-                            );
+                if self.report {
+                    let is_builtin = matches!(
+                        callee.as_str(),
+                        "Ok" | "Err"
+                            | "Some"
+                            | "handle_new"
+                            | "Handle::new"
+                            | "ct_eq"
+                            | "unlock"
+                            | "drop_guard"
+                    ) || self.ty_ctx.tagged_variants.contains_key(callee)
+                        || self
+                            .ty_ctx
+                            .enum_variants
+                            .values()
+                            .any(|vs| vs.iter().any(|v| v == callee));
+                    if !is_builtin {
+                        let root = callee.split("::").next().unwrap_or(callee);
+                        let is_declared_or_imported =
+                            self.ty_ctx.fn_sigs.contains_key(callee) || self.imports.contains(root);
+                        if is_declared_or_imported {
+                            self.sites_checked += 1;
+                            if !self.no_trap_callees.contains(callee) {
+                                self.emit_violation(
+                                    *span,
+                                    format!(
+                                        "Call to non-'@no_trap' function '{callee}' is forbidden inside '@no_trap' function '{}'. Hint: remove '@no_trap' from '{}' or mark '{callee}' with '@no_trap' (use '@trusted_extern @no_trap' if extern).",
+                                        self.fn_name, self.fn_name
+                                    ),
+                                );
+                            }
                         }
                     }
                 }
@@ -8411,35 +8437,39 @@ impl<'a> NoTrapCtx<'a> {
                     self.check_expr(a);
                 }
                 self.kill_roots_of_expr(expr);
-                let rty = infer_ir_expr_ty(receiver, &self.ty_scopes, self.ty_ctx);
-                let is_handle_builtin = matches!(rty, IrTy::Handle(_))
-                    && matches!(method.as_str(), "index" | "generation" | "is_valid");
-                if !is_handle_builtin {
-                    self.sites_checked += 1;
-                    self.emit_violation(
-                        *span,
-                        format!("Method call '{method}' is not verified '@no_trap'."),
-                    );
+                if self.report {
+                    let rty = infer_ir_expr_ty(receiver, &self.ty_scopes, self.ty_ctx);
+                    let is_handle_builtin = matches!(rty, IrTy::Handle(_))
+                        && matches!(method.as_str(), "index" | "generation" | "is_valid");
+                    if !is_handle_builtin {
+                        self.sites_checked += 1;
+                        self.emit_violation(
+                            *span,
+                            format!("Method call '{method}' is not verified '@no_trap'."),
+                        );
+                    }
                 }
             }
             Expr::Try(inner, span) => {
                 self.check_expr(inner);
-                self.sites_checked += 1;
-                let ity = infer_ir_expr_ty(inner, &self.ty_scopes, self.ty_ctx);
-                let ok = match (&ity, self.fn_ret_ty) {
-                    (IrTy::Option(_), IrTy::Option(_)) => true,
-                    (IrTy::Result(_, e_in), IrTy::Result(_, e_out)) => e_in == e_out,
-                    _ => false,
-                };
-                if !ok {
-                    self.emit_violation(
-                        *span,
-                        format!(
-                            "Operator '?' type {} does not match enclosing return type {} in '@no_trap'.",
-                            format_ir_ty_surface(&ity),
-                            format_ir_ty_surface(self.fn_ret_ty)
-                        ),
-                    );
+                if self.report {
+                    self.sites_checked += 1;
+                    let ity = infer_ir_expr_ty(inner, &self.ty_scopes, self.ty_ctx);
+                    let ok = match (&ity, self.fn_ret_ty) {
+                        (IrTy::Option(_), IrTy::Option(_)) => true,
+                        (IrTy::Result(_, e_in), IrTy::Result(_, e_out)) => e_in == e_out,
+                        _ => false,
+                    };
+                    if !ok {
+                        self.emit_violation(
+                            *span,
+                            format!(
+                                "Operator '?' type {} does not match enclosing return type {} in '@no_trap'.",
+                                format_ir_ty_surface(&ity),
+                                format_ir_ty_surface(self.fn_ret_ty)
+                            ),
+                        );
+                    }
                 }
             }
             Expr::If {
@@ -8823,13 +8853,34 @@ fn check_no_trap_module(
     }
 
     let mut total_sites = 0usize;
+    let mut mutated_roots = BTreeSet::new();
+    let mut id_scopes: Vec<BTreeMap<String, BindingId>> = vec![BTreeMap::new()];
+    let mut ty_scopes: Vec<BTreeMap<String, IrTy>> = vec![BTreeMap::new()];
+    let mut facts: BTreeMap<BindingId, VarFact> = BTreeMap::new();
+    let mut rel_facts: Vec<(Expr, BinOp, Expr)> = Vec::new();
+    let mut aliases: BTreeMap<String, String> = BTreeMap::new();
+    let mut div_defs: BTreeMap<String, (String, i128)> = BTreeMap::new();
     for f in functions.iter_mut() {
         // Every function runs the range prover so backends can drop proven traps; only
         // `@no_trap` functions report violations.
         let report = f.attrs.is_no_trap;
-        let mut scratch: Vec<Diagnostic> = Vec::new();
-        let sink: &mut Vec<Diagnostic> = if report { &mut *errs } else { &mut scratch };
-        let mut mutated_roots = BTreeSet::new();
+        mutated_roots.clear();
+        id_scopes.truncate(1);
+        if id_scopes.is_empty() {
+            id_scopes.push(BTreeMap::new());
+        } else {
+            id_scopes[0].clear();
+        }
+        ty_scopes.truncate(1);
+        if ty_scopes.is_empty() {
+            ty_scopes.push(BTreeMap::new());
+        } else {
+            ty_scopes[0].clear();
+        }
+        facts.clear();
+        rel_facts.clear();
+        aliases.clear();
+        div_defs.clear();
         collect_mutated_roots_stmts(&f.body, &mut mutated_roots);
         let mut ctx = NoTrapCtx {
             file,
@@ -8839,17 +8890,18 @@ fn check_no_trap_module(
             imports,
             no_trap_callees: &no_trap_callees,
             const_ints: &const_ints,
-            mutated_roots,
+            mutated_roots: std::mem::take(&mut mutated_roots),
             next_bid: 0,
-            id_scopes: vec![BTreeMap::new()],
-            ty_scopes: vec![BTreeMap::new()],
-            facts: BTreeMap::new(),
-            rel_facts: Vec::new(),
-            aliases: BTreeMap::new(),
-            div_defs: BTreeMap::new(),
+            id_scopes: std::mem::take(&mut id_scopes),
+            ty_scopes: std::mem::take(&mut ty_scopes),
+            facts: std::mem::take(&mut facts),
+            rel_facts: std::mem::take(&mut rel_facts),
+            aliases: std::mem::take(&mut aliases),
+            div_defs: std::mem::take(&mut div_defs),
             sites_checked: 0,
-            errs: sink,
-            proven: BTreeSet::new(),
+            report,
+            errs: &mut *errs,
+            proven: std::mem::take(&mut f.proven_arith),
         };
         for (pname, pty, _) in &f.params {
             let fact = VarFact {
@@ -8873,9 +8925,14 @@ fn check_no_trap_module(
         if report {
             total_sites += ctx.sites_checked;
         }
-        let proven = std::mem::take(&mut ctx.proven);
-        drop(ctx);
-        f.proven_arith = proven;
+        f.proven_arith = std::mem::take(&mut ctx.proven);
+        mutated_roots = ctx.mutated_roots;
+        id_scopes = ctx.id_scopes;
+        ty_scopes = ctx.ty_scopes;
+        facts = ctx.facts;
+        rel_facts = ctx.rel_facts;
+        aliases = ctx.aliases;
+        div_defs = ctx.div_defs;
     }
     total_sites
 }

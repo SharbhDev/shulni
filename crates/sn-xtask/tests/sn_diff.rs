@@ -73,10 +73,16 @@ fn sn_diff_equiv_sampled_scalar_array_and_struct() -> Result<(), String> {
     // 1. Scalar optimization.
     let base_s = tmp.path.join("base_s.sn");
     let cand_s = tmp.path.join("cand_s.sn");
-    fs::write(&base_s, "pub fn dbl(x: U8) -> U16 ! {} {\n    x + x\n}\n")
-        .map_err(|e| e.to_string())?;
-    fs::write(&cand_s, "pub fn dbl(x: U8) -> U16 ! {} {\n    x * 2\n}\n")
-        .map_err(|e| e.to_string())?;
+    fs::write(
+        &base_s,
+        "pub fn dbl(x: U8) -> U16 ! {} {\n    let y: U16 = x\n    y + y\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    fs::write(
+        &cand_s,
+        "pub fn dbl(x: U8) -> U16 ! {} {\n    let y: U16 = x\n    y * 2\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
     let (ok, json) = run_sn_diff(&base_s, &cand_s, "@fn:0", &["--samples", "500"])?;
     assert!(ok, "expected equiv_sampled for scalar: {json}");
     assert!(
@@ -89,12 +95,12 @@ fn sn_diff_equiv_sampled_scalar_array_and_struct() -> Result<(), String> {
     let cand_a = tmp.path.join("cand_a.sn");
     fs::write(
         &base_a,
-        "pub fn sum4(a: [U64; 4]) -> U64 ! {} {\n    (a[0] + a[1]) + (a[2] + a[3])\n}\n",
+        "pub fn sum4(a: [U64; 4]) -> U64 ! {} {\n    wrap_add(wrap_add(a[0], a[1]), wrap_add(a[2], a[3]))\n}\n",
     )
     .map_err(|e| e.to_string())?;
     fs::write(
         &cand_a,
-        "pub fn sum4(a: [U64; 4]) -> U64 ! {} {\n    ((a[0] + a[2]) + a[1]) + a[3]\n}\n",
+        "pub fn sum4(a: [U64; 4]) -> U64 ! {} {\n    wrap_add(wrap_add(wrap_add(a[0], a[2]), a[1]), a[3])\n}\n",
     )
     .map_err(|e| e.to_string())?;
     let (ok, json) = run_sn_diff(&base_a, &cand_a, "@fn:0", &["--samples", "200"])?;
@@ -322,10 +328,10 @@ fn sn_diff_stdlib_math_result_and_unit_enum() -> Result<(), String> {
         "got: {json}"
     );
 
-    // Buggy candidate missing overflow check.
+    // Buggy candidate with a wrong overflow guard (rejects valid inputs > 1000).
     let bad_src = src.replace(
-        " requires a <= U64_MAX - b else Err(TrapKind::AddOverflow)",
-        "",
+        "requires a <= U64_MAX - b else Err(TrapKind::AddOverflow)",
+        "requires a <= 1000 && b <= 1000 else Err(TrapKind::AddOverflow)",
     );
     assert_ne!(
         bad_src, src,
@@ -351,7 +357,7 @@ fn sn_diff_option_signed_i16_and_module_const_in_requires() -> Result<(), String
     let src_base = "\
 pub const LIMIT: I16 = 1000
 
-pub fn clamp_pos(x: I16) -> Option<U32> ! {} requires x <= LIMIT {
+pub fn clamp_pos(x: I16) -> Option<I32> ! {} requires x <= LIMIT {
     if x <= 0 {
         return None
     }
@@ -361,7 +367,7 @@ pub fn clamp_pos(x: I16) -> Option<U32> ! {} requires x <= LIMIT {
     let src_ok = "\
 pub const LIMIT: I16 = 1000
 
-pub fn clamp_pos(x: I16) -> Option<U32> ! {} requires x <= LIMIT {
+pub fn clamp_pos(x: I16) -> Option<I32> ! {} requires x <= LIMIT {
     if x > 0 {
         return Some(x)
     }
@@ -371,7 +377,7 @@ pub fn clamp_pos(x: I16) -> Option<U32> ! {} requires x <= LIMIT {
     let src_bad = "\
 pub const LIMIT: I16 = 1000
 
-pub fn clamp_pos(x: I16) -> Option<U32> ! {} requires x <= LIMIT {
+pub fn clamp_pos(x: I16) -> Option<I32> ! {} requires x <= LIMIT {
     if x < 0 {
         return None
     }
@@ -453,17 +459,17 @@ fn sn_diff_handles_no_trap_attribute_functions() -> Result<(), String> {
     let cand_bad = tmp.path.join("nt_bad.sn");
     fs::write(
         &base,
-        "@no_trap\npub fn add_wrap(x: U32, y: U32) -> U32 ! {} {\n    x + y\n}\n",
+        "@no_trap\npub fn add_wrap(x: U32, y: U32) -> U32 ! {} {\n    wrap_add(x, y)\n}\n",
     )
     .map_err(|e| e.to_string())?;
     fs::write(
         &cand_ok,
-        "@no_trap\npub fn add_wrap(x: U32, y: U32) -> U32 ! {} {\n    y + x\n}\n",
+        "@no_trap\npub fn add_wrap(x: U32, y: U32) -> U32 ! {} {\n    wrap_add(y, x)\n}\n",
     )
     .map_err(|e| e.to_string())?;
     fs::write(
         &cand_bad,
-        "@no_trap\npub fn add_wrap(x: U32, y: U32) -> U32 ! {} {\n    x - y\n}\n",
+        "@no_trap\npub fn add_wrap(x: U32, y: U32) -> U32 ! {} {\n    wrap_sub(x, y)\n}\n",
     )
     .map_err(|e| e.to_string())?;
 

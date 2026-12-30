@@ -2888,6 +2888,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
     ) -> (String, IrTy) {
         let tmp = self.fresh_tmp();
         let signed = is_signed_int_ty(w);
+        let out_cty = w.c_name();
         let bits = shift_bit_width(w);
         let (lo, hi) = crate::backend_common::int_ty_bounds(w).unwrap_or((0, u64::MAX.into()));
         if wrap {
@@ -2898,7 +2899,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 self.writeln(
                     indent,
                     &format!(
-                        "int64_t {tmp} = sn_wrap_s((uint64_t)((uint64_t)(int64_t)({lhs}) {sym} (uint64_t)(int64_t)({rhs})), {bits}u);"
+                        "{out_cty} {tmp} = ({out_cty})sn_wrap_s((uint64_t)((uint64_t)(int64_t)({lhs}) {sym} (uint64_t)(int64_t)({rhs})), {bits}u);"
                     ),
                 );
             } else {
@@ -2910,7 +2911,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 self.writeln(
                     indent,
                     &format!(
-                        "uint64_t {tmp} = (uint64_t)(((uint64_t)({lhs}) {sym} (uint64_t)({rhs})){mask});"
+                        "{out_cty} {tmp} = ({out_cty})(((uint64_t)({lhs}) {sym} (uint64_t)({rhs})){mask});"
                     ),
                 );
             }
@@ -2922,7 +2923,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
             let cty = if signed { "int64_t" } else { "uint64_t" };
             self.writeln(
                 indent,
-                &format!("{cty} {tmp} = ({cty})({lhs}) {sym} ({cty})({rhs});"),
+                &format!("{out_cty} {tmp} = ({out_cty})(({cty})({lhs}) {sym} ({cty})({rhs}));"),
             );
             return (tmp, w.clone());
         }
@@ -2943,7 +2944,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
             self.writeln(
                 indent,
                 &format!(
-                    "int64_t {tmp} = sn_t{name}_s((int64_t)({lhs}), (int64_t)({rhs}), {lo_c}, {hi_c}{site});"
+                    "{out_cty} {tmp} = ({out_cty})sn_t{name}_s((int64_t)({lhs}), (int64_t)({rhs}), {lo_c}, {hi_c}{site});"
                 ),
             );
         } else {
@@ -2951,7 +2952,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
             self.writeln(
                 indent,
                 &format!(
-                    "uint64_t {tmp} = sn_t{name}_u((uint64_t)({lhs}), (uint64_t)({rhs}), {hi}ull{site});"
+                    "{out_cty} {tmp} = ({out_cty})sn_t{name}_u((uint64_t)({lhs}), (uint64_t)({rhs}), {hi}ull{site});"
                 ),
             );
         }
@@ -3048,19 +3049,20 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     format!("(uint64_t)({xv})")
                 };
                 let tmp = self.fresh_tmp();
+                let out_cty = t.c_name();
                 let bits = shift_bit_width(t);
                 if is_signed_int_ty(t) {
                     self.used_helpers.wrap_s = true;
                     self.used_helpers.u64_to_i64 = true;
                     self.writeln(
                         indent,
-                        &format!("int64_t {tmp} = sn_wrap_s({src}, {bits}u);"),
+                        &format!("{out_cty} {tmp} = ({out_cty})sn_wrap_s({src}, {bits}u);"),
                     );
                 } else {
                     let mask = crate::backend_common::int_ty_bounds(t).map_or(0, |(_, h)| h);
                     self.writeln(
                         indent,
-                        &format!("uint64_t {tmp} = (uint64_t)({src} & {mask}ull);"),
+                        &format!("{out_cty} {tmp} = ({out_cty})({src} & {mask}ull);"),
                     );
                 }
                 (tmp, t.clone())
@@ -4041,13 +4043,23 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                             };
                             self.used_helpers.trange_s = true;
                             let tmp = self.fresh_tmp();
+                            let out_cty = w.c_name();
                             self.writeln(
                                 indent,
                                 &format!(
-                                    "int64_t {tmp} = sn_trange_s((int64_t)({q}), {hi}LL{site});"
+                                    "{out_cty} {tmp} = ({out_cty})sn_trange_s((int64_t)({q}), {hi}LL{site});"
                                 ),
                             );
                             return (tmp, w);
+                        }
+                        if !matches!(w, IrTy::U64 | IrTy::I64) {
+                            let out_cty = w.c_name();
+                            let narrowed = self.fresh_tmp();
+                            self.writeln(
+                                indent,
+                                &format!("{out_cty} {narrowed} = ({out_cty})({q});"),
+                            );
+                            return (narrowed, w);
                         }
                         return (q, w);
                     }
@@ -4950,11 +4962,12 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                             };
                             self.used_helpers.tarith_s |= 8;
                             let tmp = self.fresh_tmp();
+                            let out_cty = ty.c_name();
                             let lo_c = c_i64_lit(lo);
                             self.writeln(
                                 indent,
                                 &format!(
-                                    "int64_t {tmp} = sn_tneg_s((int64_t)({val}), {lo_c}{site});"
+                                    "{out_cty} {tmp} = ({out_cty})sn_tneg_s((int64_t)({val}), {lo_c}{site});"
                                 ),
                             );
                             (tmp, ty)
