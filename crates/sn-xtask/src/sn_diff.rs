@@ -988,7 +988,13 @@ fn run_srx_check(bin: &Path, file: &Path) -> Result<(), String> {
 
 fn run_emit_c11(bin: &Path, file: &Path, out_dir: &Path, abi_dir: &Path) -> Result<(), String> {
     let out = Command::new(bin)
-        .args(["emit-c11", "--contracts=trap", "--out-dir"])
+        // Every language trap calls `sn_platform_trap`, which the driver defines.
+        .args([
+            "emit-c11",
+            "--contracts=trap",
+            "--trap-sink=platform",
+            "--out-dir",
+        ])
         .arg(out_dir)
         .arg("--abi-dir")
         .arg(abi_dir)
@@ -2156,6 +2162,49 @@ impl<'a> ExprParser<'a> {
 // C11 differential driver generator
 // ---------------------------------------------------------------------------
 
+/// The driver side of `--trap-sink=platform`: a language trap returns to the
+/// caller, so two traps compare as equal. A sanitizer report or a crash does
+/// not come here and stays a failure.
+const TRAP_HOOK_C: &str = "
+static jmp_buf sn_diff_trap_env;
+static int sn_diff_trap_armed;
+
+void sn_platform_trap(uint32_t fault_kind_word, uint32_t site_id) {
+    (void)fault_kind_word;
+    (void)site_id;
+    if (sn_diff_trap_armed != 0) {
+        sn_diff_trap_armed = 0;
+        longjmp(sn_diff_trap_env, 1);
+    }
+    abort();
+}
+";
+
+/// Writes `sn_diff_call_<version>`, which returns 1 when the call traps.
+fn write_trap_call(
+    out: &mut String,
+    version: &str,
+    fn_name: &str,
+    ret_c: &str,
+    params_sig: &str,
+    call_args: &str,
+) {
+    let _ = writeln!(
+        out,
+        "static int sn_diff_call_{version}({ret_c} *out{params_sig}) {{"
+    );
+    let _ = writeln!(
+        out,
+        "    if (setjmp(sn_diff_trap_env) != 0) {{ return 1; }}"
+    );
+    let _ = writeln!(out, "    sn_diff_trap_armed = 1;");
+    let _ = writeln!(out, "    *out = {version}_sn_{fn_name}({call_args});");
+    let _ = writeln!(out, "    sn_diff_trap_armed = 0;");
+    let _ = writeln!(out, "    return 0;");
+    let _ = writeln!(out, "}}");
+    let _ = writeln!(out);
+}
+
 #[allow(clippy::too_many_arguments)]
 fn generate_driver_c(
     baseline_h: &str,
@@ -2176,6 +2225,9 @@ fn generate_driver_c(
     let _ = writeln!(out, "#include <stdint.h>");
     let _ = writeln!(out, "#include <stdio.h>");
     let _ = writeln!(out, "#include <string.h>");
+    let _ = writeln!(out, "#include <setjmp.h>");
+    let _ = writeln!(out, "#include <stdlib.h>");
+    out.push_str(TRAP_HOOK_C);
     let _ = writeln!(out);
 
     let proto_params = if params.is_empty() {
@@ -2262,22 +2314,24 @@ fn generate_driver_c(
     let _ = writeln!(out, "}}");
     let _ = writeln!(out);
 
-    // Emit single-case runner.
-    let _ = writeln!(
-        out,
-        "static int sn_diff_run_one(int trace, int *valid_cnt{comma}{params_sig}) {{",
-        comma = if params.is_empty() { "" } else { ", " },
-        params_sig = if params.is_empty() {
-            String::new()
-        } else {
-            proto_params.clone()
-        }
-    );
+    // Emit the trapping call wrappers and the single-case runner.
     let call_args = params
         .iter()
         .map(|(n, _)| format!("p_{n}"))
         .collect::<Vec<_>>()
         .join(", ");
+    let params_sig = if params.is_empty() {
+        String::new()
+    } else {
+        format!(", {proto_params}")
+    };
+    for version in ["v0", "v1"] {
+        write_trap_call(&mut out, version, fn_name, &ret_c, &params_sig, &call_args);
+    }
+    let _ = writeln!(
+        out,
+        "static int sn_diff_run_one(int trace, int *valid_cnt{params_sig}) {{"
+    );
     let _ = writeln!(
         out,
         "    if (!sn_diff_precond({call_args})) {{ return 0; }}"
@@ -2294,9 +2348,26 @@ fn generate_driver_c(
     let _ = writeln!(out, "        printf(\")\\n\");");
     let _ = writeln!(out, "        fflush(stdout);");
     let _ = writeln!(out, "    }}");
-    let _ = writeln!(out, "    {ret_c} r0 = v0_sn_{fn_name}({call_args});");
-    let _ = writeln!(out, "    {ret_c} r1 = v1_sn_{fn_name}({call_args});");
-    let _ = writeln!(out, "    if (!sn_eq_{}(r0, r1)) {{", ret_ty.mangle());
+    let _ = writeln!(out, "    {ret_c} r0;");
+    let _ = writeln!(out, "    {ret_c} r1;");
+    let _ = writeln!(out, "    memset(&r0, 0, sizeof r0);");
+    let _ = writeln!(out, "    memset(&r1, 0, sizeof r1);");
+    let call_comma = if params.is_empty() { "" } else { ", " };
+    let _ = writeln!(
+        out,
+        "    int t0 = sn_diff_call_v0(&r0{call_comma}{call_args});"
+    );
+    let _ = writeln!(
+        out,
+        "    int t1 = sn_diff_call_v1(&r1{call_comma}{call_args});"
+    );
+    // Two traps are equal behaviour. A trap on one side only is a difference.
+    let _ = writeln!(out, "    if (t0 != 0 && t1 != 0) {{ return 0; }}");
+    let _ = writeln!(
+        out,
+        "    if (t0 != t1 || !sn_eq_{}(r0, r1)) {{",
+        ret_ty.mangle()
+    );
     let _ = writeln!(out, "        printf(\"REFUTED inputs=(\");");
     for (idx, (n, ty)) in params.iter().enumerate() {
         if idx > 0 {
@@ -2304,10 +2375,17 @@ fn generate_driver_c(
         }
         let _ = writeln!(out, "        sn_print_{}(p_{n});", ty.mangle());
     }
-    let _ = writeln!(out, "        printf(\") old=\");");
-    let _ = writeln!(out, "        sn_print_{}(r0);", ret_ty.mangle());
-    let _ = writeln!(out, "        printf(\" new=\");");
-    let _ = writeln!(out, "        sn_print_{}(r1);", ret_ty.mangle());
+    let _ = writeln!(out, "        printf(\")\");");
+    for (label, trapped, result) in [("old", "t0", "r0"), ("new", "t1", "r1")] {
+        let _ = writeln!(out, "        printf(\" {label}=\");");
+        let _ = writeln!(
+            out,
+            "        if ({trapped} != 0) {{ printf(\"trap\"); }} else {{ sn_print_{}({result}); }}",
+            ret_ty.mangle()
+        );
+    }
+    let _ = writeln!(out, "        if (t0 != 0) {{ printf(\" trap=old\"); }}");
+    let _ = writeln!(out, "        if (t1 != 0) {{ printf(\" trap=new\"); }}");
     let _ = writeln!(out, "        printf(\"\\n\");");
     let _ = writeln!(out, "        fflush(stdout);");
     let _ = writeln!(out, "        return 10;");

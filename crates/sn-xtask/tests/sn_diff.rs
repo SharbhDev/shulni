@@ -678,3 +678,56 @@ pub enum CheckOut {
     );
     Ok(())
 }
+
+/// Runs `sn-diff` on two bodies of `pub fn f(x: U8) -> U16`.
+fn diff_u8_bodies(prefix: &str, base: &str, cand: &str) -> Result<(bool, String), String> {
+    let tmp = TempDir::new(prefix)?;
+    let base_path = tmp.path.join("base.sn");
+    let cand_path = tmp.path.join("cand.sn");
+    for (path, body) in [(&base_path, base), (&cand_path, cand)] {
+        let src = format!("pub fn f(x: U8) -> U16 ! {{}} {{\n    {body}\n}}\n");
+        fs::write(path, src).map_err(|e| e.to_string())?;
+    }
+    run_sn_diff(&base_path, &cand_path, "f", &["--samples", "200"])
+}
+
+#[test]
+fn sn_diff_treats_two_traps_on_the_same_inputs_as_equal() -> Result<(), String> {
+    // Both overflow `U8` for `x > 127`.
+    let (ok, json) = diff_u8_bodies("same_trap", "x + x", "x * 2")?;
+    assert!(ok, "expected equivalent: {json}");
+    assert!(
+        json.contains("\"verdict\":\"equiv_sampled\""),
+        "got: {json}"
+    );
+
+    // The trap kind differs (overflow and divide by zero) on `x == 255`.
+    let (ok, json) = diff_u8_bodies(
+        "other_kind",
+        "x + 1",
+        "if x == 255 { x / (x - x) } else { x + 1 }",
+    )?;
+    assert!(ok, "expected equivalent: {json}");
+    Ok(())
+}
+
+#[test]
+fn sn_diff_refutes_a_trap_on_one_side_only() -> Result<(), String> {
+    let wide = "let w: U16 = x\n    w + w";
+    for (prefix, base, cand, side) in [
+        ("old_traps", "x + x", wide, "trap=old"),
+        ("new_traps", wide, "x + x", "trap=new"),
+    ] {
+        let (ok, json) = diff_u8_bodies(prefix, base, cand)?;
+        assert!(!ok, "expected refuted: {json}");
+        assert!(json.contains("\"verdict\":\"refuted\""), "got: {json}");
+        assert!(json.contains(side), "got: {json}");
+        assert!(json.contains("inputs=("), "got: {json}");
+    }
+
+    // Both trap, but not on the same inputs.
+    let (ok, json) = diff_u8_bodies("other_inputs", "x + 1", "x + 2")?;
+    assert!(!ok, "expected refuted: {json}");
+    assert!(json.contains("\"verdict\":\"refuted\""), "got: {json}");
+    Ok(())
+}
