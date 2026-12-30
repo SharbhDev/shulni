@@ -899,10 +899,10 @@ example: |
 schema_version: 1
 topic: math
 crate: sn-base
-summary: \"Checked trapping and wrapping arithmetic plus TrapKind and SRX_ABI_VERSION.\"
-apis: [\"SRX_ABI_VERSION: U32\", \"U64_MAX: U64\", \"U32_MAX: U32\", \"trap_add_u64(U64,U64)->Result<U64,TrapKind>\", \"trap_sub_u64(U64,U64)\", \"trap_mul_u64(U64,U64)\", \"trap_div_u64(U64,U64)\", \"trap_rem_u64(U64,U64)\", \"wrap_add_u64(U64,U64)->U64\", \"wrap_sub_u64(U64,U64)\", \"wrap_mul_u64(U64,U64)\", \"saturating_add_u32(U32,U32)->U32\", \"saturating_sub_u32(U32,U32)\"]
+summary: \"Checked/wrapping math, TrapKind, SRX_ABI_VERSION.\"
+apis: [SRX_ABI_VERSION, U64_MAX, U32_MAX, trap_add_u64, trap_sub_u64, trap_mul_u64, trap_div_u64, trap_rem_u64, wrap_add_u64, wrap_sub_u64, wrap_mul_u64, saturating_add_u32, saturating_sub_u32]
 variants: \"TrapKind(AddOverflow|SubUnderflow|MulOverflow|DivByZero|DivOverflow)\"
-invariants: \"+ - * trap on overflow at the declared width. Builtins need no use: wrap_* is modular, as_<int>_wrap truncates, try_<int> returns Option, as_f32/as_f64 round. Lossy implicit int conversion is IR_INT_NARROW.\"
+invariants: \"+ - * trap on overflow; builtins (no use): wrap_* modular, as_<int>_wrap truncates, try_<int> -> Option, as_f32/as_f64 round; lossy int cast is IR_INT_NARROW.\"
 ",
             );
             out.push_str("int_builtins: [");
@@ -1943,6 +1943,14 @@ pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
             "Hint: Shulni has no 'Secret::new'; accept 'Secret<Bytes>' as a parameter or return it from an '@allow_secret extern fn'."
                 .to_owned(),
         ),
+        "LockGuard::new" => Some(
+            "Hint: 'LockGuard' has no '::new' constructor; accept 'g: LockGuard' as a parameter or declare 'extern fn acquire_lock() -> LockGuard ! {}' at top level."
+                .to_owned(),
+        ),
+        "mutSome" | "mutOk" | "mutErr" => Some(
+            "Hint: Shulni bindings are mutable by default and have no 'if let'; write 'match opt { Some(v) => ..., None => ... }' without 'mut'."
+                .to_owned(),
+        ),
         "sig_verify" | "pqc_verify" => Some(format!(
             "Hint: '{callee}' is not a builtin; declare '@allow_secret extern fn {callee}(pk: Secret<Bytes>, msg: U64, sig: Secret<Bytes>) -> Bool ! {{PqcSign}}' at top level."
         )),
@@ -1970,6 +1978,12 @@ pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
             {
                 return Some(
                     "Hint: add a space after 'return' (e.g. 'return Err(...)' or 'return Ok(...)')."
+                        .to_owned(),
+                );
+            }
+            if callee.starts_with("staticmut") {
+                return Some(
+                    "Hint: Shulni has no 'static mut' globals; pass mutable state as a '&mut' fn parameter (e.g. 'r: &mut SpscRing16') or declare a local 'let' binding."
                         .to_owned(),
                 );
             }
@@ -2117,6 +2131,10 @@ pub fn suggest_stdlib_item_typo_hint(target_mod: &str, item: &str) -> Option<Str
             "Hint: 'yield_io' is not a stdlib export; declare 'extern fn yield_io() -> Unit ! {Io}' at top level without a 'use' import."
                 .to_owned(),
         ),
+        ("sn_base", "lock" | "LockGuard" | "unlock") => Some(
+            "Hint: 'LockGuard' is a language builtin (no 'use' import); declare 'extern fn unlock(g: LockGuard) -> Unit ! {}' at top level."
+                .to_owned(),
+        ),
         _ => None,
     }
 }
@@ -2215,6 +2233,20 @@ mod tests {
         let yield_io_hint =
             suggest_stdlib_item_typo_hint("sn_sys::reactor", "yield_io").unwrap_or_default();
         assert!(yield_io_hint.contains("extern fn yield_io() -> Unit ! {Io}"));
+
+        let lock_new_hint = suggest_unknown_fn_hint("LockGuard::new").unwrap_or_default();
+        assert!(lock_new_hint.contains("accept 'g: LockGuard'"));
+
+        let mut_some_hint = suggest_unknown_fn_hint("mutSome").unwrap_or_default();
+        assert!(mut_some_hint.contains("no 'if let'"));
+
+        let static_fn_hint =
+            suggest_unknown_fn_hint("staticmut_ring::SpscRing16").unwrap_or_default();
+        assert!(static_fn_hint.contains("no 'static mut' globals"));
+
+        let lock_mod_hint = suggest_stdlib_item_typo_hint("sn_base", "lock").unwrap_or_default();
+        assert!(lock_mod_hint.contains("LockGuard"));
+        assert!(lock_mod_hint.contains("extern fn unlock"));
 
         let static_hint = suggest_unknown_ident_hint("staticmut").unwrap_or_default();
         assert!(static_hint.contains("&mut"));

@@ -9648,6 +9648,16 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
         "no 'Secret::new'",
     );
     check_hint(
+        "lock_guard_new_hint",
+        "pub fn f() -> U32 ! {} { let _g = LockGuard::new()\n 0 }\n",
+        "no '::new' constructor",
+    );
+    check_hint(
+        "int_narrow_wrap_hint",
+        "pub fn f(x: U64) -> U32 ! {} { x }\n",
+        "as_u32_wrap",
+    );
+    check_hint(
         "sig_verify_hint",
         "pub fn f() -> Bool ! {PqcSign} { sig_verify(0, 0) }\n",
         "@allow_secret extern fn sig_verify",
