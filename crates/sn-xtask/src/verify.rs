@@ -69,6 +69,9 @@ pub enum VerifyAction {
         no_solver: bool,
     },
     SelfTest,
+    BuildWorker {
+        out: Option<PathBuf>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,6 +101,9 @@ pub fn print_usage() {
     );
     println!(
         "  self-test               Run SN-ASSURE-06 verifier liveness self-test (exit 1 on inert detector)"
+    );
+    println!(
+        "  build-worker [--out <path>]  Build native pure-.sn sn-verify-worker (default: target/bootstrap/sn-verify-worker)"
     );
     println!("  --lane=v1|v2            Select verification lane (default: v1)");
     println!("  --cvc5 <path>           Path to optional out-of-process cvc5 binary");
@@ -172,6 +178,7 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
     let mut solver_samples: Option<usize> = None;
     let mut cache_dir: Option<PathBuf> = None;
     let mut out_dir: Option<PathBuf> = None;
+    let mut out_file: Option<PathBuf> = None;
     let mut strict_no_trap = false;
     let mut lane: Option<String> = None;
     let mut cvc5: Option<PathBuf> = None;
@@ -322,6 +329,16 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
                 };
                 out_dir = Some(validate_path_flag("--out-dir", val)?);
             }
+            "--out" => {
+                if out_file.is_some() {
+                    return Err("Duplicate --out flag.".to_owned());
+                }
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err("Missing value for --out.".to_owned());
+                };
+                out_file = Some(validate_path_flag("--out", val)?);
+            }
             "-h" | "--help" => {
                 if args.len() != 2 {
                     return Err("Unexpected arguments alongside --help.".to_owned());
@@ -360,7 +377,12 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
 
     let action = match first {
         "check" | "pkg-check" | "stdlib" => {
-            if out_dir.is_some() || all || count.is_some() || solver_samples.is_some() || no_solver
+            if out_dir.is_some()
+                || out_file.is_some()
+                || all
+                || count.is_some()
+                || solver_samples.is_some()
+                || no_solver
             {
                 return Err(format!(
                     "Incompatible emit-smt2/soundness flag for 'verify {first}'."
@@ -402,6 +424,7 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
                 || count.is_some()
                 || solver_samples.is_some()
                 || no_solver
+                || out_file.is_some()
             {
                 return Err("Incompatible flag for 'verify emit-smt2'.".to_owned());
             }
@@ -420,6 +443,7 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
                 || strict_no_trap
                 || lane.is_some()
                 || out_dir.is_some()
+                || out_file.is_some()
                 || all
             {
                 return Err("Incompatible flag for 'verify soundness'.".to_owned());
@@ -446,6 +470,7 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
                 || rlimit.is_some()
                 || timeout_ms.is_some()
                 || out_dir.is_some()
+                || out_file.is_some()
                 || all
                 || count.is_some()
                 || solver_samples.is_some()
@@ -460,6 +485,32 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
                 ));
             }
             VerifyAction::SelfTest
+        }
+        "build-worker" => {
+            if json
+                || sarif
+                || summary
+                || cache_dir.is_some()
+                || strict_no_trap
+                || lane.is_some()
+                || cvc5.is_some()
+                || rlimit.is_some()
+                || timeout_ms.is_some()
+                || out_dir.is_some()
+                || all
+                || count.is_some()
+                || solver_samples.is_some()
+                || no_solver
+            {
+                return Err("Incompatible flag for 'verify build-worker'.".to_owned());
+            }
+            if let Some(extra) = target {
+                return Err(format!(
+                    "Unexpected path argument '{}' for 'verify build-worker'.",
+                    extra.display()
+                ));
+            }
+            VerifyAction::BuildWorker { out: out_file }
         }
         other => return Err(format!("Unknown verify subcommand: '{other}'.")),
     };
@@ -478,7 +529,7 @@ pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
     })
 }
 
-fn build_sn_verify(repo_root: &Path) -> Result<PathBuf, String> {
+fn build_sn_verify_with_mode(repo_root: &Path, zero_oracle: bool) -> Result<PathBuf, String> {
     let manifest = repo_root.join("crates/sn-verify/Cargo.toml");
     if !manifest.is_file() {
         return Err(format!(
@@ -486,9 +537,13 @@ fn build_sn_verify(repo_root: &Path) -> Result<PathBuf, String> {
             manifest.display()
         ));
     }
-    let status = Command::new("cargo")
-        .args(["build", "--quiet", "--manifest-path"])
-        .arg(&manifest)
+    let mut cmd = Command::new("cargo");
+    cmd.args(["build", "--quiet", "--manifest-path"])
+        .arg(&manifest);
+    if zero_oracle {
+        cmd.arg("--no-default-features");
+    }
+    let status = cmd
         .status()
         .map_err(|e| format!("Failed spawning cargo build for sn-verify: {e}"))?;
     if !status.success() {
@@ -500,17 +555,27 @@ fn build_sn_verify(repo_root: &Path) -> Result<PathBuf, String> {
     Ok(manifest)
 }
 
-fn invoke_sn_verify_multi(
+fn build_sn_verify(repo_root: &Path) -> Result<PathBuf, String> {
+    build_sn_verify_with_mode(repo_root, false)
+}
+
+fn invoke_sn_verify_multi_with_worker(
     manifest: &Path,
     subcmd: &str,
     targets: &[PathBuf],
     args: &VerifyArgs,
+    worker_bin: Option<&Path>,
 ) -> Result<bool, String> {
     let mut cmd = Command::new("cargo");
     cmd.args(["run", "--quiet", "--manifest-path"])
-        .arg(manifest)
-        .arg("--")
-        .arg(subcmd);
+        .arg(manifest);
+    if worker_bin.is_some() {
+        cmd.arg("--no-default-features");
+    }
+    cmd.arg("--").arg(subcmd);
+    if let Some(wb) = worker_bin {
+        cmd.arg("--worker-bin").arg(wb);
+    }
     for t in targets {
         cmd.arg(t);
     }
@@ -824,7 +889,7 @@ fn resolve_c11_cc_from_token(raw: &OsStr) -> Result<crate::cc_driver::CcToolchai
     crate::cc_driver::CcToolchain::from_parts(trimmed.to_owned(), crate::cc_driver::CStd::C11)
 }
 
-fn detect_c11_cc_for_probe() -> Result<crate::cc_driver::CcToolchain, String> {
+pub(crate) fn detect_c11_cc_for_probe() -> Result<crate::cc_driver::CcToolchain, String> {
     if let Some(raw) = std::env::var_os("SRX_SN_CC") {
         return resolve_c11_cc_from_token(&raw);
     }
@@ -964,19 +1029,25 @@ fn run_sn_verify_tool_probe(repo_root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn invoke_sn_verify(
+fn invoke_sn_verify_with_worker(
     manifest: &Path,
     subcmd: &str,
     target: &Path,
     args: &VerifyArgs,
+    worker_bin: Option<&Path>,
 ) -> Result<bool, String> {
-    invoke_sn_verify_multi(manifest, subcmd, &[target.to_path_buf()], args)
+    invoke_sn_verify_multi_with_worker(manifest, subcmd, &[target.to_path_buf()], args, worker_bin)
 }
 
 pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
     let parsed = parse_args(raw_args)?;
     if matches!(parsed.action, VerifyAction::Help) {
         print_usage();
+        return Ok(());
+    }
+    if let VerifyAction::BuildWorker { out } = &parsed.action {
+        let built = crate::verify_worker::build_verify_worker(repo_root, out.as_deref())?;
+        println!("Built sn-verify-worker: {}", built.display());
         return Ok(());
     }
     let env_val = match std::env::var("SRX_BACKEND_SN_VERIFY") {
@@ -989,25 +1060,38 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
             );
         }
     };
-    match resolve_verify_backend_from(env_val.as_deref())? {
-        VerifyBackend::RustDefault => {}
+    let backend = resolve_verify_backend_from(env_val.as_deref())?;
+    let worker_bin: Option<PathBuf> = match backend {
+        VerifyBackend::RustDefault => None,
         VerifyBackend::RustExplicit => {
             eprintln!(
                 "warning: SRX_BACKEND_SN_VERIFY=rust is deprecated per ADR-0009 (soak rollback override); stdout remains clean."
             );
+            None
         }
         VerifyBackend::Shulni => {
             run_sn_verify_tool_probe(repo_root)?;
+            if matches!(
+                parsed.action,
+                VerifyAction::Check { .. } | VerifyAction::PkgCheck { .. } | VerifyAction::Stdlib
+            ) {
+                Some(crate::verify_worker::build_verify_worker(repo_root, None)?)
+            } else {
+                None
+            }
         }
-    }
+    };
+    let zero_oracle = worker_bin.is_some();
+    let worker_ref = worker_bin.as_deref();
     match &parsed.action {
         VerifyAction::Help => {
             print_usage();
             Ok(())
         }
+        VerifyAction::BuildWorker { .. } => Ok(()),
         VerifyAction::Check { path } => {
-            let manifest = build_sn_verify(repo_root)?;
-            if !invoke_sn_verify(&manifest, "check", path, &parsed)? {
+            let manifest = build_sn_verify_with_mode(repo_root, zero_oracle)?;
+            if !invoke_sn_verify_with_worker(&manifest, "check", path, &parsed, worker_ref)? {
                 return Err(format!(
                     "sn-verify reported refutations or strict no-trap failures in '{}'.",
                     path.display()
@@ -1016,8 +1100,8 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
             Ok(())
         }
         VerifyAction::PkgCheck { path } => {
-            let manifest = build_sn_verify(repo_root)?;
-            if !invoke_sn_verify(&manifest, "pkg-check", path, &parsed)? {
+            let manifest = build_sn_verify_with_mode(repo_root, zero_oracle)?;
+            if !invoke_sn_verify_with_worker(&manifest, "pkg-check", path, &parsed, worker_ref)? {
                 return Err(format!(
                     "sn-verify reported refutations or strict no-trap failures in '{}'.",
                     path.display()
@@ -1026,13 +1110,19 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
             Ok(())
         }
         VerifyAction::Stdlib => {
-            let manifest = build_sn_verify(repo_root)?;
+            let manifest = build_sn_verify_with_mode(repo_root, zero_oracle)?;
             if parsed.sarif || parsed.summary || parsed.json {
                 let pkg_manifests: Vec<PathBuf> = STDLIB_MANIFESTS
                     .iter()
                     .map(|rel| repo_root.join(rel))
                     .collect();
-                if !invoke_sn_verify_multi(&manifest, "pkg-check", &pkg_manifests, &parsed)? {
+                if !invoke_sn_verify_multi_with_worker(
+                    &manifest,
+                    "pkg-check",
+                    &pkg_manifests,
+                    &parsed,
+                    worker_ref,
+                )? {
                     return Err(
                         "sn-verify reported refutations or strict no-trap failures across stdlib packages."
                             .to_owned(),
@@ -1046,7 +1136,13 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
                     println!("=== {rel} ===");
                 }
                 let pkg_manifest = repo_root.join(rel);
-                if !invoke_sn_verify(&manifest, "pkg-check", &pkg_manifest, &parsed)? {
+                if !invoke_sn_verify_with_worker(
+                    &manifest,
+                    "pkg-check",
+                    &pkg_manifest,
+                    &parsed,
+                    worker_ref,
+                )? {
                     failed.push(*rel);
                 }
             }
@@ -1290,6 +1386,22 @@ mod tests {
         assert!(parse_args(&strs(&["soundness", "--count", "0"])).is_err());
         assert!(parse_args(&strs(&["soundness", "--count", "abc"])).is_err());
         assert!(parse_args(&strs(&["soundness", "--solver-samples"])).is_err());
+        assert!(parse_args(&strs(&["build-worker", "extra.sn"])).is_err());
+        assert!(parse_args(&strs(&["build-worker", "--json"])).is_err());
+        assert!(parse_args(&strs(&["check", "a.sn", "--out", "w"])).is_err());
+
+        let bw = parse_args(&strs(&["build-worker"]));
+        assert_eq!(
+            bw.as_ref().ok().map(|a| &a.action),
+            Some(&VerifyAction::BuildWorker { out: None })
+        );
+        let bw_out = parse_args(&strs(&["build-worker", "--out", "tmp/worker"]));
+        assert_eq!(
+            bw_out.as_ref().ok().map(|a| &a.action),
+            Some(&VerifyAction::BuildWorker {
+                out: Some(PathBuf::from("tmp/worker"))
+            })
+        );
         assert!(parse_args(&strs(&["emit-smt2"])).is_err());
         assert!(parse_args(&strs(&["emit-smt2", "a.sn"])).is_err());
         assert!(parse_args(&strs(&["emit-smt2", "a.sn", "--out-dir"])).is_err());

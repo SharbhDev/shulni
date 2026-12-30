@@ -6058,8 +6058,10 @@ int main(void) {
     // - wave4/selfhost/src/{lex,parse,check,emit}.sn (Tests 2 and 3)
     // - wave4/selfhost/src/lib.sn (Test 1 Tier 1 C11+UBSan & Tier 2 WASM parity)
     // - compiler/studio-wasm/src/main.sn (covered by wasm_studio_v1 and xtask compiler studio-wasm)
+    // - tools/sn-verify-worker/src/main.sn (covered by xtask verify build-worker and zero-oracle tests)
     for rel in [
         "compiler/studio-wasm/src/main.sn",
+        "tools/sn-verify-worker/src/main.sn",
         "wave4/stage2/cas.sn",
         "wave4/stage2/checker.sn",
         "wave4/stage2/emitter.sn",

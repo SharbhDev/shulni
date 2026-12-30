@@ -17,6 +17,7 @@ const INDEPENDENT_SN: &[&str] = &[
     "stdlib/sn-sys/sn.toml",
     "tools/sn-cli/sn.toml",
     "tools/sn-verify/sn.toml",
+    "tools/sn-verify-worker/sn.toml",
     "wave4/selfhost/sn.toml",
 ];
 

@@ -1,0 +1,10 @@
+[package]
+name = "sn_verify_worker"
+version = "0.4.0"
+entry = "src/main.sn"
+license = "Apache-2.0"
+
+[dependencies]
+stage2_core = { path = "../../wave4/selfhost" }
+sn_base = { path = "../../stdlib/sn-base" }
+sn_verify = { path = "../sn-verify" }

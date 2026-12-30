@@ -1,0 +1,1810 @@
+use sn_base::math::SRX_ABI_VERSION
+use sn_verify::analyzer::ObligationKind
+use sn_verify::analyzer::ObligationStatus
+use sn_verify::analyzer::VerifyVerdict
+use sn_verify::analyzer::check_contract_vacuity
+use sn_verify::analyzer::check_div_obligation
+use sn_verify::analyzer::check_index_obligation
+use sn_verify::analyzer::check_shift_obligation
+use sn_verify::analyzer::combine_fn_verdict
+use sn_verify::analyzer::obligation_status_code
+use sn_verify::analyzer::strict_no_trap_passes
+use sn_verify::analyzer::verdict_code
+use sn_verify::domain::IV_MAX
+use sn_verify::domain::IV_MIN
+use sn_verify::domain::IntWidth
+use sn_verify::domain::Interval
+use sn_verify::domain::iv_add
+use sn_verify::domain::iv_bottom
+use sn_verify::domain::iv_clamp_scalar
+use sn_verify::domain::iv_from_width
+use sn_verify::domain::iv_is_empty
+use sn_verify::domain::iv_join
+use sn_verify::domain::iv_mul
+use sn_verify::domain::iv_neg
+use sn_verify::domain::iv_new
+use sn_verify::domain::iv_refine_eq
+use sn_verify::domain::iv_refine_ge
+use sn_verify::domain::iv_refine_gt
+use sn_verify::domain::iv_refine_le
+use sn_verify::domain::iv_refine_lt
+use sn_verify::domain::iv_refine_ne
+use sn_verify::domain::iv_singleton
+use sn_verify::domain::iv_sub
+use sn_verify::domain::iv_top
+use sn_verify::falsify::FalsifyProbe
+use sn_verify::falsify::falsify_div_zero
+use sn_verify::falsify::falsify_index_oob
+use sn_verify::falsify::falsify_shift_oob
+use sn_verify::report::VerifySummary
+use sn_verify::report::summary_new
+use sn_verify::report::summary_record_fn
+use stage2_core::check::check_module
+use stage2_core::emit::OUT_CAP
+use stage2_core::emit::OutBuf
+use stage2_core::lex::SRC_CAP
+use stage2_core::lex::SrcBuf
+use stage2_core::lex::TK_AMP
+use stage2_core::lex::TK_ANDAND
+use stage2_core::lex::TK_BANG
+use stage2_core::lex::TK_CARET
+use stage2_core::lex::TK_EQEQ
+use stage2_core::lex::TK_GE
+use stage2_core::lex::TK_GT
+use stage2_core::lex::TK_LE
+use stage2_core::lex::TK_LT
+use stage2_core::lex::TK_MINUS
+use stage2_core::lex::TK_NE
+use stage2_core::lex::TK_OROR
+use stage2_core::lex::TK_PERCENT
+use stage2_core::lex::TK_PIPE
+use stage2_core::lex::TK_PLUS
+use stage2_core::lex::TK_SHL
+use stage2_core::lex::TK_SHR
+use stage2_core::lex::TK_SLASH
+use stage2_core::lex::TK_STAR
+use stage2_core::lex::TK_TILDE
+use stage2_core::lex::TokBuf
+use stage2_core::lex::lex_all
+use stage2_core::lex::scalar_ty_code
+use stage2_core::parse::AstBuf
+use stage2_core::parse::CALL_ARG_CAP
+use stage2_core::parse::CONST_CAP
+use stage2_core::parse::EXPR_CAP
+use stage2_core::parse::EX_ARR_LIT
+use stage2_core::parse::EX_ARR_REPEAT
+use stage2_core::parse::EX_BIN
+use stage2_core::parse::EX_BOOL
+use stage2_core::parse::EX_BORROW
+use stage2_core::parse::EX_CALL
+use stage2_core::parse::EX_FIELD
+use stage2_core::parse::EX_IF
+use stage2_core::parse::EX_INDEX
+use stage2_core::parse::EX_INT
+use stage2_core::parse::EX_MATCH
+use stage2_core::parse::EX_STRUCT_LIT
+use stage2_core::parse::EX_TRY
+use stage2_core::parse::EX_UNARY
+use stage2_core::parse::EX_VAR
+use stage2_core::parse::EX_WRAP
+use stage2_core::parse::FN_CAP
+use stage2_core::parse::INIT_CAP
+use stage2_core::parse::MATCH_ARM_CAP
+use stage2_core::parse::PARAM_CAP
+use stage2_core::parse::REQ_CAP
+use stage2_core::parse::STMT_CAP
+use stage2_core::parse::ST_ASSIGN
+use stage2_core::parse::ST_BLOCK_END
+use stage2_core::parse::ST_BREAK
+use stage2_core::parse::ST_CALL
+use stage2_core::parse::ST_CONTINUE
+use stage2_core::parse::ST_ELSE
+use stage2_core::parse::ST_FIELD_ASSIGN
+use stage2_core::parse::ST_FIELD_INDEX_ASSIGN
+use stage2_core::parse::ST_FOR_START
+use stage2_core::parse::ST_IF_START
+use stage2_core::parse::ST_INDEX_ASSIGN
+use stage2_core::parse::ST_LET
+use stage2_core::parse::ST_LOOP_START
+use stage2_core::parse::ST_RETURN
+use stage2_core::parse::ST_WHILE_START
+use stage2_core::parse::parse_module
+
+struct EnvBuf {
+    name_ln: [U32; 64],
+    name_h: [U64; 64],
+    lo: [I64; 64],
+    hi: [I64; 64],
+    base_lo: [I64; 64],
+    base_hi: [I64; 64],
+    arr_len: [U32; 64],
+    bit_w: [U32; 64],
+    nz: [Bool; 64],
+    count: U32,
+}
+
+struct SnapBuf {
+    kind: [U32; 12],
+    cond_ex: [U32; 12],
+    saved_cnt: [U32; 12],
+    then_term: [Bool; 12],
+    else_term: [Bool; 12],
+    pre_lo: [I64; 768],
+    pre_hi: [I64; 768],
+    pre_nz: [Bool; 768],
+    alt_lo: [I64; 768],
+    alt_hi: [I64; 768],
+    alt_nz: [Bool; 768],
+    depth: U32,
+}
+
+struct OblBuf {
+    kind: [U32; 64],
+    line: [U32; 64],
+    col: [U32; 64],
+    status: [U32; 64],
+    detail: [U32; 64],
+    count: U32,
+    proved: U32,
+    refuted: U32,
+    unknown: U32,
+    vacuous: Bool,
+    cex_kind: U32,
+    cex_val: I64,
+}
+
+const VAR_CAP: U32 = 64
+
+const OBL_CAP: U32 = 64
+
+const BLK_CAP: U32 = 12
+
+const H_BOOL: U64 = 150293526
+
+const H_U64: U64 = 1465811
+
+const H_RESULT: U64 = 4428066864801
+
+const H_WRAP_ADD: U64 = 79365373514378304
+
+const H_WRAP_SUB: U64 = 79365373514689427
+
+const H_WRAP_MUL: U64 = 79365373514586471
+
+const H_AS_U8_WRAP: U64 = 701827884214443493
+
+const H_AS_U16_WRAP: U64 = 2011538506550483542
+
+const H_AS_U32_WRAP: U64 = 2011548460058813500
+
+const H_AS_U64_WRAP: U64 = 2011563698957225645
+
+const H_AS_I8_WRAP: U64 = 701767237256712121
+
+const H_AS_I16_WRAP: U64 = 2003593755087673810
+
+const H_AS_I32_WRAP: U64 = 2003603708596003768
+
+const H_AS_I64_WRAP: U64 = 2003618947494415913
+
+const H_TRY_U8: U64 = 4509067455199
+
+const H_TRY_U16: U64 = 590687836630206
+
+const H_TRY_U32: U64 = 590687836630464
+
+const H_TRY_U64: U64 = 590687836630859
+
+const H_TRY_I8: U64 = 4509067453627
+
+const H_TRY_I16: U64 = 590687836424274
+
+const H_TRY_I32: U64 = 590687836424532
+
+const H_TRY_I64: U64 = 590687836424927
+
+const DTL_PROVED: U32 = 0
+
+const DTL_DIV_ZERO: U32 = 1
+
+const DTL_SHIFT_OOB: U32 = 2
+
+const DTL_INDEX_OOB: U32 = 3
+
+const DTL_INDEX_UNKNOWN: U32 = 4
+
+const DTL_VACUOUS: U32 = 5
+
+const DTL_ENSURES_FAIL: U32 = 6
+
+const CEX_NONE: U32 = 0
+
+const CEX_DIV_ZERO: U32 = 1
+
+const CEX_SHIFT_OOB: U32 = 2
+
+const CEX_INDEX_OOB: U32 = 3
+
+const CEX_VACUOUS: U32 = 4
+
+const CEX_ENSURES: U32 = 5
+
+const WK_BOUNDS: U32 = 0
+
+const WK_DIV_ZERO: U32 = 1
+
+const WK_SHIFT_RANGE: U32 = 2
+
+const WK_ENSURES: U32 = 3
+
+const WK_VACUOUS: U32 = 4
+
+const BK_IF_THEN: U32 = 1
+
+const BK_IF_ELSE: U32 = 2
+
+const BK_LOOP: U32 = 3
+
+fn env_new() -> EnvBuf ! {} {
+    EnvBuf { name_ln: [0; 64], name_h: [0; 64], lo: [0; 64], hi: [0; 64], base_lo: [0; 64], base_hi: [0; 64], arr_len: [0; 64], bit_w: [64; 64], nz: [false; 64], count: 0 }
+}
+
+fn snap_new() -> SnapBuf ! {} {
+    SnapBuf { kind: [0; 12], cond_ex: [0; 12], saved_cnt: [0; 12], then_term: [false; 12], else_term: [false; 12], pre_lo: [0; 768], pre_hi: [0; 768], pre_nz: [false; 768], alt_lo: [0; 768], alt_hi: [0; 768], alt_nz: [false; 768], depth: 0 }
+}
+
+fn obl_new() -> OblBuf ! {} {
+    OblBuf { kind: [0; 64], line: [0; 64], col: [0; 64], status: [0; 64], detail: [0; 64], count: 0, proved: 0, refuted: 0, unknown: 0, vacuous: false, cex_kind: CEX_NONE, cex_val: 0 }
+}
+
+fn out_put(o: &mut OutBuf, b: U8) -> Unit ! {} {
+    if o.len < OUT_CAP {
+        let i: U32 = o.len
+        o.bytes[i] = b
+        o.len = wrap_add(i, 1)
+    } else {
+        o.overflow = true
+    }
+}
+
+fn out_u64_le(o: &mut OutBuf, v: U64, n: U32) -> Unit ! {} {
+    let i: U32 = 0
+    while i < n && i < 8 {
+        let sh: U64 = wrap_mul(i, 8)
+        let b: U8 = as_u8_wrap(v >> sh)
+        out_put(o, b)
+        i = wrap_add(i, 1)
+    }
+}
+
+fn out_u32_dec(o: &mut OutBuf, v: U32) -> Unit ! {} {
+    if v == 0 {
+        out_put(o, 48)
+        return
+    }
+    let tmp: [U8; 10] = [0; 10]
+    let n: U32 = 0
+    let cur: U32 = v
+    while cur > 0 && n < 10 {
+        let d: U32 = cur % 10
+        tmp[n] = as_u8_wrap(wrap_add(d, 48))
+        n = wrap_add(n, 1)
+        cur = cur / 10
+    }
+    while n > 0 {
+        n = wrap_sub(n, 1)
+        out_put(o, tmp[n])
+    }
+}
+
+fn out_i64_dec(o: &mut OutBuf, v: I64) -> Unit ! {} {
+    if v == 0 {
+        out_put(o, 48)
+        return
+    }
+    let mag: U64 = 0
+    if v < 0 {
+        out_put(o, 45)
+        let uv: U64 = as_u64_wrap(v)
+        mag = wrap_sub(0, uv)
+    } else {
+        mag = as_u64_wrap(v)
+    }
+    let tmp: [U8; 20] = [0; 20]
+    let n: U32 = 0
+    while mag > 0 && n < 20 {
+        let d: U64 = mag % 10
+        tmp[n] = as_u8_wrap(wrap_add(d, 48))
+        n = wrap_add(n, 1)
+        mag = mag / 10
+    }
+    while n > 0 {
+        n = wrap_sub(n, 1)
+        out_put(o, tmp[n])
+    }
+}
+
+fn out_hex_nibble(o: &mut OutBuf, nib: U8) -> Unit ! {} {
+    if nib < 10 {
+        out_put(o, wrap_add(nib, 48))
+    } else {
+        out_put(o, wrap_add(nib, 87))
+    }
+}
+
+fn out_json_escaped_slice(o: &mut OutBuf, s: &SrcBuf, st: U32, ln: U32) -> Unit ! {} {
+    let i: U32 = 0
+    while i < ln {
+        let pos: U32 = wrap_add(st, i)
+        if pos >= s.len || pos >= SRC_CAP {
+            return
+        }
+        let b: U8 = s.bytes[pos]
+        if b == 34 {
+            out_put(o, 92)
+            out_put(o, 34)
+        } else {
+            if b == 92 {
+                out_put(o, 92)
+                out_put(o, 92)
+            } else {
+                if b == 10 {
+                    out_put(o, 92)
+                    out_put(o, 110)
+                } else {
+                    if b == 13 {
+                        out_put(o, 92)
+                        out_put(o, 114)
+                    } else {
+                        if b == 9 {
+                            out_put(o, 92)
+                            out_put(o, 116)
+                        } else {
+                            if b < 32 || b == 127 {
+                                out_put(o, 92)
+                                out_put(o, 117)
+                                out_put(o, 48)
+                                out_put(o, 48)
+                                out_hex_nibble(o, b >> 4 & 15)
+                                out_hex_nibble(o, b & 15)
+                            } else {
+                                out_put(o, b)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i = wrap_add(i, 1)
+    }
+}
+
+fn out_bool(o: &mut OutBuf, b: Bool) -> Unit ! {} {
+    if b {
+        out_u64_le(o, 1702195828, 4)
+    } else {
+        out_u64_le(o, 435728179558, 5)
+    }
+}
+
+fn out_verdict(o: &mut OutBuf, v: VerifyVerdict) -> Unit ! {} {
+    let vc: U32 = verdict_code(v)
+    if vc == 0 {
+        out_u64_le(o, 110386941489776, 6)
+        return
+    }
+    if vc == 1 {
+        out_u64_le(o, 28259048531322226, 7)
+        return
+    }
+    if vc == 2 {
+        out_u64_le(o, 31093567915781749, 7)
+        return
+    }
+    if vc == 3 {
+        out_u64_le(o, 8245933071047814773, 8)
+        out_u64_le(o, 6579572, 3)
+        return
+    }
+    out_u64_le(o, 7020101786482601589, 8)
+    out_u64_le(o, 6646882, 3)
+}
+
+fn out_obl_kind(o: &mut OutBuf, wk: U32) -> Unit ! {} {
+    if wk == WK_BOUNDS {
+        out_u64_le(o, 126875187113826, 6)
+        return
+    }
+    if wk == WK_DIV_ZERO {
+        out_u64_le(o, 8030592661817026916, 8)
+        return
+    }
+    if wk == WK_SHIFT_RANGE {
+        out_u64_le(o, 7021779722563053683, 8)
+        out_u64_le(o, 6645614, 3)
+        return
+    }
+    if wk == WK_ENSURES {
+        out_u64_le(o, 32481164592901733, 7)
+        return
+    }
+    out_u64_le(o, 6877970177496146294, 8)
+    out_u64_le(o, 8315178084276987250, 8)
+}
+
+fn out_obl_status(o: &mut OutBuf, st: U32) -> Unit ! {} {
+    if st == 0 {
+        out_u64_le(o, 110386941489776, 6)
+        return
+    }
+    if st == 1 {
+        out_u64_le(o, 28259048531322226, 7)
+        return
+    }
+    out_u64_le(o, 31093567915781749, 7)
+}
+
+fn out_detail(o: &mut OutBuf, dtl: U32) -> Unit ! {} {
+    if dtl == DTL_PROVED {
+        out_u64_le(o, 8025243447939002992, 8)
+        out_u64_le(o, 107, 1)
+        return
+    }
+    if dtl == DTL_DIV_ZERO {
+        out_u64_le(o, 8817900058830072164, 8)
+        out_u64_le(o, 7303781, 3)
+        return
+    }
+    if dtl == DTL_SHIFT_OOB {
+        out_u64_le(o, 8029741614163912819, 8)
+        out_u64_le(o, 98, 1)
+        return
+    }
+    if dtl == DTL_INDEX_OOB {
+        out_u64_le(o, 8029741631326678633, 8)
+        out_u64_le(o, 98, 1)
+        return
+    }
+    if dtl == DTL_INDEX_UNKNOWN {
+        out_u64_le(o, 7308321266017267305, 8)
+        out_u64_le(o, 8606218820622049134, 8)
+        out_u64_le(o, 110, 1)
+        return
+    }
+    if dtl == DTL_VACUOUS {
+        out_u64_le(o, 6877970177496146294, 8)
+        out_u64_le(o, 6648432, 3)
+        return
+    }
+    out_u64_le(o, 6877952598196055653, 8)
+    out_u64_le(o, 110386773320038, 6)
+}
+
+fn out_cex(o: &mut OutBuf, kind: U32, val: I64) -> Unit ! {} {
+    if kind == CEX_NONE {
+        return
+    }
+    if kind == CEX_DIV_ZERO {
+        out_u64_le(o, 8388367031672924516, 8)
+        out_u64_le(o, 263929947502, 5)
+        out_i64_dec(o, val)
+        return
+    }
+    if kind == CEX_SHIFT_OOB {
+        out_u64_le(o, 7599647849750030451, 8)
+        out_u64_le(o, 67566066560628, 6)
+        out_i64_dec(o, val)
+        return
+    }
+    if kind == CEX_INDEX_OOB {
+        out_u64_le(o, 7599647866912796265, 8)
+        out_u64_le(o, 67566066560628, 6)
+        out_i64_dec(o, val)
+        return
+    }
+    if kind == CEX_VACUOUS {
+        out_u64_le(o, 6877970177496146294, 8)
+        out_u64_le(o, 8315178084276987250, 8)
+        return
+    }
+    out_u64_le(o, 6877952598196055653, 8)
+    out_u64_le(o, 110386773320038, 6)
+}
+
+fn emit_err_json(o: &mut OutBuf, stage: U32, code: U32) -> U32 ! {} {
+    o.len = 0
+    o.overflow = false
+    out_u64_le(o, 7020378893159965307, 8)
+    out_u64_le(o, 7957695011148363359, 8)
+    out_u64_le(o, 2480198212358584866, 8)
+    out_u64_le(o, 2462454642678785594, 8)
+    out_u64_le(o, 2466321620830155365, 8)
+    if stage == 1 {
+        out_u64_le(o, 8246765056763127148, 8)
+        out_u64_le(o, 2334382411428688495, 8)
+    } else {
+        if stage == 2 {
+            out_u64_le(o, 7286888404488446320, 8)
+            out_u64_le(o, 7237112117217686130, 8)
+            out_u64_le(o, 8293, 2)
+        } else {
+            out_u64_le(o, 7286888429988964451, 8)
+            out_u64_le(o, 7237112117217686130, 8)
+            out_u64_le(o, 8293, 2)
+        }
+    }
+    out_u32_dec(o, code)
+    out_put(o, 34)
+    out_put(o, 125)
+    if o.overflow {
+        return 1
+    }
+    0
+}
+
+fn line_of_off(s: &SrcBuf, off: U32) -> U32 ! {} {
+    let ln: U32 = 1
+    let lim: U32 = off
+    if lim > s.len {
+        lim = s.len
+    }
+    let i: U32 = 0
+    while i < lim && i < SRC_CAP {
+        if s.bytes[i] == 10 {
+            ln = wrap_add(ln, 1)
+        }
+        i = wrap_add(i, 1)
+    }
+    ln
+}
+
+fn col_of_off(s: &SrcBuf, off: U32) -> U32 ! {} {
+    let col: U32 = 1
+    let lim: U32 = off
+    if lim > s.len {
+        lim = s.len
+    }
+    let i: U32 = 0
+    while i < lim && i < SRC_CAP {
+        if s.bytes[i] == 10 {
+            col = 1
+        } else {
+            col = wrap_add(col, 1)
+        }
+        i = wrap_add(i, 1)
+    }
+    col
+}
+
+fn scalar_iv(ty_ln: U32, ty_h: U64) -> Interval ! {} {
+    if ty_ln == 0 {
+        return iv_top()
+    }
+    if ty_ln == 4 && ty_h == H_BOOL {
+        return iv_from_width(IntWidth::Bool)
+    }
+    if ty_ln == 3 && ty_h == H_U64 {
+        return iv_from_width(IntWidth::U64)
+    }
+    let sc: U32 = scalar_ty_code(ty_ln, ty_h)
+    if sc == 1 {
+        return iv_from_width(IntWidth::U8)
+    }
+    if sc == 2 {
+        return iv_from_width(IntWidth::U16)
+    }
+    if sc == 3 {
+        return iv_from_width(IntWidth::U32)
+    }
+    if sc == 4 {
+        return iv_from_width(IntWidth::I8)
+    }
+    if sc == 5 {
+        return iv_from_width(IntWidth::I16)
+    }
+    if sc == 6 {
+        return iv_from_width(IntWidth::I32)
+    }
+    if sc == 7 {
+        return iv_from_width(IntWidth::I64)
+    }
+    iv_top()
+}
+
+fn scalar_bit_width(ty_ln: U32, ty_h: U64) -> U32 ! {} {
+    if ty_ln == 4 && ty_h == H_BOOL {
+        return 1
+    }
+    if ty_ln == 3 && ty_h == H_U64 {
+        return 64
+    }
+    let sc: U32 = scalar_ty_code(ty_ln, ty_h)
+    if sc == 1 || sc == 4 {
+        return 8
+    }
+    if sc == 2 || sc == 5 {
+        return 16
+    }
+    if sc == 3 || sc == 6 {
+        return 32
+    }
+    64
+}
+
+fn env_find(env: &EnvBuf, ln: U32, h: U64) -> U32 ! {} {
+    let i: U32 = 0
+    while i < env.count && i < VAR_CAP {
+        if env.name_ln[i] == ln && env.name_h[i] == h {
+            return i
+        }
+        i = wrap_add(i, 1)
+    }
+    255
+}
+
+fn env_bind(env: &mut EnvBuf, ln: U32, h: U64, iv: Interval, base: Interval, arr_len: U32, bit_w: U32, nz: Bool) -> Unit ! {} {
+    let idx: U32 = env_find(env, ln, h)
+    if idx != 255 {
+        env.lo[idx] = iv.lo
+        env.hi[idx] = iv.hi
+        env.base_lo[idx] = base.lo
+        env.base_hi[idx] = base.hi
+        env.arr_len[idx] = arr_len
+        env.bit_w[idx] = bit_w
+        env.nz[idx] = nz
+        return
+    }
+    if env.count >= VAR_CAP {
+        return
+    }
+    let k: U32 = env.count
+    env.name_ln[k] = ln
+    env.name_h[k] = h
+    env.lo[k] = iv.lo
+    env.hi[k] = iv.hi
+    env.base_lo[k] = base.lo
+    env.base_hi[k] = base.hi
+    env.arr_len[k] = arr_len
+    env.bit_w[k] = bit_w
+    env.nz[k] = nz
+    env.count = wrap_add(k, 1)
+}
+
+fn env_update_iv(env: &mut EnvBuf, idx: U32, iv: Interval, nz: Bool) -> Unit ! {} {
+    if idx >= VAR_CAP {
+        return
+    }
+    env.lo[idx] = iv.lo
+    env.hi[idx] = iv.hi
+    env.nz[idx] = nz
+}
+
+fn env_get_iv(env: &EnvBuf, idx: U32) -> Interval ! {} {
+    if idx >= VAR_CAP {
+        return iv_top()
+    }
+    Interval { lo: env.lo[idx], hi: env.hi[idx] }
+}
+
+fn snap_save_pre(sn: &mut SnapBuf, d: U32, env: &EnvBuf) -> Unit ! {} {
+    if d >= BLK_CAP {
+        return
+    }
+    let base: U32 = wrap_mul(d, VAR_CAP)
+    let i: U32 = 0
+    while i < VAR_CAP {
+        let k: U32 = wrap_add(base, i)
+        sn.pre_lo[k] = env.lo[i]
+        sn.pre_hi[k] = env.hi[i]
+        sn.pre_nz[k] = env.nz[i]
+        i = wrap_add(i, 1)
+    }
+}
+
+fn snap_save_alt(sn: &mut SnapBuf, d: U32, env: &EnvBuf) -> Unit ! {} {
+    if d >= BLK_CAP {
+        return
+    }
+    let base: U32 = wrap_mul(d, VAR_CAP)
+    let i: U32 = 0
+    while i < VAR_CAP {
+        let k: U32 = wrap_add(base, i)
+        sn.alt_lo[k] = env.lo[i]
+        sn.alt_hi[k] = env.hi[i]
+        sn.alt_nz[k] = env.nz[i]
+        i = wrap_add(i, 1)
+    }
+}
+
+fn snap_restore_alt(sn: &SnapBuf, d: U32, env: &mut EnvBuf) -> Unit ! {} {
+    if d >= BLK_CAP {
+        return
+    }
+    let base: U32 = wrap_mul(d, VAR_CAP)
+    let i: U32 = 0
+    while i < VAR_CAP {
+        let k: U32 = wrap_add(base, i)
+        env.lo[i] = sn.alt_lo[k]
+        env.hi[i] = sn.alt_hi[k]
+        env.nz[i] = sn.alt_nz[k]
+        i = wrap_add(i, 1)
+    }
+}
+
+fn snap_restore_pre(sn: &SnapBuf, d: U32, env: &mut EnvBuf) -> Unit ! {} {
+    if d >= BLK_CAP {
+        return
+    }
+    let base: U32 = wrap_mul(d, VAR_CAP)
+    let i: U32 = 0
+    while i < VAR_CAP {
+        let k: U32 = wrap_add(base, i)
+        env.lo[i] = sn.pre_lo[k]
+        env.hi[i] = sn.pre_hi[k]
+        env.nz[i] = sn.pre_nz[k]
+        i = wrap_add(i, 1)
+    }
+}
+
+fn snap_join_alt_into_env(sn: &SnapBuf, d: U32, env: &mut EnvBuf, cnt: U32) -> Unit ! {} {
+    if d >= BLK_CAP {
+        return
+    }
+    let base: U32 = wrap_mul(d, VAR_CAP)
+    let lim: U32 = cnt
+    if lim > VAR_CAP {
+        lim = VAR_CAP
+    }
+    let i: U32 = 0
+    while i < lim {
+        let k: U32 = wrap_add(base, i)
+        let cur: Interval = Interval { lo: env.lo[i], hi: env.hi[i] }
+        let oth: Interval = Interval { lo: sn.alt_lo[k], hi: sn.alt_hi[k] }
+        let j: Interval = iv_join(cur, oth)
+        env.lo[i] = j.lo
+        env.hi[i] = j.hi
+        env.nz[i] = env.nz[i] && sn.alt_nz[k]
+        i = wrap_add(i, 1)
+    }
+}
+
+fn obl_push(ob: &mut OblBuf, wk: U32, line: U32, col: U32, st: ObligationStatus, dtl: U32, cex_k: U32, cex_v: I64) -> Unit ! {} {
+    let sc: U32 = obligation_status_code(st)
+    if sc == 0 {
+        ob.proved = wrap_add(ob.proved, 1)
+    } else {
+        if sc == 1 {
+            ob.refuted = wrap_add(ob.refuted, 1)
+        } else {
+            ob.unknown = wrap_add(ob.unknown, 1)
+        }
+    }
+    if sc != 0 && ob.cex_kind == CEX_NONE && cex_k != CEX_NONE {
+        ob.cex_kind = cex_k
+        ob.cex_val = cex_v
+    }
+    if ob.count >= OBL_CAP {
+        return
+    }
+    let k: U32 = ob.count
+    ob.kind[k] = wk
+    ob.line[k] = line
+    ob.col[k] = col
+    ob.status[k] = sc
+    ob.detail[k] = dtl
+    ob.count = wrap_add(k, 1)
+}
+
+fn find_const_val(a: &AstBuf, ln: U32, h: U64) -> Interval ! {} {
+    let i: U32 = 0
+    while i < a.cn_count && i < CONST_CAP {
+        if a.cn_name_ln[i] == ln && a.cn_name_h[i] == h {
+            let v: U64 = a.cn_val[i]
+            if a.cn_signed[i] != 0 {
+                let sv: I64 = as_i64_wrap(v)
+                return iv_singleton(sv)
+            }
+            if v > as_u64_wrap(IV_MAX) {
+                return iv_singleton(IV_MAX)
+            }
+            return iv_singleton(as_i64_wrap(v))
+        }
+        i = wrap_add(i, 1)
+    }
+    iv_bottom()
+}
+
+fn find_callee_idx(a: &AstBuf, ln: U32, h: U64) -> U32 ! {} {
+    let i: U32 = 0
+    while i < a.fn_count && i < FN_CAP {
+        if a.fn_name_ln[i] == ln && a.fn_name_h[i] == h {
+            return i
+        }
+        i = wrap_add(i, 1)
+    }
+    4294967295
+}
+
+fn builtin_call_iv(a: &AstBuf, ex_op: U32, ln: U32, h: U64) -> Interval ! {} {
+    if ex_op == 0 {
+        if ln == 8 && (h == H_WRAP_ADD || h == H_WRAP_SUB || h == H_WRAP_MUL) {
+            return iv_top()
+        }
+        if ln == 10 && h == H_AS_U8_WRAP {
+            return iv_from_width(IntWidth::U8)
+        }
+        if ln == 11 && h == H_AS_U16_WRAP {
+            return iv_from_width(IntWidth::U16)
+        }
+        if ln == 11 && (h == H_AS_U32_WRAP || h == H_AS_U64_WRAP) {
+            return iv_from_width(IntWidth::U32)
+        }
+        if ln == 10 && h == H_AS_I8_WRAP {
+            return iv_from_width(IntWidth::I8)
+        }
+        if ln == 11 && h == H_AS_I16_WRAP {
+            return iv_from_width(IntWidth::I16)
+        }
+        if ln == 11 && (h == H_AS_I32_WRAP || h == H_AS_I64_WRAP) {
+            return iv_from_width(IntWidth::I32)
+        }
+        if ln == 6 && h == H_TRY_U8 {
+            return iv_from_width(IntWidth::U8)
+        }
+        if ln == 7 && h == H_TRY_U16 {
+            return iv_from_width(IntWidth::U16)
+        }
+        if ln == 7 && (h == H_TRY_U32 || h == H_TRY_U64) {
+            return iv_from_width(IntWidth::U32)
+        }
+        if ln == 6 && h == H_TRY_I8 {
+            return iv_from_width(IntWidth::I8)
+        }
+        if ln == 7 && h == H_TRY_I16 {
+            return iv_from_width(IntWidth::I16)
+        }
+        if ln == 7 && (h == H_TRY_I32 || h == H_TRY_I64) {
+            return iv_from_width(IntWidth::I32)
+        }
+        let ci: U32 = find_callee_idx(a, ln, h)
+        if ci != 4294967295 {
+            return scalar_iv(a.fn_ret_ty_ln[ci], a.fn_ret_ty_h[ci])
+        }
+    }
+    iv_top()
+}
+
+fn eval_cmp_iv(op: U32, lhs: Interval, rhs: Interval) -> Interval ! {} {
+    if iv_is_empty(lhs) || iv_is_empty(rhs) {
+        return iv_new(0, 1)
+    }
+    if op == TK_EQEQ {
+        if lhs.lo == lhs.hi && rhs.lo == rhs.hi && lhs.lo == rhs.lo {
+            return iv_singleton(1)
+        }
+        if lhs.hi < rhs.lo || lhs.lo > rhs.hi {
+            return iv_singleton(0)
+        }
+        return iv_new(0, 1)
+    }
+    if op == TK_NE {
+        if lhs.lo == lhs.hi && rhs.lo == rhs.hi && lhs.lo == rhs.lo {
+            return iv_singleton(0)
+        }
+        if lhs.hi < rhs.lo || lhs.lo > rhs.hi {
+            return iv_singleton(1)
+        }
+        return iv_new(0, 1)
+    }
+    if op == TK_LT {
+        if lhs.hi < rhs.lo {
+            return iv_singleton(1)
+        }
+        if lhs.lo >= rhs.hi {
+            return iv_singleton(0)
+        }
+        return iv_new(0, 1)
+    }
+    if op == TK_LE {
+        if lhs.hi <= rhs.lo {
+            return iv_singleton(1)
+        }
+        if lhs.lo > rhs.hi {
+            return iv_singleton(0)
+        }
+        return iv_new(0, 1)
+    }
+    if op == TK_GT {
+        if lhs.lo > rhs.hi {
+            return iv_singleton(1)
+        }
+        if lhs.hi <= rhs.lo {
+            return iv_singleton(0)
+        }
+        return iv_new(0, 1)
+    }
+    if op == TK_GE {
+        if lhs.lo >= rhs.hi {
+            return iv_singleton(1)
+        }
+        if lhs.hi < rhs.lo {
+            return iv_singleton(0)
+        }
+        return iv_new(0, 1)
+    }
+    iv_new(0, 1)
+}
+
+fn expr_int_val(a: &AstBuf, ei: U32) -> Interval ! {} {
+    let idx: U32 = ei % EXPR_CAP
+    let v: U64 = a.ex_val[idx]
+    if v > as_u64_wrap(IV_MAX) {
+        return iv_singleton(IV_MAX)
+    }
+    iv_singleton(as_i64_wrap(v))
+}
+
+fn expr_is_nonzero_var(a: &AstBuf, env: &EnvBuf, ei: U32) -> Bool ! {} {
+    let idx: U32 = ei % EXPR_CAP
+    if a.ex_kind[idx] == EX_VAR {
+        let vi: U32 = env_find(env, a.ex_name_ln[idx], a.ex_name_h[idx])
+        if vi != 255 {
+            return env.nz[vi]
+        }
+    }
+    false
+}
+
+fn expr_bit_width(a: &AstBuf, env: &EnvBuf, ei: U32) -> I64 ! {} {
+    let idx: U32 = ei % EXPR_CAP
+    if a.ex_kind[idx] == EX_VAR {
+        let vi: U32 = env_find(env, a.ex_name_ln[idx], a.ex_name_h[idx])
+        if vi != 255 {
+            return as_i64_wrap(env.bit_w[vi])
+        }
+    }
+    64
+}
+
+fn eval_expr_rec(a: &AstBuf, env: &EnvBuf, ob: &mut OblBuf, fn_line: U32, fn_col: U32, ei: U32, depth: U32, emit_obl: Bool) -> Interval ! {} {
+    if depth >= 28 {
+        return iv_top()
+    }
+    let idx: U32 = ei % EXPR_CAP
+    let k: U32 = a.ex_kind[idx]
+    if k == EX_INT {
+        return expr_int_val(a, idx)
+    }
+    if k == EX_BOOL {
+        let bv: I64 = if a.ex_val[idx] != 0 {
+            1
+        } else {
+            0
+        }
+        return iv_singleton(bv)
+    }
+    if k == EX_VAR {
+        let vi: U32 = env_find(env, a.ex_name_ln[idx], a.ex_name_h[idx])
+        if vi != 255 {
+            return env_get_iv(env, vi)
+        }
+        let cv: Interval = find_const_val(a, a.ex_name_ln[idx], a.ex_name_h[idx])
+        if !iv_is_empty(cv) {
+            return cv
+        }
+        return iv_top()
+    }
+    if k == EX_UNARY {
+        let sub: Interval = eval_expr_rec(a, env, ob, fn_line, fn_col, a.ex_lhs[idx], wrap_add(depth, 1), emit_obl)
+        let uo: U32 = a.ex_op[idx]
+        if uo == TK_MINUS {
+            return iv_neg(sub)
+        }
+        if uo == TK_BANG {
+            if sub.lo == 1 && sub.hi == 1 {
+                return iv_singleton(0)
+            }
+            if sub.lo == 0 && sub.hi == 0 {
+                return iv_singleton(1)
+            }
+            return iv_new(0, 1)
+        }
+        if uo == TK_TILDE {
+            return iv_top()
+        }
+        return sub
+    }
+    if k == EX_BIN {
+        let op: U32 = a.ex_op[idx]
+        let l: Interval = eval_expr_rec(a, env, ob, fn_line, fn_col, a.ex_lhs[idx], wrap_add(depth, 1), emit_obl)
+        let r: Interval = eval_expr_rec(a, env, ob, fn_line, fn_col, a.ex_rhs[idx], wrap_add(depth, 1), emit_obl)
+        if op == TK_PLUS {
+            return iv_add(l, r)
+        }
+        if op == TK_MINUS {
+            return iv_sub(l, r)
+        }
+        if op == TK_STAR {
+            return iv_mul(l, r)
+        }
+        if op == TK_SLASH || op == TK_PERCENT {
+            if emit_obl {
+                let st: ObligationStatus = check_div_obligation(r)
+                if obligation_status_code(st) != 0 && expr_is_nonzero_var(a, env, a.ex_rhs[idx]) {
+                    st = ObligationStatus::Proved
+                }
+                let dtl: U32 = DTL_PROVED
+                let ck: U32 = CEX_NONE
+                let cv: I64 = 0
+                if obligation_status_code(st) != 0 {
+                    dtl = DTL_DIV_ZERO
+                    let fp: FalsifyProbe = falsify_div_zero(r)
+                    if fp.triggered {
+                        ck = CEX_DIV_ZERO
+                        cv = fp.val_a
+                    }
+                }
+                obl_push(ob, WK_DIV_ZERO, fn_line, fn_col, st, dtl, ck, cv)
+            }
+            return iv_top()
+        }
+        if op == TK_SHL || op == TK_SHR {
+            let bw: I64 = expr_bit_width(a, env, a.ex_lhs[idx])
+            if emit_obl {
+                let st: ObligationStatus = check_shift_obligation(r, bw)
+                let dtl: U32 = DTL_PROVED
+                let ck: U32 = CEX_NONE
+                let cv: I64 = 0
+                if obligation_status_code(st) != 0 {
+                    dtl = DTL_SHIFT_OOB
+                    let fp: FalsifyProbe = falsify_shift_oob(r, bw)
+                    if fp.triggered {
+                        ck = CEX_SHIFT_OOB
+                        cv = fp.val_a
+                    }
+                }
+                obl_push(ob, WK_SHIFT_RANGE, fn_line, fn_col, st, dtl, ck, cv)
+            }
+            return iv_top()
+        }
+        if op == TK_EQEQ || op == TK_NE || op == TK_LT || op == TK_LE || op == TK_GT || op == TK_GE {
+            return eval_cmp_iv(op, l, r)
+        }
+        if op == TK_ANDAND {
+            if l.lo == 0 && l.hi == 0 || r.lo == 0 && r.hi == 0 {
+                return iv_singleton(0)
+            }
+            if l.lo == 1 && l.hi == 1 && r.lo == 1 && r.hi == 1 {
+                return iv_singleton(1)
+            }
+            return iv_new(0, 1)
+        }
+        if op == TK_OROR {
+            if l.lo == 1 && l.hi == 1 || r.lo == 1 && r.hi == 1 {
+                return iv_singleton(1)
+            }
+            if l.lo == 0 && l.hi == 0 && r.lo == 0 && r.hi == 0 {
+                return iv_singleton(0)
+            }
+            return iv_new(0, 1)
+        }
+        if op == TK_AMP {
+            if r.lo >= 0 && r.hi >= 0 {
+                return iv_new(0, r.hi)
+            }
+            if l.lo >= 0 && l.hi >= 0 {
+                return iv_new(0, l.hi)
+            }
+            return iv_top()
+        }
+        if op == TK_PIPE || op == TK_CARET {
+            return iv_top()
+        }
+        return iv_top()
+    }
+    if k == EX_INDEX {
+        let _base_iv = eval_expr_rec(a, env, ob, fn_line, fn_col, a.ex_lhs[idx], wrap_add(depth, 1), emit_obl)
+        let idx_iv: Interval = eval_expr_rec(a, env, ob, fn_line, fn_col, a.ex_rhs[idx], wrap_add(depth, 1), emit_obl)
+        if emit_obl {
+            let b_idx: U32 = a.ex_lhs[idx] % EXPR_CAP
+            let alen: U32 = 0
+            if a.ex_kind[b_idx] == EX_VAR {
+                let vi: U32 = env_find(env, a.ex_name_ln[b_idx], a.ex_name_h[b_idx])
+                if vi != 255 {
+                    alen = env.arr_len[vi]
+                }
+            }
+            if alen > 0 {
+                let len64: I64 = as_i64_wrap(alen)
+                let st: ObligationStatus = check_index_obligation(idx_iv, len64)
+                let dtl: U32 = DTL_PROVED
+                let ck: U32 = CEX_NONE
+                let cv: I64 = 0
+                if obligation_status_code(st) != 0 {
+                    dtl = DTL_INDEX_OOB
+                    let fp: FalsifyProbe = falsify_index_oob(idx_iv, len64)
+                    if fp.triggered {
+                        ck = CEX_INDEX_OOB
+                        cv = fp.val_a
+                    }
+                }
+                obl_push(ob, WK_BOUNDS, fn_line, fn_col, st, dtl, ck, cv)
+            } else {
+                obl_push(ob, WK_BOUNDS, fn_line, fn_col, ObligationStatus::Unknown, DTL_INDEX_UNKNOWN, CEX_NONE, 0)
+            }
+        }
+        return iv_top()
+    }
+    if k == EX_CALL {
+        let ca_st: U32 = a.ex_lhs[idx]
+        let ac: U32 = a.ex_argc[idx]
+        let ai: U32 = 0
+        while ai < ac {
+            let slot: U32 = wrap_add(ca_st, ai) % CALL_ARG_CAP
+            let _arg = eval_expr_rec(a, env, ob, fn_line, fn_col, a.ca_expr[slot], wrap_add(depth, 1), emit_obl)
+            ai = wrap_add(ai, 1)
+        }
+        return builtin_call_iv(a, a.ex_op[idx], a.ex_name_ln[idx], a.ex_name_h[idx])
+    }
+    if k == EX_IF {
+        let _c = eval_expr_rec(a, env, ob, fn_line, fn_col, a.ex_lhs[idx], wrap_add(depth, 1), emit_obl)
+        let t_iv: Interval = eval_expr_rec(a, env, ob, fn_line, fn_col, a.ex_rhs[idx], wrap_add(depth, 1), emit_obl)
+        let e_iv: Interval = eval_expr_rec(a, env, ob, fn_line, fn_col, a.ex_argc[idx], wrap_add(depth, 1), emit_obl)
+        return iv_join(t_iv, e_iv)
+    }
+    if k == EX_MATCH {
+        let arm_st: U32 = a.ex_rhs[idx]
+        let ac: U32 = a.ex_argc[idx]
+        let res_iv: Interval = iv_bottom()
+        let ai: U32 = 0
+        while ai < ac {
+            let slot: U32 = wrap_add(arm_st, ai) % MATCH_ARM_CAP
+            let a_iv: Interval = eval_expr_rec(a, env, ob, fn_line, fn_col, a.ma_expr[slot], wrap_add(depth, 1), emit_obl)
+            res_iv = iv_join(res_iv, a_iv)
+            ai = wrap_add(ai, 1)
+        }
+        if iv_is_empty(res_iv) {
+            return iv_top()
+        }
+        return res_iv
+    }
+    if k == EX_FIELD || k == EX_BORROW || k == EX_WRAP || k == EX_TRY {
+        let _sub = eval_expr_rec(a, env, ob, fn_line, fn_col, a.ex_lhs[idx], wrap_add(depth, 1), emit_obl)
+        return iv_top()
+    }
+    if k == EX_STRUCT_LIT {
+        let si_st: U32 = a.ex_lhs[idx]
+        let sc: U32 = a.ex_argc[idx]
+        let i: U32 = 0
+        while i < sc {
+            let slot: U32 = wrap_add(si_st, i) % INIT_CAP
+            let _fv = eval_expr_rec(a, env, ob, fn_line, fn_col, a.si_expr[slot], wrap_add(depth, 1), emit_obl)
+            i = wrap_add(i, 1)
+        }
+        return iv_top()
+    }
+    if k == EX_ARR_REPEAT {
+        let _v = eval_expr_rec(a, env, ob, fn_line, fn_col, a.ex_lhs[idx], wrap_add(depth, 1), emit_obl)
+        return iv_top()
+    }
+    if k == EX_ARR_LIT {
+        let ca_st: U32 = a.ex_lhs[idx]
+        let ac: U32 = a.ex_argc[idx]
+        let i: U32 = 0
+        while i < ac {
+            let slot: U32 = wrap_add(ca_st, i) % CALL_ARG_CAP
+            let _ev = eval_expr_rec(a, env, ob, fn_line, fn_col, a.ca_expr[slot], wrap_add(depth, 1), emit_obl)
+            i = wrap_add(i, 1)
+        }
+        return iv_top()
+    }
+    iv_top()
+}
+
+fn flip_cmp_op(op: U32) -> U32 ! {} {
+    if op == TK_LT {
+        return TK_GT
+    }
+    if op == TK_LE {
+        return TK_GE
+    }
+    if op == TK_GT {
+        return TK_LT
+    }
+    if op == TK_GE {
+        return TK_LE
+    }
+    op
+}
+
+fn negate_cmp_op(op: U32) -> U32 ! {} {
+    if op == TK_EQEQ {
+        return TK_NE
+    }
+    if op == TK_NE {
+        return TK_EQEQ
+    }
+    if op == TK_LT {
+        return TK_GE
+    }
+    if op == TK_LE {
+        return TK_GT
+    }
+    if op == TK_GT {
+        return TK_LE
+    }
+    if op == TK_GE {
+        return TK_LT
+    }
+    0
+}
+
+fn apply_var_cmp(env: &mut EnvBuf, vi: U32, op: U32, bound: I64) -> Bool ! {} {
+    let cur: Interval = env_get_iv(env, vi)
+    let nz: Bool = env.nz[vi]
+    let next: Interval = cur
+    if op == TK_EQEQ {
+        next = iv_refine_eq(cur, bound)
+        if bound != 0 {
+            nz = true
+        } else {
+            nz = false
+        }
+    } else {
+        if op == TK_NE {
+            next = iv_refine_ne(cur, bound)
+            if bound == 0 {
+                nz = true
+            }
+        } else {
+            if op == TK_LT {
+                next = iv_refine_lt(cur, bound)
+                if bound <= 0 {
+                    nz = true
+                }
+            } else {
+                if op == TK_LE {
+                    next = iv_refine_le(cur, bound)
+                    if bound < 0 {
+                        nz = true
+                    }
+                } else {
+                    if op == TK_GT {
+                        next = iv_refine_gt(cur, bound)
+                        if bound >= 0 {
+                            nz = true
+                        }
+                    } else {
+                        if op == TK_GE {
+                            next = iv_refine_ge(cur, bound)
+                            if bound > 0 {
+                                nz = true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    env_update_iv(env, vi, next, nz)
+    iv_is_empty(next)
+}
+
+fn refine_env_rec(a: &AstBuf, env: &mut EnvBuf, ei: U32, negated: Bool, depth: U32) -> Bool ! {} {
+    if depth >= 16 {
+        return false
+    }
+    let idx: U32 = ei % EXPR_CAP
+    let k: U32 = a.ex_kind[idx]
+    if k == EX_UNARY && a.ex_op[idx] == TK_BANG {
+        return refine_env_rec(a, env, a.ex_lhs[idx], !negated, wrap_add(depth, 1))
+    }
+    if k == EX_BIN {
+        let op: U32 = a.ex_op[idx]
+        if op == TK_ANDAND && !negated || op == TK_OROR && negated {
+            let v1: Bool = refine_env_rec(a, env, a.ex_lhs[idx], negated, wrap_add(depth, 1))
+            let v2: Bool = refine_env_rec(a, env, a.ex_rhs[idx], negated, wrap_add(depth, 1))
+            return v1 || v2
+        }
+        let eff_op: U32 = if negated {
+            negate_cmp_op(op)
+        } else {
+            op
+        }
+        if eff_op == 0 {
+            return false
+        }
+        if eff_op == TK_EQEQ || eff_op == TK_NE || eff_op == TK_LT || eff_op == TK_LE || eff_op == TK_GT || eff_op == TK_GE {
+            let l_idx: U32 = a.ex_lhs[idx] % EXPR_CAP
+            let r_idx: U32 = a.ex_rhs[idx] % EXPR_CAP
+            let dummy: OblBuf = obl_new()
+            if a.ex_kind[l_idx] == EX_VAR {
+                let vi: U32 = env_find(env, a.ex_name_ln[l_idx], a.ex_name_h[l_idx])
+                if vi != 255 {
+                    let r_iv: Interval = eval_expr_rec(a, env, &mut dummy, 1, 1, r_idx, 0, false)
+                    if r_iv.lo == r_iv.hi {
+                        return apply_var_cmp(env, vi, eff_op, r_iv.lo)
+                    }
+                }
+            }
+            if a.ex_kind[r_idx] == EX_VAR {
+                let vi: U32 = env_find(env, a.ex_name_ln[r_idx], a.ex_name_h[r_idx])
+                if vi != 255 {
+                    let l_iv: Interval = eval_expr_rec(a, env, &mut dummy, 1, 1, l_idx, 0, false)
+                    if l_iv.lo == l_iv.hi {
+                        return apply_var_cmp(env, vi, flip_cmp_op(eff_op), l_iv.lo)
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn widen_loop_body(a: &AstBuf, env: &mut EnvBuf, start_s: U32, end_s: U32) -> Unit ! {} {
+    let depth: U32 = 1
+    let si: U32 = wrap_add(start_s, 1)
+    while si < end_s && si < STMT_CAP && depth > 0 {
+        let sk: U32 = a.st_kind[si]
+        if sk == ST_IF_START || sk == ST_WHILE_START || sk == ST_FOR_START || sk == ST_LOOP_START {
+            depth = wrap_add(depth, 1)
+        } else {
+            if sk == ST_BLOCK_END {
+                depth = wrap_sub(depth, 1)
+            } else {
+                if sk == ST_ASSIGN {
+                    let vi: U32 = env_find(env, a.st_name_ln[si], a.st_name_h[si])
+                    if vi != 255 {
+                        let base: Interval = Interval { lo: env.base_lo[vi], hi: env.base_hi[vi] }
+                        env_update_iv(env, vi, base, false)
+                    }
+                }
+            }
+        }
+        si = wrap_add(si, 1)
+    }
+}
+
+fn stmt_arr_len_hint(a: &AstBuf, si: U32) -> U32 ! {} {
+    if a.st_arr_len[si] > 0 {
+        return a.st_arr_len[si]
+    }
+    let ei: U32 = a.st_expr[si] % EXPR_CAP
+    if a.ex_kind[ei] == EX_ARR_REPEAT {
+        return as_u32_wrap(a.ex_val[ei])
+    }
+    if a.ex_kind[ei] == EX_ARR_LIT {
+        return a.ex_argc[ei]
+    }
+    0
+}
+
+fn analyze_function(src: &SrcBuf, a: &AstBuf, fi: U32, ob: &mut OblBuf, ret_iv_out: &mut Interval) -> Unit ! {} {
+    let env: EnvBuf = env_new()
+    let sn: SnapBuf = snap_new()
+    let fn_line: U32 = line_of_off(src, a.fn_name_st[fi])
+    let fn_col: U32 = col_of_off(src, a.fn_name_st[fi])
+    let p_st: U32 = a.fn_p_st[fi]
+    let p_cnt: U32 = a.fn_p_cnt[fi]
+    let pi: U32 = 0
+    while pi < p_cnt {
+        let gp: U32 = wrap_add(p_st, pi) % PARAM_CAP
+        let iv: Interval = scalar_iv(a.p_ty_ln[gp], a.p_ty_h[gp])
+        let bw: U32 = scalar_bit_width(a.p_ty_ln[gp], a.p_ty_h[gp])
+        env_bind(&mut env, a.p_name_ln[gp], a.p_name_h[gp], iv, iv, a.p_arr_len[gp], bw, false)
+        pi = wrap_add(pi, 1)
+    }
+    let r_st: U32 = a.fn_req_st[fi]
+    let r_cnt: U32 = a.fn_req_cnt[fi]
+    let ri: U32 = 0
+    while ri < r_cnt {
+        let gr: U32 = wrap_add(r_st, ri) % REQ_CAP
+        if !a.req_is_ensures[gr] {
+            let empty_now: Bool = refine_env_rec(a, &mut env, a.req_cond[gr], false, 0)
+            let pre_check: Interval = if empty_now {
+                iv_bottom()
+            } else {
+                iv_top()
+            }
+            if check_contract_vacuity(pre_check, true) {
+                ob.vacuous = true
+                obl_push(ob, WK_VACUOUS, fn_line, fn_col, ObligationStatus::Refuted, DTL_VACUOUS, CEX_VACUOUS, 0)
+            }
+        }
+        ri = wrap_add(ri, 1)
+    }
+    let ret_iv: Interval = iv_bottom()
+    let terminated: Bool = false
+    let s_st: U32 = a.fn_s_st[fi]
+    let s_cnt: U32 = a.fn_s_cnt[fi]
+    let s_end: U32 = wrap_add(s_st, s_cnt)
+    let si: U32 = s_st
+    while si < s_end && si < STMT_CAP {
+        let sk: U32 = a.st_kind[si]
+        if sk == ST_LET {
+            let rhs_iv: Interval = eval_expr_rec(a, &env, ob, fn_line, fn_col, a.st_expr[si], 0, !terminated)
+            let base_iv: Interval = scalar_iv(a.st_ty_ln[si], a.st_ty_h[si])
+            let bw: U32 = scalar_bit_width(a.st_ty_ln[si], a.st_ty_h[si])
+            let bound_iv: Interval = rhs_iv
+            if a.st_ty_ln[si] > 0 && iv_is_empty(bound_iv) {
+                bound_iv = base_iv
+            }
+            let alen: U32 = stmt_arr_len_hint(a, si)
+            let nz: Bool = !iv_is_empty(bound_iv) && (bound_iv.lo > 0 || bound_iv.hi < 0)
+            env_bind(&mut env, a.st_name_ln[si], a.st_name_h[si], bound_iv, base_iv, alen, bw, nz)
+        } else {
+            if sk == ST_ASSIGN {
+                let rhs_iv: Interval = eval_expr_rec(a, &env, ob, fn_line, fn_col, a.st_expr[si], 0, !terminated)
+                let vi: U32 = env_find(&env, a.st_name_ln[si], a.st_name_h[si])
+                if vi != 255 {
+                    let nz: Bool = !iv_is_empty(rhs_iv) && (rhs_iv.lo > 0 || rhs_iv.hi < 0)
+                    env_update_iv(&mut env, vi, rhs_iv, nz)
+                }
+            } else {
+                if sk == ST_RETURN {
+                    if a.st_arr_len[si] == 0 {
+                        let rv: Interval = eval_expr_rec(a, &env, ob, fn_line, fn_col, a.st_expr[si], 0, !terminated)
+                        if !terminated {
+                            ret_iv = iv_join(ret_iv, rv)
+                        }
+                    }
+                    terminated = true
+                } else {
+                    if sk == ST_CALL {
+                        let _cv = eval_expr_rec(a, &env, ob, fn_line, fn_col, a.st_expr[si], 0, !terminated)
+                    } else {
+                        if sk == ST_INDEX_ASSIGN {
+                            let idx_iv: Interval = eval_expr_rec(a, &env, ob, fn_line, fn_col, a.st_expr[si], 0, !terminated)
+                            let _rv = eval_expr_rec(a, &env, ob, fn_line, fn_col, a.st_expr2[si], 0, !terminated)
+                            if !terminated {
+                                let vi: U32 = env_find(&env, a.st_name_ln[si], a.st_name_h[si])
+                                if vi != 255 && env.arr_len[vi] > 0 {
+                                    let len64: I64 = as_i64_wrap(env.arr_len[vi])
+                                    let st: ObligationStatus = check_index_obligation(idx_iv, len64)
+                                    let dtl: U32 = DTL_PROVED
+                                    let ck: U32 = CEX_NONE
+                                    let cv: I64 = 0
+                                    if obligation_status_code(st) != 0 {
+                                        dtl = DTL_INDEX_OOB
+                                        let fp: FalsifyProbe = falsify_index_oob(idx_iv, len64)
+                                        if fp.triggered {
+                                            ck = CEX_INDEX_OOB
+                                            cv = fp.val_a
+                                        }
+                                    }
+                                    obl_push(ob, WK_BOUNDS, fn_line, fn_col, st, dtl, ck, cv)
+                                }
+                            }
+                        } else {
+                            if sk == ST_FIELD_ASSIGN {
+                                let _rv = eval_expr_rec(a, &env, ob, fn_line, fn_col, a.st_expr[si], 0, !terminated)
+                            } else {
+                                if sk == ST_FIELD_INDEX_ASSIGN {
+                                    let _iv = eval_expr_rec(a, &env, ob, fn_line, fn_col, a.st_expr[si], 0, !terminated)
+                                    let _rv = eval_expr_rec(a, &env, ob, fn_line, fn_col, a.st_expr2[si], 0, !terminated)
+                                } else {
+                                    if sk == ST_IF_START {
+                                        let _cv = eval_expr_rec(a, &env, ob, fn_line, fn_col, a.st_expr[si], 0, !terminated)
+                                        if sn.depth < BLK_CAP {
+                                            let d: U32 = sn.depth
+                                            sn.kind[d] = BK_IF_THEN
+                                            sn.cond_ex[d] = a.st_expr[si]
+                                            sn.saved_cnt[d] = env.count
+                                            sn.then_term[d] = terminated
+                                            sn.else_term[d] = terminated
+                                            snap_save_pre(&mut sn, d, &env)
+                                            snap_save_alt(&mut sn, d, &env)
+                                            let _neg_empty = refine_env_rec(a, &mut env, a.st_expr[si], true, 0)
+                                            snap_save_alt(&mut sn, d, &env)
+                                            snap_restore_pre(&sn, d, &mut env)
+                                            let _pos_empty = refine_env_rec(a, &mut env, a.st_expr[si], false, 0)
+                                            sn.depth = wrap_add(d, 1)
+                                        }
+                                    } else {
+                                        if sk == ST_ELSE {
+                                            if sn.depth > 0 {
+                                                let d: U32 = wrap_sub(sn.depth, 1)
+                                                sn.kind[d] = BK_IF_ELSE
+                                                let saved_then_term: Bool = terminated
+                                                let orig_term: Bool = sn.else_term[d]
+                                                let tmp_lo: [I64; 64] = [0; 64]
+                                                let tmp_hi: [I64; 64] = [0; 64]
+                                                let tmp_nz: [Bool; 64] = [false; 64]
+                                                let ti: U32 = 0
+                                                while ti < VAR_CAP {
+                                                    tmp_lo[ti] = env.lo[ti]
+                                                    tmp_hi[ti] = env.hi[ti]
+                                                    tmp_nz[ti] = env.nz[ti]
+                                                    ti = wrap_add(ti, 1)
+                                                }
+                                                snap_restore_alt(&sn, d, &mut env)
+                                                let base: U32 = wrap_mul(d, VAR_CAP)
+                                                ti = 0
+                                                while ti < VAR_CAP {
+                                                    let idx_s: U32 = wrap_add(base, ti)
+                                                    sn.alt_lo[idx_s] = tmp_lo[ti]
+                                                    sn.alt_hi[idx_s] = tmp_hi[ti]
+                                                    sn.alt_nz[idx_s] = tmp_nz[ti]
+                                                    ti = wrap_add(ti, 1)
+                                                }
+                                                sn.then_term[d] = saved_then_term
+                                                terminated = orig_term
+                                                env.count = sn.saved_cnt[d]
+                                            }
+                                        } else {
+                                            if sk == ST_WHILE_START || sk == ST_FOR_START || sk == ST_LOOP_START {
+                                                widen_loop_body(a, &mut env, si, s_end)
+                                                if sn.depth < BLK_CAP {
+                                                    let d: U32 = sn.depth
+                                                    sn.kind[d] = BK_LOOP
+                                                    sn.saved_cnt[d] = env.count
+                                                    sn.then_term[d] = terminated
+                                                    snap_save_pre(&mut sn, d, &env)
+                                                    sn.depth = wrap_add(d, 1)
+                                                }
+                                                if sk == ST_WHILE_START {
+                                                    let _cv = eval_expr_rec(a, &env, ob, fn_line, fn_col, a.st_expr[si], 0, !terminated)
+                                                    let _ref = refine_env_rec(a, &mut env, a.st_expr[si], false, 0)
+                                                } else {
+                                                    if sk == ST_FOR_START {
+                                                        let lo_iv: Interval = eval_expr_rec(a, &env, ob, fn_line, fn_col, a.st_expr[si], 0, !terminated)
+                                                        let hi_iv: Interval = eval_expr_rec(a, &env, ob, fn_line, fn_col, a.st_expr2[si], 0, !terminated)
+                                                        let range_hi: I64 = if hi_iv.hi > IV_MIN {
+                                                            wrap_sub(hi_iv.hi, 1)
+                                                        } else {
+                                                            hi_iv.hi
+                                                        }
+                                                        let r_iv: Interval = iv_new(lo_iv.lo, range_hi)
+                                                        let nz: Bool = !iv_is_empty(r_iv) && (r_iv.lo > 0 || r_iv.hi < 0)
+                                                        env_bind(&mut env, a.st_name_ln[si], a.st_name_h[si], r_iv, iv_top(), 0, 64, nz)
+                                                    }
+                                                }
+                                            } else {
+                                                if sk == ST_BLOCK_END {
+                                                    if sn.depth > 0 {
+                                                        let d: U32 = wrap_sub(sn.depth, 1)
+                                                        sn.depth = d
+                                                        let bk: U32 = sn.kind[d]
+                                                        let scnt: U32 = sn.saved_cnt[d]
+                                                        if bk == BK_IF_THEN {
+                                                            if terminated {
+                                                                snap_restore_alt(&sn, d, &mut env)
+                                                                terminated = sn.else_term[d]
+                                                            } else {
+                                                                snap_join_alt_into_env(&sn, d, &mut env, scnt)
+                                                                terminated = false
+                                                            }
+                                                            env.count = scnt
+                                                        } else {
+                                                            if bk == BK_IF_ELSE {
+                                                                let tt: Bool = sn.then_term[d]
+                                                                if tt && terminated {
+                                                                    terminated = true
+                                                                } else {
+                                                                    if tt {
+                                                                        terminated = false
+                                                                    } else {
+                                                                        if terminated {
+                                                                            snap_restore_alt(&sn, d, &mut env)
+                                                                            terminated = false
+                                                                        } else {
+                                                                            snap_join_alt_into_env(&sn, d, &mut env, scnt)
+                                                                            terminated = false
+                                                                        }
+                                                                    }
+                                                                }
+                                                                env.count = scnt
+                                                            } else {
+                                                                snap_restore_pre(&sn, d, &mut env)
+                                                                terminated = sn.then_term[d]
+                                                                env.count = scnt
+                                                            }
+                                                        }
+                                                    }
+                                                } else {
+                                                    if sk == ST_BREAK || sk == ST_CONTINUE {
+                                                        terminated = true
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        si = wrap_add(si, 1)
+    }
+    if iv_is_empty(ret_iv) {
+        ret_iv = iv_top()
+    }
+    ret_iv_out.lo = ret_iv.lo
+    ret_iv_out.hi = ret_iv.hi
+    ri = 0
+    while ri < r_cnt {
+        let gr: U32 = wrap_add(r_st, ri) % REQ_CAP
+        if a.req_is_ensures[gr] {
+            env_bind(&mut env, 6, H_RESULT, ret_iv, iv_top(), 0, 64, false)
+            let dummy: OblBuf = obl_new()
+            let res_iv: Interval = eval_expr_rec(a, &env, &mut dummy, fn_line, fn_col, a.req_cond[gr], 0, false)
+            if res_iv.lo == 1 && res_iv.hi == 1 {
+                obl_push(ob, WK_ENSURES, fn_line, fn_col, ObligationStatus::Proved, DTL_PROVED, CEX_NONE, 0)
+            } else {
+                if res_iv.lo == 0 && res_iv.hi == 0 {
+                    obl_push(ob, WK_ENSURES, fn_line, fn_col, ObligationStatus::Refuted, DTL_ENSURES_FAIL, CEX_ENSURES, 0)
+                } else {
+                    obl_push(ob, WK_ENSURES, fn_line, fn_col, ObligationStatus::Unknown, DTL_ENSURES_FAIL, CEX_NONE, 0)
+                }
+            }
+        }
+        ri = wrap_add(ri, 1)
+    }
+}
+
+pub fn verify_source_to_json(src: &SrcBuf, toks: &mut TokBuf, ast: &mut AstBuf, out: &mut OutBuf, strict_no_trap: Bool, root_start_off: U32) -> U32 ! {} {
+    if SRX_ABI_VERSION == 0 {
+        return 1
+    }
+    let le: U32 = lex_all(src, toks)
+    if le != 0 {
+        return emit_err_json(out, 1, le)
+    }
+    let pe: U32 = parse_module(toks, ast)
+    if pe != 0 {
+        return emit_err_json(out, 2, pe)
+    }
+    let ce: U32 = check_module(ast)
+    if ce != 0 {
+        return emit_err_json(out, 3, ce)
+    }
+    let trusted_extern_fns: U32 = 0
+    let crypto_leaf_fns: U32 = 0
+    let assumed_requires_fns: U32 = 0
+    let fi: U32 = 0
+    while fi < ast.fn_count && fi < FN_CAP {
+        if ast.fn_name_st[fi] >= root_start_off {
+            if ast.fn_is_crypto_leaf[fi] {
+                crypto_leaf_fns = wrap_add(crypto_leaf_fns, 1)
+            }
+            if ast.fn_is_extern[fi] {
+                if ast.fn_is_trusted_extern[fi] {
+                    trusted_extern_fns = wrap_add(trusted_extern_fns, 1)
+                }
+            } else {
+                let has_assumed: Bool = false
+                let r_st: U32 = ast.fn_req_st[fi]
+                let r_cnt: U32 = ast.fn_req_cnt[fi]
+                let ri: U32 = 0
+                while ri < r_cnt {
+                    let gr: U32 = wrap_add(r_st, ri) % REQ_CAP
+                    if !ast.req_is_ensures[gr] && !ast.req_has_else[gr] {
+                        has_assumed = true
+                    }
+                    ri = wrap_add(ri, 1)
+                }
+                if has_assumed {
+                    assumed_requires_fns = wrap_add(assumed_requires_fns, 1)
+                }
+            }
+        }
+        fi = wrap_add(fi, 1)
+    }
+    out.len = 0
+    out.overflow = false
+    out_u64_le(out, 7020378893159965307, 8)
+    out_u64_le(out, 7957695011148363359, 8)
+    out_u64_le(out, 2480198212358584866, 8)
+    out_u64_le(out, 8224184683805701178, 8)
+    out_u64_le(out, 8879447498845810789, 8)
+    out_u64_le(out, 7234316415681066018, 8)
+    out_u64_le(out, 6876559461112636767, 8)
+    out_u64_le(out, 249686093414, 5)
+    out_u32_dec(out, trusted_extern_fns)
+    out_u64_le(out, 8031167702420890156, 8)
+    out_u64_le(out, 7955150685121899615, 8)
+    out_u64_le(out, 3809907, 3)
+    out_u32_dec(out, crypto_leaf_fns)
+    out_u64_le(out, 7308626909009617452, 8)
+    out_u64_le(out, 8244249722772152164, 8)
+    out_u64_le(out, 4189037521409110885, 8)
+    out_u32_dec(out, assumed_requires_fns)
+    out_u64_le(out, 7598807797348049452, 8)
+    out_u64_le(out, 100305244221039, 6)
+    let summary: VerifySummary = summary_new()
+    let emitted_any: Bool = false
+    fi = 0
+    while fi < ast.fn_count && fi < FN_CAP {
+        if ast.fn_name_st[fi] >= root_start_off && !ast.fn_is_extern[fi] {
+            if emitted_any {
+                out_put(out, 44)
+            }
+            emitted_any = true
+            let ob: OblBuf = obl_new()
+            let ret_iv: Interval = iv_top()
+            analyze_function(src, ast, fi, &mut ob, &mut ret_iv)
+            let verdict: VerifyVerdict = combine_fn_verdict(ob.proved, ob.refuted, ob.unknown)
+            if ob.vacuous {
+                verdict = VerifyVerdict::Refuted
+            }
+            let _ok_strict: Bool = strict_no_trap_passes(strict_no_trap && ast.fn_is_no_trap[fi], verdict)
+            summary = summary_record_fn(summary, verdict, ast.fn_is_no_trap[fi], ob.vacuous, false, ob.proved, ob.refuted, ob.unknown)
+            let nst: U32 = ast.fn_name_st[fi]
+            let nln: U32 = ast.fn_name_ln[fi]
+            out_u64_le(out, 7308326720558867067, 8)
+            out_u64_le(out, 104927764560418, 6)
+            out_json_escaped_slice(out, src, nst, nln)
+            out_u64_le(out, 2478507435164314658, 8)
+            out_u64_le(out, 8762, 2)
+            out_json_escaped_slice(out, src, nst, nln)
+            out_u64_le(out, 2478508534642388002, 8)
+            out_u64_le(out, 8296241988940210746, 8)
+            out_u64_le(out, 7814413248374402159, 8)
+            out_u64_le(out, 3184108856207306089, 8)
+            out_u64_le(out, 8385543551025637666, 8)
+            out_u64_le(out, 249685893490, 5)
+            out_bool(out, ast.fn_is_no_trap[fi])
+            out_u64_le(out, 7163367124800774700, 8)
+            out_u64_le(out, 574235252, 4)
+            out_verdict(out, verdict)
+            out_u64_le(out, 7311153582380821538, 8)
+            out_u64_le(out, 3809892, 3)
+            out_u32_dec(out, ob.proved)
+            out_u64_le(out, 7310597177778250284, 8)
+            out_u64_le(out, 3809892, 3)
+            out_u32_dec(out, ob.refuted)
+            out_u64_le(out, 8606218820622033452, 8)
+            out_u64_le(out, 3809902, 3)
+            out_u32_dec(out, ob.unknown)
+            out_u64_le(out, 8462111294549795372, 8)
+            out_u64_le(out, 3809907, 3)
+            out_bool(out, ob.vacuous)
+            out_u64_le(out, 8747795266263196204, 8)
+            out_u64_le(out, 2462396122509045087, 8)
+            out_u64_le(out, 7595425660708020579, 8)
+            out_u64_le(out, 7310305785735160436, 8)
+            out_u64_le(out, 2466321646431183404, 8)
+            out_cex(out, ob.cex_kind, ob.cex_val)
+            out_u64_le(out, 7451606228488301602, 8)
+            out_u64_le(out, 4189037521560761441, 8)
+            out_put(out, 91)
+            let oi: U32 = 0
+            while oi < ob.count && oi < OBL_CAP {
+                if oi > 0 {
+                    out_put(out, 44)
+                }
+                out_u64_le(out, 4189021028785791611, 8)
+                out_put(out, 34)
+                out_obl_kind(out, ob.kind[oi])
+                out_u64_le(out, 2478508569002126370, 8)
+                out_put(out, 58)
+                out_u32_dec(out, ob.line[oi])
+                out_u64_le(out, 16363397769798188, 7)
+                out_u32_dec(out, ob.col[oi])
+                out_u64_le(out, 8319683848551211564, 8)
+                out_u64_le(out, 2243106, 3)
+                out_obl_status(out, ob.status[oi])
+                out_put(out, 34)
+                out_u64_le(out, 7811882181195997740, 8)
+                out_u64_le(out, 2243106, 3)
+                out_detail(out, ob.detail[oi])
+                out_put(out, 34)
+                out_put(out, 125)
+                oi = wrap_add(oi, 1)
+            }
+            out_put(out, 93)
+            out_put(out, 125)
+        }
+        fi = wrap_add(fi, 1)
+    }
+    let _tot: U32 = summary.total_fns
+    out_put(out, 93)
+    out_put(out, 125)
+    out_put(out, 125)
+    if out.overflow {
+        return 1
+    }
+    0
+}

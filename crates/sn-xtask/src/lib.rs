@@ -31,6 +31,7 @@ pub mod sn_diff;
 pub mod sram_receipt;
 pub mod studio_wasm;
 pub mod verify;
+pub mod verify_worker;
 pub mod version;
 
 use std::fmt::Write as _;

@@ -1,0 +1,64 @@
+schema_version = 1
+package_name = "sn_verify_worker"
+package_version = "0.4.0"
+manifest_sha256 = "a4acb8f214c3029f0a90244a3dd85ded06be376563261dcc42f6add5922385a9"
+
+[[module]]
+name = "sn_base::math"
+path = "sn_base/src/math.sn"
+sha256 = "b6db51d225ad0d47e44d0194573144dffebbf6613eb16a566e182efdb56159e7"
+imports = []
+
+[[module]]
+name = "sn_verify::analyzer"
+path = "sn_verify/src/analyzer.sn"
+sha256 = "8d19745f991ad69e21f57ecdd2d56ea48bcdb39f72f70dd8474ac177b69bfeda"
+imports = ["sn_verify::domain"]
+
+[[module]]
+name = "sn_verify::domain"
+path = "sn_verify/src/domain.sn"
+sha256 = "20f0e74058dbbe647d5bb67ede30e44631c9e26b6e54382de6e8bf8b75f3fcb2"
+imports = []
+
+[[module]]
+name = "sn_verify::falsify"
+path = "sn_verify/src/falsify.sn"
+sha256 = "38373f6160f32c815b4f42d01bf4c28584e5f23c2d39bbea5fe9209c52632bb8"
+imports = ["sn_verify::analyzer", "sn_verify::domain"]
+
+[[module]]
+name = "sn_verify::report"
+path = "sn_verify/src/report.sn"
+sha256 = "29a48332bb7f9bf03b33306ad49389fe70560be6237f18cf526bc3694a07bcfc"
+imports = ["sn_base::math", "sn_verify::analyzer"]
+
+[[module]]
+name = "sn_verify_worker"
+path = "src/main.sn"
+sha256 = "dc2cc33194c094f272f375044b1dff73324a0dbe333e897e3fbaad3c674b7c4f"
+imports = ["sn_base::math", "sn_verify::analyzer", "sn_verify::domain", "sn_verify::falsify", "sn_verify::report", "stage2_core::check", "stage2_core::emit", "stage2_core::lex", "stage2_core::parse"]
+
+[[module]]
+name = "stage2_core::check"
+path = "stage2_core/src/check.sn"
+sha256 = "607dc415f6c5afddaa68a980bfbcb19a04e6e1d4bc1c7ee3f8c919098eee6376"
+imports = ["stage2_core::lex", "stage2_core::parse"]
+
+[[module]]
+name = "stage2_core::emit"
+path = "stage2_core/src/emit.sn"
+sha256 = "f7f6ab500c9304a14aa3504257e6f26d8aea5caa0c2f47676d2e73e16056be12"
+imports = ["stage2_core::lex", "stage2_core::parse"]
+
+[[module]]
+name = "stage2_core::lex"
+path = "stage2_core/src/lex.sn"
+sha256 = "7136e82d7526493f48591495b23257ada9d9904936f31a1f5dd0406e8cb58b03"
+imports = []
+
+[[module]]
+name = "stage2_core::parse"
+path = "stage2_core/src/parse.sn"
+sha256 = "f8036fde3721f08d8ee57b29e10c679ba601acca6ead931599110ea1c5af3242"
+imports = ["stage2_core::lex"]
