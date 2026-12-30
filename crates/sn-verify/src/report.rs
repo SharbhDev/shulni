@@ -56,9 +56,9 @@ impl VerifySummary {
                     s.no_trap_proved_fns += 1;
                 }
             }
-            s.obligations_proved += f.proved;
-            s.obligations_refuted += f.refuted;
-            s.obligations_unknown += f.unknown;
+            s.obligations_proved = s.obligations_proved.saturating_add(f.proved);
+            s.obligations_refuted = s.obligations_refuted.saturating_add(f.refuted);
+            s.obligations_unknown = s.obligations_unknown.saturating_add(f.unknown);
             if f.cache_hit {
                 s.cache_hits += 1;
             }
@@ -117,6 +117,13 @@ impl VerifySummary {
     }
 }
 
+fn is_dot_dot_segment(seg: &str) -> bool {
+    seg == ".."
+        || seg.eq_ignore_ascii_case("%2e%2e")
+        || seg.eq_ignore_ascii_case(".%2e")
+        || seg.eq_ignore_ascii_case("%2e.")
+}
+
 /// Sanitizes an artifact path so zero host paths or secrets appear in SARIF (`K-INV-12`).
 pub fn sanitize_sarif_uri(raw: &str) -> String {
     let cleaned = sanitize_diagnostic_text(raw);
@@ -126,7 +133,7 @@ pub fn sanitize_sarif_uri(raw: &str) -> String {
     let is_file_scheme = norm.len() >= 5 && norm[..5].eq_ignore_ascii_case("file:");
     let has_uri_scheme = norm.contains("://") || is_file_scheme;
     let has_home_prefix = norm == "~" || norm.starts_with("~/");
-    let has_traversal = norm.split('/').any(|seg| seg == "..");
+    let has_traversal = norm.split('/').any(is_dot_dot_segment);
     let has_host_prefix = norm.starts_with('/')
         || has_drive_prefix
         || has_uri_scheme
@@ -137,7 +144,7 @@ pub fn sanitize_sarif_uri(raw: &str) -> String {
         for anchor in ["/stdlib/", "/crates/", "/examples/", "/bench/", "/design/"] {
             if let Some(idx) = norm.rfind(anchor) {
                 let tail = &norm[idx + 1..];
-                if !tail.split('/').any(|seg| seg == "..") {
+                if !tail.split('/').any(is_dot_dot_segment) {
                     anchored = Some(tail);
                     break;
                 }
@@ -160,7 +167,7 @@ pub fn sanitize_sarif_uri(raw: &str) -> String {
                     &norm
                 };
                 tail.rsplit('/')
-                    .find(|seg| !seg.is_empty() && *seg != "." && *seg != "..")
+                    .find(|seg| !seg.is_empty() && *seg != "." && !is_dot_dot_segment(seg))
                     .unwrap_or("module.sn")
                     .to_owned()
             }
@@ -172,7 +179,7 @@ pub fn sanitize_sarif_uri(raw: &str) -> String {
             .join("/")
     };
     let trimmed = candidate.trim();
-    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+    if trimmed.is_empty() || trimmed == "." || is_dot_dot_segment(trimmed) {
         "module.sn".to_owned()
     } else {
         trimmed.to_owned()
@@ -594,6 +601,44 @@ mod tests {
         assert_eq!(sanitize_sarif_uri("~/secret/demo.sn"), "demo.sn");
         assert_eq!(sanitize_sarif_uri("~"), "module.sn");
         assert_eq!(sanitize_sarif_uri("./src/./lib.sn"), "src/lib.sn");
+        assert_eq!(sanitize_sarif_uri("%2e%2e/etc/passwd"), "passwd");
+        assert_eq!(
+            sanitize_sarif_uri("/home/alice/stdlib/%2E%2E/secret.sn"),
+            "secret.sn"
+        );
+        assert_eq!(sanitize_sarif_uri(".%2E/%2e./demo.sn"), "demo.sn");
+        assert_eq!(sanitize_sarif_uri("%2e%2e/%2E."), "module.sn");
+    }
+
+    #[test]
+    fn verify_summary_saturates_extreme_obligation_counts() {
+        let mk = |proved: usize, refuted: usize, unknown: usize| FnVerifyReport {
+            handle: "@fn:0".to_owned(),
+            name: "f".to_owned(),
+            lane: crate::VerifyLane::V1,
+            solver_rlimit: 0,
+            is_no_trap: false,
+            verdict: VerifyVerdict::Refuted,
+            proved,
+            refuted,
+            unknown,
+            vacuous: false,
+            verify_ms: u64::MAX,
+            cache_hit: false,
+            cex: String::new(),
+            obligations: Vec::new(),
+        };
+        let rep = ModuleVerifyReport {
+            functions: vec![mk(usize::MAX, usize::MAX, usize::MAX), mk(1, 1, 1)],
+            trusted_extern_fns: 0,
+            crypto_leaf_fns: 0,
+            assumed_requires_fns: 0,
+        };
+        let summary = VerifySummary::from_report(&rep);
+        assert_eq!(summary.obligations_proved, usize::MAX);
+        assert_eq!(summary.obligations_refuted, usize::MAX);
+        assert_eq!(summary.obligations_unknown, usize::MAX);
+        assert_eq!(summary.total_verify_ms, u64::MAX);
     }
 
     #[test]
