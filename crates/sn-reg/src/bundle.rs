@@ -7,7 +7,7 @@ use crate::sha256::sha256_hex;
 use crate::srx_cli;
 use crate::{
     ensure_safe_dir_nofollow, ensure_safe_dir_under, has_control_or_invisible,
-    read_regular_file_capped, write_atomic_nofollow,
+    read_regular_file_capped, reject_symlink_dir, write_atomic_nofollow,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -59,7 +59,7 @@ pub struct BundleSummary {
 }
 
 fn is_windows_reserved_device_name(seg: &str) -> bool {
-    let stem = seg.split('.').next().unwrap_or(seg).trim_end_matches(' ');
+    let stem = seg.split('.').next().unwrap_or(seg).trim_end();
     let upper = stem.to_ascii_uppercase();
     matches!(
         upper.as_str(),
@@ -103,7 +103,13 @@ pub fn validate_safe_rel_path(rel: &str) -> Result<(), String> {
             rel.len()
         ));
     }
-    if rel.starts_with('/') || rel.contains('\\') || rel.contains(':') {
+    if rel.starts_with('/')
+        || rel.contains('\\')
+        || rel.contains(':')
+        || rel
+            .bytes()
+            .any(|b| matches!(b, b'<' | b'>' | b'"' | b'|' | b'?' | b'*'))
+    {
         return Err(format!("Unsafe bundle path rejected: '{rel}'."));
     }
     if has_control_or_invisible(rel) {
@@ -171,6 +177,28 @@ fn set_unique_header<T>(slot: &mut Option<T>, field: &str, value: T) -> Result<(
     Ok(())
 }
 
+fn check_file_directory_collisions(files: &[BundleFile]) -> Result<(), String> {
+    let mut dir_prefixes: BTreeSet<String> = BTreeSet::new();
+    for f in files {
+        let folded = f.rel_path.to_ascii_lowercase();
+        let mut prefix = folded.as_str();
+        while let Some((parent, _)) = prefix.rsplit_once('/') {
+            dir_prefixes.insert(parent.to_owned());
+            prefix = parent;
+        }
+    }
+    for f in files {
+        let folded = f.rel_path.to_ascii_lowercase();
+        if dir_prefixes.contains(&folded) {
+            return Err(format!(
+                "Bundle path '{}' collides with a directory prefix.",
+                f.rel_path
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Serializes metadata and files into a canonical `SN-BUNDLE-V1` byte stream.
 pub fn encode_bundle(
     name: &str,
@@ -216,6 +244,7 @@ pub fn encode_bundle(
             ));
         }
     }
+    check_file_directory_collisions(&files)?;
     let mut header = String::new();
     let _ = writeln!(header, "{BUNDLE_MAGIC}");
     let _ = writeln!(header, "name={name}");
@@ -252,11 +281,11 @@ pub fn pack_package(manifest_path: &Path, profile: TargetProfile) -> Result<Pack
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
+    reject_symlink_dir(root_dir)?;
     let manifest_bytes = read_regular_file_capped(manifest_path, MAX_PACKAGE_FILE_BYTES)?;
     let manifest_text = std::str::from_utf8(&manifest_bytes)
         .map_err(|e| format!("sn.toml is not valid UTF-8: {e}"))?;
     let manifest = pkg_local::parse_manifest(manifest_text)?;
-
     let lock_path = root_dir.join("sn.lock");
     let lock_bytes = read_regular_file_capped(&lock_path, MAX_PACKAGE_FILE_BYTES)?;
     let lock_text =
@@ -306,15 +335,14 @@ pub fn pack_package(manifest_path: &Path, profile: TargetProfile) -> Result<Pack
 
     let canonical_root = fs::canonicalize(root_dir)
         .map_err(|e| format!("Failed canonicalizing '{}': {e}", root_dir.display()))?;
+    let mut seen_folded: BTreeSet<String> =
+        BTreeSet::from(["sn.toml".to_owned(), "sn.lock".to_owned()]);
     let mut module_count = 0u32;
     for entry in &lock.modules {
         validate_safe_rel_path(&entry.path)?;
-        if entry.path.eq_ignore_ascii_case("sn.toml")
-            || entry.path.eq_ignore_ascii_case("sn.lock")
-            || file_map.contains_key(&entry.path)
-        {
+        if !seen_folded.insert(entry.path.to_ascii_lowercase()) {
             return Err(format!(
-                "Invalid or duplicate module path '{}' in sn.lock.",
+                "Invalid, duplicate, or case-colliding module path '{}' in sn.lock.",
                 entry.path
             ));
         }
@@ -578,6 +606,7 @@ pub fn parse_and_verify_bundle(
             bytes.len().saturating_sub(pos)
         ));
     }
+    check_file_directory_collisions(&files)?;
     Ok((
         BundleSummary {
             name,
@@ -593,13 +622,7 @@ pub fn parse_and_verify_bundle(
     ))
 }
 
-/// Verifies `bytes` against `expected_sha256` before unpacking files under `dest_dir`.
-pub fn verify_and_unpack_bundle(
-    bytes: &[u8],
-    expected_sha256: &str,
-    dest_dir: &Path,
-) -> Result<BundleSummary, String> {
-    let (summary, files) = parse_and_verify_bundle(bytes, expected_sha256)?;
+pub(crate) fn unpack_verified_files(files: &[BundleFile], dest_dir: &Path) -> Result<(), String> {
     ensure_safe_dir_nofollow(dest_dir)?;
     for f in files {
         let rel = Path::new(&f.rel_path);
@@ -611,6 +634,17 @@ pub fn verify_and_unpack_bundle(
         let target = dest_dir.join(rel);
         write_atomic_nofollow(&target, &f.bytes, "bundle")?;
     }
+    Ok(())
+}
+
+/// Verifies `bytes` against `expected_sha256` before unpacking files under `dest_dir`.
+pub fn verify_and_unpack_bundle(
+    bytes: &[u8],
+    expected_sha256: &str,
+    dest_dir: &Path,
+) -> Result<BundleSummary, String> {
+    let (summary, files) = parse_and_verify_bundle(bytes, expected_sha256)?;
+    unpack_verified_files(&files, dest_dir)?;
     Ok(summary)
 }
 
@@ -853,6 +887,59 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn rejects_windows_illegal_chars_padded_reserved_devices_and_file_dir_collisions() {
+        for bad_path in [
+            "src/CON .sn",
+            "src/NUL .txt",
+            "src/CONIN$",
+            "src/conout$.sn",
+            "src/a<b.sn",
+            "src/a>b.sn",
+            "src/a\"b.sn",
+            "src/a|b.sn",
+            "src/a?b.sn",
+            "src/a*b.sn",
+        ] {
+            assert!(
+                validate_safe_rel_path(bad_path).is_err(),
+                "path should be rejected: {bad_path:?}"
+            );
+        }
+
+        let payload = b"x".to_vec();
+        let x_hash = sha256_hex(&payload);
+        assert!(
+            encode_bundle(
+                "collide",
+                "0.1.0",
+                "0",
+                "0",
+                true,
+                2,
+                vec![
+                    BundleFile {
+                        rel_path: "SRC".to_owned(),
+                        sha256: x_hash.clone(),
+                        bytes: payload.clone(),
+                    },
+                    BundleFile {
+                        rel_path: "src/lib.sn".to_owned(),
+                        sha256: x_hash.clone(),
+                        bytes: payload,
+                    },
+                ],
+            )
+            .is_err()
+        );
+
+        let raw_collide = format!(
+            "{BUNDLE_MAGIC}\nname=collide\nversion=0.1.0\nmanifest_sha256=0\nlock_sha256=0\nmcu_ready=true\nmodule_count=2\nfile_count=2\n---\npath=SRC\nlen=1\nsha256={x_hash}\nx\npath=src/lib.sn\nlen=1\nsha256={x_hash}\nx\n"
+        );
+        let raw_hash = sha256_hex(raw_collide.as_bytes());
+        assert!(parse_and_verify_bundle(raw_collide.as_bytes(), &raw_hash).is_err());
+    }
+
     #[cfg(unix)]
     #[test]
     fn pack_package_rejects_symlinked_src_dir() -> Result<(), String> {
@@ -950,5 +1037,29 @@ mod tests {
                 "expected reserved rejection for {bad:?}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pack_package_rejects_symlinked_root_dir() -> Result<(), String> {
+        use std::os::unix::fs::symlink;
+
+        let dir = unique_temp_dir("pack_symlink_root");
+        let real_pkg = dir.join("real_pkg");
+        fs::create_dir_all(real_pkg.join("src")).map_err(|e| e.to_string())?;
+        let manifest = b"[package]\nname = \"pkg\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n";
+        let lib = b"pub fn ok() -> U32 ! {} { 1 }\n";
+        fs::write(real_pkg.join("sn.toml"), manifest).map_err(|e| e.to_string())?;
+        fs::write(real_pkg.join("src/lib.sn"), lib).map_err(|e| e.to_string())?;
+        let sym_pkg = dir.join("sym_pkg");
+        symlink(&real_pkg, &sym_pkg).map_err(|e| e.to_string())?;
+
+        let err = pack_package(&sym_pkg.join("sn.toml"), TargetProfile::HostOsSlab);
+        assert!(
+            err.is_err_and(|e| e.contains("symlink")),
+            "expected symlink root rejection from pack_package"
+        );
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }
