@@ -521,17 +521,13 @@ fn parse_diag_cap_flag(
                     "--max-diagnostics requires a non-negative integer (0 = unlimited).".to_owned(),
                 ));
             };
-            let n = val
-                .parse::<usize>()
-                .map_err(|e| (3, format!("Bad --max-diagnostics value '{val}': {e}")))?;
+            let n = parse_strict_cli_usize("--max-diagnostics", val)?;
             cap.max_diagnostics = n;
             Ok(true)
         }
         other if other.starts_with("--max-diagnostics=") => {
             let val = other.strip_prefix("--max-diagnostics=").unwrap_or("");
-            let n = val
-                .parse::<usize>()
-                .map_err(|e| (3, format!("Bad --max-diagnostics value '{val}': {e}")))?;
+            let n = parse_strict_cli_usize("--max-diagnostics", val)?;
             cap.max_diagnostics = n;
             Ok(true)
         }
@@ -1277,6 +1273,39 @@ fn validate_cli_value_arg(label: &str, raw: &str) -> Result<String, (u8, String)
         return Err((3, format!("Invalid {label} value.")));
     }
     Ok(raw.to_owned())
+}
+
+fn parse_strict_cli_usize(flag: &str, val: &str) -> Result<usize, (u8, String)> {
+    if val.is_empty()
+        || !val.bytes().all(|b| b.is_ascii_digit())
+        || (val.len() > 1 && val.starts_with('0'))
+    {
+        return Err((3, format!("Invalid {flag} value.")));
+    }
+    val.parse::<usize>()
+        .map_err(|_| (3, format!("Invalid {flag} value.")))
+}
+
+fn parse_strict_cli_u64(flag: &str, val: &str) -> Result<u64, (u8, String)> {
+    if val.is_empty()
+        || !val.bytes().all(|b| b.is_ascii_digit())
+        || (val.len() > 1 && val.starts_with('0'))
+    {
+        return Err((3, format!("Invalid {flag} value.")));
+    }
+    val.parse::<u64>()
+        .map_err(|_| (3, format!("Invalid {flag} value.")))
+}
+
+fn parse_strict_cli_u32(flag: &str, val: &str) -> Result<u32, (u8, String)> {
+    if val.is_empty()
+        || !val.bytes().all(|b| b.is_ascii_digit())
+        || (val.len() > 1 && val.starts_with('0'))
+    {
+        return Err((3, format!("Invalid {flag} value.")));
+    }
+    val.parse::<u32>()
+        .map_err(|_| (3, format!("Invalid {flag} value.")))
 }
 
 fn validate_frontier_path_arg(
@@ -2446,9 +2475,7 @@ fn cmd_cas_index(args: &[String]) -> Result<(), (u8, String)> {
                 }
                 i += 1;
                 if let Some(v) = args.get(i) {
-                    epoch = v
-                        .parse::<u64>()
-                        .map_err(|e| (3, format!("Bad --epoch: {e}")))?;
+                    epoch = parse_strict_cli_u64("cas-index --epoch", v)?;
                     epoch_set = true;
                 } else {
                     return Err((3, "Missing value for --epoch.".to_owned()));
@@ -2478,6 +2505,9 @@ fn cmd_cas_index(args: &[String]) -> Result<(), (u8, String)> {
             )?),
         }
         i += 1;
+    }
+    if paths.is_empty() {
+        return Err((3, "cas-index requires at least one .sn file.".to_owned()));
     }
     config.cache_dir = Some(cache_dir.clone());
     for path in paths {
@@ -2959,9 +2989,7 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
                 }
                 i += 1;
                 if let Some(v) = args.get(i) {
-                    epoch = v
-                        .parse::<u64>()
-                        .map_err(|e| (3, format!("Bad --epoch: {e}")))?;
+                    epoch = parse_strict_cli_u64("cas-patch --epoch", v)?;
                     epoch_set = true;
                 } else {
                     return Err((3, "Missing value for --epoch.".to_owned()));
@@ -3163,10 +3191,7 @@ fn cmd_map_trap(args: &[String]) -> Result<(), (u8, String)> {
                 let Some(val) = args.get(i) else {
                     return Err((3, "map-trap --line requires a positive integer.".to_owned()));
                 };
-                line = Some(
-                    val.parse::<u32>()
-                        .map_err(|e| (3, format!("Bad --line value '{val}': {e}")))?,
-                );
+                line = Some(parse_strict_cli_u32("map-trap --line", val)?);
             }
             "--func-index" => {
                 if func_index.is_some() {
@@ -3179,10 +3204,7 @@ fn cmd_map_trap(args: &[String]) -> Result<(), (u8, String)> {
                         "map-trap --func-index requires a non-negative integer.".to_owned(),
                     ));
                 };
-                func_index = Some(
-                    val.parse::<u32>()
-                        .map_err(|e| (3, format!("Bad --func-index value '{val}': {e}")))?,
-                );
+                func_index = Some(parse_strict_cli_u32("map-trap --func-index", val)?);
             }
             "--wasm-offset" => {
                 if wasm_offset.is_some() {
@@ -3195,10 +3217,7 @@ fn cmd_map_trap(args: &[String]) -> Result<(), (u8, String)> {
                         "map-trap --wasm-offset requires a non-negative integer.".to_owned(),
                     ));
                 };
-                wasm_offset = Some(
-                    val.parse::<u32>()
-                        .map_err(|e| (3, format!("Bad --wasm-offset value '{val}': {e}")))?,
-                );
+                wasm_offset = Some(parse_strict_cli_u32("map-trap --wasm-offset", val)?);
             }
             other => {
                 return Err((3, format!("Unknown map-trap argument '{other}'.")));
@@ -3428,9 +3447,7 @@ fn cmd_stdlib_index(args: &[String]) -> Result<(), (u8, String)> {
                         "stdlib-index --max-tokens requires an integer.".to_owned(),
                     ));
                 };
-                max_tokens = val
-                    .parse::<usize>()
-                    .map_err(|e| (3, format!("Bad --max-tokens value '{val}': {e}")))?;
+                max_tokens = parse_strict_cli_usize("stdlib-index --max-tokens", val)?;
                 max_tokens_set = true;
             }
             other => {
@@ -3799,10 +3816,7 @@ fn cmd_budget(args: &[String]) -> Result<(), (u8, String)> {
                         "budget --max-frame-bytes requires a non-negative integer.".to_owned(),
                     ));
                 };
-                max_frame_bytes = Some(
-                    val.parse::<usize>()
-                        .map_err(|e| (3, format!("Bad --max-frame-bytes value '{val}': {e}")))?,
-                );
+                max_frame_bytes = Some(parse_strict_cli_usize("budget --max-frame-bytes", val)?);
             }
             "--max-sram-bytes" => {
                 if max_sram_bytes.is_some() {
@@ -3815,10 +3829,7 @@ fn cmd_budget(args: &[String]) -> Result<(), (u8, String)> {
                         "budget --max-sram-bytes requires a non-negative integer.".to_owned(),
                     ));
                 };
-                max_sram_bytes = Some(
-                    val.parse::<usize>()
-                        .map_err(|e| (3, format!("Bad --max-sram-bytes value '{val}': {e}")))?,
-                );
+                max_sram_bytes = Some(parse_strict_cli_usize("budget --max-sram-bytes", val)?);
             }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown budget argument '{other}'.")));
@@ -3939,9 +3950,7 @@ fn cmd_repo_map(args: &[String]) -> Result<(), (u8, String)> {
                         "repo-map --max-tokens requires a non-negative integer.".to_owned(),
                     ));
                 };
-                max_tokens = val
-                    .parse::<usize>()
-                    .map_err(|e| (3, format!("Bad --max-tokens value '{val}': {e}")))?;
+                max_tokens = parse_strict_cli_usize("repo-map --max-tokens", val)?;
                 max_tokens_set = true;
             }
             other if other.starts_with('-') => {
@@ -4082,12 +4091,7 @@ const MAX_WORKER_CACHE_BYTES: usize = 1024 * 1024 * 1024;
 const MAX_WORKER_TIMEOUT_MS: u64 = 600_000;
 
 fn parse_worker_usize(flag: &str, val: &str) -> Result<usize, (u8, String)> {
-    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
-        return Err((3, format!("Invalid {flag} value '{val}'.")));
-    }
-    let parsed = val
-        .parse::<usize>()
-        .map_err(|e| (3, format!("Invalid {flag} value '{val}': {e}")))?;
+    let parsed = parse_strict_cli_usize(flag, val)?;
     if parsed == 0 {
         return Err((3, format!("{flag} must be greater than zero.")));
     }
@@ -4095,12 +4099,7 @@ fn parse_worker_usize(flag: &str, val: &str) -> Result<usize, (u8, String)> {
 }
 
 fn parse_worker_u64(flag: &str, val: &str) -> Result<u64, (u8, String)> {
-    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
-        return Err((3, format!("Invalid {flag} value '{val}'.")));
-    }
-    let parsed = val
-        .parse::<u64>()
-        .map_err(|e| (3, format!("Invalid {flag} value '{val}': {e}")))?;
+    let parsed = parse_strict_cli_u64(flag, val)?;
     if parsed == 0 {
         return Err((3, format!("{flag} must be greater than zero.")));
     }
@@ -4836,5 +4835,95 @@ mod io_hardening_tests {
                 "expected Err((3, _)) for {name}, got {res:?}"
             );
         }
+    }
+
+    #[test]
+    fn cli_unsigned_int_flags_reject_leading_zeros_signs_and_empty_cas_index() {
+        let s = |xs: &[&str]| xs.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
+        assert_eq!(parse_strict_cli_usize("--n", "0"), Ok(0));
+        assert_eq!(parse_strict_cli_usize("--n", "42"), Ok(42));
+        assert_eq!(parse_strict_cli_u64("--n", "0"), Ok(0));
+        assert_eq!(parse_strict_cli_u64("--n", "42"), Ok(42));
+        assert_eq!(parse_strict_cli_u32("--n", "0"), Ok(0));
+        assert_eq!(parse_strict_cli_u32("--n", "42"), Ok(42));
+
+        let canary_err = parse_strict_cli_usize("--max-tokens", "SRX-PQC-SK1:canary")
+            .err()
+            .map(|(_, msg)| msg)
+            .unwrap_or_default();
+        assert!(
+            !canary_err.contains("canary"),
+            "error leaked raw value: {canary_err}"
+        );
+
+        let bad_cases = [
+            ("cas-index empty", cmd_cas_index(&s(&[]))),
+            (
+                "cas-index leading-zero --epoch",
+                cmd_cas_index(&s(&["--epoch", "01", "a.sn"])),
+            ),
+            (
+                "cas-index signed --epoch",
+                cmd_cas_index(&s(&["--epoch", "+1", "a.sn"])),
+            ),
+            (
+                "cas-patch leading-zero --epoch",
+                cmd_cas_patch(&s(&["--epoch", "00"])),
+            ),
+            (
+                "cas-patch signed --epoch",
+                cmd_cas_patch(&s(&["--epoch", "+2"])),
+            ),
+            (
+                "map-trap leading-zero --line",
+                cmd_map_trap(&s(&["--line", "01"])),
+            ),
+            (
+                "map-trap leading-zero --func-index",
+                cmd_map_trap(&s(&["--func-index", "00"])),
+            ),
+            (
+                "map-trap signed --wasm-offset",
+                cmd_map_trap(&s(&["--wasm-offset", "+4"])),
+            ),
+            (
+                "stdlib-index leading-zero --max-tokens",
+                cmd_stdlib_index(&s(&["--max-tokens", "010"])),
+            ),
+            (
+                "check leading-zero --max-diagnostics",
+                cmd_check(&s(&["--max-diagnostics", "01", "a.sn"])),
+            ),
+            (
+                "check signed --max-diagnostics=",
+                cmd_check(&s(&["--max-diagnostics=+5", "a.sn"])),
+            ),
+            (
+                "budget leading-zero --max-frame-bytes",
+                cmd_budget(&s(&["--max-frame-bytes", "08", "a.sn"])),
+            ),
+            (
+                "budget signed --max-sram-bytes",
+                cmd_budget(&s(&["--max-sram-bytes", "+16", "a.sn"])),
+            ),
+            (
+                "repo-map leading-zero --max-tokens",
+                cmd_repo_map(&s(&["--max-tokens", "0100", "a.sn"])),
+            ),
+        ];
+        for (name, res) in bad_cases {
+            assert!(
+                matches!(res, Err((3, _))),
+                "expected Err((3, _)) for {name}, got {res:?}"
+            );
+        }
+        assert!(matches!(
+            parse_worker_args(&s(&["--stdio", "--cache-max-bytes", "01024"])),
+            Err((3, _))
+        ));
+        assert!(matches!(
+            parse_worker_args(&s(&["--stdio", "--timeout-ms", "0500"])),
+            Err((3, _))
+        ));
     }
 }
