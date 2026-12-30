@@ -116,6 +116,7 @@ fn obligation_kind_to_wire(kind: ObligationKind) -> &'static str {
         ObligationKind::ShiftRange => "shift_range",
         ObligationKind::Ensures => "ensures",
         ObligationKind::VacuousRequires => "vacuous_requires",
+        ObligationKind::Overflow => "overflow",
     }
 }
 
@@ -127,6 +128,7 @@ fn obligation_kind_from_wire(raw: &str) -> Result<ObligationKind, String> {
         "shift_range" => Ok(ObligationKind::ShiftRange),
         "ensures" => Ok(ObligationKind::Ensures),
         "vacuous_requires" => Ok(ObligationKind::VacuousRequires),
+        "overflow" => Ok(ObligationKind::Overflow),
         other => Err(format!(
             "unknown obligation kind '{}'",
             bounded_error_token(other, 64)

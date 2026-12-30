@@ -107,7 +107,9 @@ pub fn print_usage() {
     println!("  --sarif                 Emit SARIF 2.1.0 JSON report");
     println!("  --summary               Emit compact module/package summary");
     println!("  --cache-dir <dir>       Enable opt-in SHA-256 verdict cache");
-    println!("  --strict-no-trap        Exit 1 if any @no_trap function is unknown or refuted");
+    println!(
+        "  --strict-no-trap        Exit 1 on an unproved @no_trap function or a possible overflow"
+    );
 }
 
 const MAX_VERIFY_PATH_BYTES: usize = 4_096;
@@ -1007,7 +1009,7 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
             let manifest = build_sn_verify(repo_root)?;
             if !invoke_sn_verify(&manifest, "check", path, &parsed)? {
                 return Err(format!(
-                    "sn-verify reported refutations or strict @no_trap failures in '{}'.",
+                    "sn-verify reported refutations or strict no-trap failures in '{}'.",
                     path.display()
                 ));
             }
@@ -1017,7 +1019,7 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
             let manifest = build_sn_verify(repo_root)?;
             if !invoke_sn_verify(&manifest, "pkg-check", path, &parsed)? {
                 return Err(format!(
-                    "sn-verify reported refutations or strict @no_trap failures in '{}'.",
+                    "sn-verify reported refutations or strict no-trap failures in '{}'.",
                     path.display()
                 ));
             }
@@ -1032,7 +1034,7 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
                     .collect();
                 if !invoke_sn_verify_multi(&manifest, "pkg-check", &pkg_manifests, &parsed)? {
                     return Err(
-                        "sn-verify reported refutations or strict @no_trap failures across stdlib packages."
+                        "sn-verify reported refutations or strict no-trap failures across stdlib packages."
                             .to_owned(),
                     );
                 }
@@ -1050,7 +1052,7 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
             }
             if !failed.is_empty() {
                 return Err(format!(
-                    "sn-verify reported refutations or strict @no_trap failures in: {}",
+                    "sn-verify reported refutations or strict no-trap failures in: {}",
                     failed.join(", ")
                 ));
             }

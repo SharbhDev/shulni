@@ -9,6 +9,7 @@ pub enum ObligationKind {
     ShiftRange,
     Ensures,
     VacuousRequires,
+    Overflow,
 }
 
 impl ObligationKind {
@@ -19,6 +20,7 @@ impl ObligationKind {
             Self::ShiftRange => "OBL_SHIFT",
             Self::Ensures => "OBL_ENSURES",
             Self::VacuousRequires => "SN_VERIFY_VACUOUS_REQUIRES",
+            Self::Overflow => "OBL_OVERFLOW",
         }
     }
 }

@@ -581,6 +581,9 @@ pub struct FnIr {
     /// Integer `+ - *` sites (`span_key`) that the range prover shows cannot overflow.
     /// Backends emit plain arithmetic for these sites instead of `BinOpTrap`.
     pub proven_arith: BTreeSet<SpanKey>,
+    /// Every integer `+ - *` and unary `-` site that runs, with its type. A site
+    /// that is not in [`Self::proven_arith`] can trap.
+    pub arith_sites: BTreeMap<SpanKey, IrTy>,
     /// Result type of each `if` and `match` in `body`, typed in its arm scopes.
     /// Both backends read it, so they agree with `check`.
     pub arm_tys: BTreeMap<SpanKey, IrTy>,
@@ -2644,6 +2647,7 @@ pub fn lower_and_check_with_config(
             has_yield,
             body_callees: callees,
             proven_arith: BTreeSet::new(),
+            arith_sites: BTreeMap::new(),
             arm_tys,
         });
     }
@@ -7490,6 +7494,7 @@ struct NoTrapCtx<'a> {
     errs: Option<&'a mut Vec<Diagnostic>>,
     /// Arithmetic sites proven in range.
     proven: BTreeSet<SpanKey>,
+    arith_sites: BTreeMap<SpanKey, IrTy>,
 }
 
 /// Total-order key of a source span: `(line, col, end_line, start_byte, end_byte)`.
@@ -8411,6 +8416,7 @@ impl<'a> NoTrapCtx<'a> {
             return;
         }
         self.sites_checked += 1;
+        self.arith_sites.insert(span_key(span), ty.clone());
         let bin = match op {
             AssignOp::Add => BinOp::Add,
             AssignOp::Sub => BinOp::Sub,
@@ -8435,6 +8441,7 @@ impl<'a> NoTrapCtx<'a> {
     }
 
     fn check_arith_site(&mut self, op: BinOp, lhs: &Expr, rhs: &Expr, w: &IrTy, span: Span) {
+        self.arith_sites.insert(span_key(span), w.clone());
         self.sites_checked += 1;
         if self.arith_in_range(op, lhs, rhs, w) {
             self.proven.insert(span_key(span));
@@ -8653,9 +8660,10 @@ impl<'a> NoTrapCtx<'a> {
                 span,
             } => {
                 self.check_expr(inner);
-                if self.errs.is_some() {
-                    let ty = infer_ir_expr_ty(inner, &self.ty_scopes, self.ty_ctx);
-                    if is_signed_ir_int(&ty) && !crate::backend_common::is_int_literal_expr(inner) {
+                let ty = infer_ir_expr_ty(inner, &self.ty_scopes, self.ty_ctx);
+                if is_signed_ir_int(&ty) && !crate::backend_common::is_int_literal_expr(inner) {
+                    self.arith_sites.insert(span_key(*span), ty.clone());
+                    if self.errs.is_some() {
                         self.sites_checked += 1;
                         let lo = Self::ty_range(&ty).map_or(0, |b| b.0);
                         if self.int_range(inner).is_none_or(|(a, _)| a <= lo) {
@@ -9237,6 +9245,7 @@ fn check_no_trap_module(
             sites_checked: 0,
             errs: if report { Some(&mut *errs) } else { None },
             proven: BTreeSet::new(),
+            arith_sites: BTreeMap::new(),
         };
         for (pname, pty, _) in &f.params {
             let fact = VarFact {
@@ -9245,6 +9254,8 @@ fn check_no_trap_module(
             };
             ctx.bind(pname, pty.clone(), fact);
         }
+        // Only `requires ... else` clauses and the body always run.
+        let mut runtime_sites = BTreeMap::new();
         for c in &f.contracts {
             if c.kind == ContractKind::Ensures {
                 continue;
@@ -9254,13 +9265,17 @@ fn check_no_trap_module(
                 ctx.check_expr(fb);
                 ctx.seed_requires_facts(&c.expr);
                 ctx.seed_rel_facts(&c.expr);
+                runtime_sites.append(&mut ctx.arith_sites);
             }
+            ctx.arith_sites.clear();
         }
+        ctx.arith_sites = runtime_sites;
         ctx.check_stmts(&f.body);
         if report {
             total_sites += ctx.sites_checked;
         }
         f.proven_arith = ctx.proven;
+        f.arith_sites = ctx.arith_sites;
         mutated_roots = ctx.mutated_roots;
         id_scopes = ctx.id_scopes;
         ty_scopes = ctx.ty_scopes;

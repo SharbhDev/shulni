@@ -1,6 +1,8 @@
 //! Integration tests for `Verify Lane V1` (`crates/sn-verify`).
 
-use sn_verify::{VerifyConfig, VerifyVerdict, verify_package, verify_source};
+use sn_verify::{
+    ObligationKind, VerifyConfig, VerifyLane, VerifyVerdict, verify_package, verify_source,
+};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -6297,5 +6299,124 @@ pub fn short_circuit_and_ok(x: U8) -> U8 ! {} requires x == 255 ensures result =
             "expected Proved for {name}, got {f:#?}"
         );
     }
+    Ok(())
+}
+
+/// `--strict-no-trap` requires proof of no overflow for a function with an
+/// `ensures` claim. The default mode proves partial correctness only.
+#[test]
+fn strict_no_trap_requires_overflow_proof_for_ensures_claims() -> Result<(), String> {
+    let strict = VerifyConfig {
+        strict_no_trap: true,
+        ..VerifyConfig::default()
+    };
+    for (src, name) in [
+        // Always traps, so the claim is vacuous.
+        (
+            "pub fn f(x: U8) -> U8 ! {} requires x == 255 ensures result == 0 {\n    x + 1\n}\n",
+            "f",
+        ),
+        // May trap.
+        (
+            "pub fn f(x: U8) -> U8 ! {} ensures result >= 1 {\n    x + 1\n}\n",
+            "f",
+        ),
+        // Traps in a callee.
+        (
+            "pub fn inc(x: U8) -> U8 ! {} {\n    x + 1\n}\n\npub fn f(x: U8) -> U8 ! {} requires x == 255 ensures result == 0 {\n    inc(x)\n}\n",
+            "f",
+        ),
+        // Breaks the `requires` clause of the callee.
+        (
+            "pub fn inc(x: U8) -> U8 ! {} requires x < 10 {\n    x + 1\n}\n\npub fn f(x: U8) -> U8 ! {} requires x == 255 ensures result == 0 {\n    inc(x)\n}\n",
+            "f",
+        ),
+        // Compound assignment.
+        (
+            "pub fn f(x: U8) -> U8 ! {} requires x == 255 ensures result == 0 {\n    let y = x\n    y += 1\n    y\n}\n",
+            "f",
+        ),
+        // Unary minus of the signed minimum.
+        (
+            "pub fn f(x: I8) -> I8 ! {} requires x < 0 ensures result > 0 {\n    -x\n}\n",
+            "f",
+        ),
+    ] {
+        let report = verify_source("strict.sn", src, &strict).map_err(|d| format!("{d:?}"))?;
+        let rep = report.find_fn(name).ok_or("missing report")?;
+        assert_ne!(rep.verdict, VerifyVerdict::Proved, "{src}");
+        assert!(report.has_strict_no_trap_failure(), "{src}");
+        assert!(
+            rep.obligations
+                .iter()
+                .any(|o| o.kind == ObligationKind::Overflow),
+            "{src}: {:?}",
+            rep.obligations
+        );
+    }
+
+    for src in [
+        "pub fn f(x: U8) -> U8 ! {} requires x < 100 ensures result >= 1 {\n    x + 1\n}\n",
+        "pub fn f(x: U8) -> U8 ! {} ensures result <= 255 {\n    if x < 255 { x + 1 } else { x }\n}\n",
+        "pub fn f(x: U8, y: U8) -> U8 ! {} ensures result <= 255 {\n    if y <= x { x - y } else { 0 }\n}\n",
+        "pub fn inc(x: U8) -> U8 ! {} requires x < 10 {\n    x + 1\n}\n\npub fn f(x: U8) -> U8 ! {} requires x < 10 ensures result <= 255 {\n    inc(x)\n}\n",
+        // No claim, so nothing to prove.
+        "pub fn f(x: U8) -> U8 ! {} {\n    x + 1\n}\n",
+    ] {
+        let report = verify_source("strict.sn", src, &strict).map_err(|d| format!("{d:?}"))?;
+        assert!(
+            !report.has_strict_no_trap_failure(),
+            "{src}: {:?}",
+            report.functions
+        );
+        let rep = report.find_fn("f").ok_or("missing report")?;
+        assert_eq!(rep.verdict, VerifyVerdict::Proved, "{src}");
+    }
+
+    // A call chain is safe or unsafe as its last link is.
+    for (leaf, safe) in [("wrap_add(x, 1)", true), ("x + 1", false)] {
+        let mut src = format!("pub fn g0(x: U8) -> U8 ! {{}} {{\n    {leaf}\n}}\n");
+        for i in 1..20 {
+            let prev = i - 1;
+            src.push_str(&format!(
+                "pub fn g{i}(x: U8) -> U8 ! {{}} {{\n    g{prev}(x)\n}}\n"
+            ));
+        }
+        src.push_str("pub fn f(x: U8) -> U8 ! {} ensures result <= 255 {\n    g19(x)\n}\n");
+        let report = verify_source("chain.sn", &src, &strict).map_err(|d| format!("{d:?}"))?;
+        assert_eq!(report.has_strict_no_trap_failure(), !safe, "{leaf}");
+    }
+
+    // The requirement does not depend on the lane or on a solver.
+    let v2 = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some("does-not-exist-cvc5".into()),
+        ..strict.clone()
+    };
+    let src = "pub fn f(x: U8) -> U8 ! {} requires x == 255 ensures result == 0 {\n    x + 1\n}\n";
+    let report = verify_source("v2.sn", src, &v2).map_err(|d| format!("{d:?}"))?;
+    assert!(
+        report.has_strict_no_trap_failure(),
+        "{:?}",
+        report.functions
+    );
+
+    // SARIF names the rule and reports the gap as a warning.
+    let src = "pub fn f(x: U8) -> U8 ! {} ensures result >= 1 {\n    x + 1\n}\n";
+    let sarif = verify_source("sarif.sn", src, &strict)
+        .map_err(|d| format!("{d:?}"))?
+        .to_sarif("sarif.sn");
+    assert!(sarif.contains("NoOverflow"), "{sarif}");
+    assert!(sarif.contains("\"level\":\"warning\""), "{sarif}");
+
+    // In the default mode a trap on some inputs does not
+    // block the proof.
+    let src = "pub fn f(x: U8) -> U8 ! {} ensures result >= 1 {\n    x + 1\n}\n";
+    let report =
+        verify_source("partial.sn", src, &VerifyConfig::default()).map_err(|d| format!("{d:?}"))?;
+    assert_eq!(
+        report.find_fn("f").ok_or("missing report")?.verdict,
+        VerifyVerdict::Proved
+    );
     Ok(())
 }

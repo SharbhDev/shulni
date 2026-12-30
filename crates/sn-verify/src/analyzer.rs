@@ -8,7 +8,7 @@ use crate::domain::{
 use crate::emitted::{bit_not_ty, bit_ty};
 use crate::falsify;
 use srx_sn::frontend::{BinOp, Effect, Expr, MatchArm, Span, Stmt, UnOp};
-use srx_sn::ir::{ContractKind, FnIr, IrTy, ModuleIr, span_key};
+use srx_sn::ir::{ContractKind, FnIr, IrTy, ModuleIr, SpanKey, span_key};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use crate::types::{
@@ -71,6 +71,7 @@ struct Analyzer<'a> {
     ok_handle_idx_seen: bool,
     ok_param_handle_idx: Option<BTreeMap<usize, Interval>>,
     ok_ret_param_diffs: Option<BTreeMap<(usize, Option<String>), i128>>,
+    overflow: OverflowWalk,
 }
 
 impl<'a> Analyzer<'a> {
@@ -114,6 +115,7 @@ impl<'a> Analyzer<'a> {
             ok_handle_idx_seen: false,
             ok_param_handle_idx: None,
             ok_ret_param_diffs: None,
+            overflow: OverflowWalk::default(),
         }
     }
 
@@ -1361,6 +1363,15 @@ impl<'a> Analyzer<'a> {
                             BinOp::Shl | BinOp::Shr => {
                                 self.record_shift(&env, &lhs_expr, value, span.line, span.col);
                             }
+                            BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                                self.record_overflow(
+                                    &env,
+                                    *span,
+                                    Some(bop),
+                                    &lhs_expr,
+                                    Some(value),
+                                );
+                            }
                             _ => {}
                         }
                         let compound = Expr::Bin {
@@ -1462,6 +1473,15 @@ impl<'a> Analyzer<'a> {
                             }
                             BinOp::Shl | BinOp::Shr => {
                                 self.record_shift(&env, &lhs_elem, value, span.line, span.col);
+                            }
+                            BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                                self.record_overflow(
+                                    &env,
+                                    *span,
+                                    Some(bop),
+                                    &lhs_elem,
+                                    Some(value),
+                                );
                             }
                             _ => {}
                         }
@@ -1737,6 +1757,63 @@ impl<'a> Analyzer<'a> {
         (env, always_exits)
     }
 
+    /// Records whether the intervals keep the arithmetic site at `span` in range.
+    /// `rhs` is `None` for unary `-`.
+    fn record_overflow(
+        &mut self,
+        env: &RelEnv,
+        span: Span,
+        op: Option<BinOp>,
+        lhs: &Expr,
+        rhs: Option<&Expr>,
+    ) {
+        let site = span_key(span);
+        let Some((lo, hi)) = self
+            .func
+            .arith_sites
+            .get(&site)
+            .and_then(crate::domain::int_ty_bounds)
+        else {
+            return;
+        };
+        let (li, _) = env.eval_interval(lhs, &self.consts);
+        let exact = match (op, rhs) {
+            (Some(op), Some(rhs)) => {
+                let (ri, _) = env.eval_interval(rhs, &self.consts);
+                match op {
+                    BinOp::Add => li.iv_add(ri),
+                    BinOp::Sub => li.iv_sub(ri),
+                    _ => li.iv_mul(ri),
+                }
+            }
+            _ => li.iv_neg(),
+        };
+        let stale =
+            self.expr_has_mutation(lhs) || rhs.is_some_and(|rhs| self.expr_has_mutation(rhs));
+        if env.unreachable || (!stale && (exact.is_empty() || (exact.lo >= lo && exact.hi <= hi))) {
+            self.overflow.proved.insert(site);
+        } else {
+            self.overflow.unproved.insert(site);
+        }
+    }
+
+    /// Records a call whose plain `requires` clauses are not proved.
+    fn record_call(&mut self, env: &RelEnv, span: Span, callee: &str, args: &[Expr]) {
+        let has_requires = self.lookup_fn_ir(callee).is_some_and(|f| {
+            f.contracts
+                .iter()
+                .any(|c| c.kind == ContractKind::Requires && c.fallback.is_none())
+        });
+        let proved = self
+            .lookup_summary(callee)
+            .is_some_and(|s| self.callee_requires_proved(env, s, args).is_some());
+        if has_requires && !proved && !env.unreachable {
+            self.overflow
+                .unmet_calls
+                .insert(span_key(span), callee.to_owned());
+        }
+    }
+
     fn eval_expr(&mut self, env: &mut RelEnv, expr: &Expr) -> (Interval, Option<LinearForm>) {
         match expr {
             Expr::Index {
@@ -1803,6 +1880,9 @@ impl<'a> Analyzer<'a> {
                     }
                     _ => {
                         let _ = self.eval_expr(env, rhs);
+                        if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
+                            self.record_overflow(env, *span, Some(*op), lhs, Some(rhs));
+                        }
                     }
                 }
                 if self.expr_has_mutation(lhs) || self.expr_has_mutation(rhs) {
@@ -1815,8 +1895,15 @@ impl<'a> Analyzer<'a> {
                     (iv, form)
                 }
             }
-            Expr::Unary { expr: inner, .. } => {
+            Expr::Unary {
+                op,
+                expr: inner,
+                span,
+            } => {
                 let _ = self.eval_expr(env, inner);
+                if *op == UnOp::Neg {
+                    self.record_overflow(env, *span, None, inner, None);
+                }
                 if self.expr_has_mutation(inner) {
                     (Interval::top(), None)
                 } else {
@@ -1827,11 +1914,14 @@ impl<'a> Analyzer<'a> {
                     (iv, form)
                 }
             }
-            Expr::Call { callee, args, .. } => {
+            Expr::Call {
+                callee, args, span, ..
+            } => {
                 let mut arg_evals = Vec::with_capacity(args.len());
                 for a in args {
                     arg_evals.push(self.eval_expr(env, a));
                 }
+                self.record_call(env, *span, callee, args);
                 let ret = if !self.has_fn_or_extern(callee)
                     && let Some(b) = parse_int_builtin(callee)
                     && args.len() == b.arity()
@@ -1934,10 +2024,14 @@ impl<'a> Analyzer<'a> {
                 ret
             }
             Expr::Try(inner, _) => {
-                if let Expr::Call { callee, args, .. } = inner.as_ref() {
+                if let Expr::Call {
+                    callee, args, span, ..
+                } = inner.as_ref()
+                {
                     for a in args {
                         let _ = self.eval_expr(env, a);
                     }
+                    self.record_call(env, *span, callee, args);
                     let ret = if let Some(summary) = self.lookup_summary(callee)
                         && self.callee_requires_proved(env, summary, args).is_some()
                         && let Some(ok_iv) = summary.ok_ret
@@ -4364,6 +4458,31 @@ pub(crate) struct ModuleSummaries(BTreeMap<String, FnSummary>);
 pub(crate) fn build_module_summaries(module: &ModuleIr) -> ModuleSummaries {
     let pass1 = build_summaries_pass(module, &BTreeMap::new());
     ModuleSummaries(build_summaries_pass(module, &pass1))
+}
+
+/// What the intervals prove about the trapping sites and the calls of a function.
+#[derive(Default)]
+pub(crate) struct OverflowWalk {
+    /// Arithmetic sites that no visit could overflow.
+    pub(crate) proved: BTreeSet<SpanKey>,
+    unproved: BTreeSet<SpanKey>,
+    /// Calls whose plain `requires` clauses are not proved, with the callee name.
+    pub(crate) unmet_calls: BTreeMap<SpanKey, String>,
+}
+
+/// Walks `func` for the `--strict-no-trap` overflow pass.
+pub(crate) fn walk_overflow(
+    module: &ModuleIr,
+    func: &FnIr,
+    summaries: &ModuleSummaries,
+) -> OverflowWalk {
+    let mut analyzer = Analyzer::new(module, func, &summaries.0);
+    let base_env = analyzer.init_base_env();
+    let body_env = analyzer.eval_requires_contracts(base_env);
+    let _ = analyzer.eval_stmts_inner(&func.body, body_env, true, true);
+    let mut walk = analyzer.overflow;
+    walk.proved.retain(|site| !walk.unproved.contains(site));
+    walk
 }
 
 /// Analyzes one lowered function under `Verify Lane V1` using precomputed module summaries.

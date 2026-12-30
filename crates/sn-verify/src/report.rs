@@ -1,8 +1,8 @@
 //! Zero-dependency SARIF 2.1.0 and compact summary formatters for `sn-verify`.
 
 use crate::{
-    FnVerifyReport, ModuleVerifyReport, ObligationStatus, VerifyVerdict, json_escape,
-    sanitize_diagnostic_text,
+    FnVerifyReport, ModuleVerifyReport, ObligationKind, ObligationStatus, VerifyVerdict,
+    json_escape, sanitize_diagnostic_text,
 };
 
 const SARIF_SCHEMA: &str = "https://json.schemastore.org/sarif-2.1.0.json";
@@ -284,7 +284,8 @@ fn collect_sarif_results(
                     emitted_for_fn = true;
                 }
                 ObligationStatus::Unknown => {
-                    let level = if f.is_no_trap || f.vacuous {
+                    let level = if f.is_no_trap || f.vacuous || obl.kind == ObligationKind::Overflow
+                    {
                         "warning"
                     } else {
                         "note"
@@ -352,6 +353,11 @@ pub fn to_sarif_multi(items: &[(&ModuleVerifyReport, &str)]) -> String {
             "OBL_ENSURES",
             "EnsuresPostcondition",
             "Function must satisfy declared ensures postcondition on normal return.",
+        ),
+        (
+            "OBL_OVERFLOW",
+            "NoOverflow",
+            "Integer arithmetic must not overflow under --strict-no-trap.",
         ),
         (
             "SN_VERIFY_UNAVAILABLE",

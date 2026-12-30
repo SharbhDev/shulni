@@ -13,6 +13,8 @@ mod emitted;
 #[cfg(feature = "in-process-oracle")]
 pub mod falsify;
 pub mod liveness;
+#[cfg(feature = "in-process-oracle")]
+mod overflow;
 pub mod report;
 pub mod scrub;
 pub mod sha256;
@@ -560,9 +562,12 @@ impl ModuleVerifyReport {
     }
 
     pub fn has_strict_no_trap_failure(&self) -> bool {
-        self.functions
-            .iter()
-            .any(|f| f.is_no_trap && f.verdict != VerifyVerdict::Proved)
+        self.functions.iter().any(|f| {
+            (f.is_no_trap && f.verdict != VerifyVerdict::Proved)
+                || f.obligations
+                    .iter()
+                    .any(|o| o.kind == ObligationKind::Overflow)
+        })
     }
 
     pub fn no_trap_count(&self) -> usize {
@@ -808,6 +813,9 @@ pub fn verify_module_ir(module: &ModuleIr, config: &VerifyConfig) -> ModuleVerif
             cex: res.cex,
             obligations: res.obligations,
         });
+    }
+    if config.strict_no_trap {
+        overflow::require_no_overflow(module, &mut reports);
     }
     let trusted_extern_fns = module
         .externs
