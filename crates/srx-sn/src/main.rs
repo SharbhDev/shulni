@@ -456,7 +456,7 @@ fn cmd_fmt(args: &[String]) -> Result<(), (u8, String)> {
         } else if a.starts_with('-') {
             return Err((3, format!("Unknown fmt argument '{a}'.")));
         } else {
-            paths.push(validate_cli_path_arg("fmt input path", a, false, false)?);
+            paths.push(validate_cli_input_path_arg("fmt input path", a, false)?);
         }
     }
     if paths.is_empty() {
@@ -573,7 +573,7 @@ fn cmd_fix(args: &[String]) -> Result<(), (u8, String)> {
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown fix argument '{other}'.")));
             }
-            p => paths.push(validate_cli_path_arg("fix input path", p, false, false)?),
+            p => paths.push(validate_cli_input_path_arg("fix input path", p, false)?),
         }
     }
     if paths.is_empty() {
@@ -666,7 +666,7 @@ fn cmd_check(args: &[String]) -> Result<(), (u8, String)> {
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown check argument '{other}'.")));
             }
-            p => paths.push(validate_cli_path_arg("check input path", p, false, false)?),
+            p => paths.push(validate_cli_input_path_arg("check input path", p, false)?),
         }
         i += 1;
     }
@@ -1251,6 +1251,32 @@ fn validate_cli_path_arg(
         }
     }
     Ok(path)
+}
+
+fn validate_cli_input_path_arg(
+    label: &str,
+    raw: &str,
+    reject_leading_dash: bool,
+) -> Result<PathBuf, (u8, String)> {
+    if raw.is_empty()
+        || raw.len() > MAX_FRONTIER_PATH_ARG_BYTES
+        || (reject_leading_dash && raw.starts_with('-'))
+        || has_worker_arg_control(raw)
+    {
+        return Err((3, format!("Invalid {label} value.")));
+    }
+    Ok(PathBuf::from(raw))
+}
+
+fn validate_cli_value_arg(label: &str, raw: &str) -> Result<String, (u8, String)> {
+    if raw.is_empty()
+        || raw.starts_with('-')
+        || raw.len() > MAX_FRONTIER_PATH_ARG_BYTES
+        || has_worker_arg_control(raw)
+    {
+        return Err((3, format!("Invalid {label} value.")));
+    }
+    Ok(raw.to_owned())
 }
 
 fn validate_frontier_path_arg(
@@ -2393,31 +2419,45 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
 
 fn cmd_cas_index(args: &[String]) -> Result<(), (u8, String)> {
     let mut cache_dir = PathBuf::from("target/sn-cache");
+    let mut cache_dir_set = false;
     let mut epoch = 0u64;
+    let mut epoch_set = false;
+    let mut profile_set = false;
     let mut config = CompileConfig::default();
     let mut paths = Vec::new();
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
             "--cache-dir" => {
+                if cache_dir_set {
+                    return Err((3, "Duplicate cas-index --cache-dir flag.".to_owned()));
+                }
                 i += 1;
                 if let Some(p) = args.get(i) {
-                    cache_dir = PathBuf::from(p);
+                    cache_dir = validate_cli_path_arg("cas-index --cache-dir", p, true, false)?;
+                    cache_dir_set = true;
                 } else {
                     return Err((3, "Missing value for --cache-dir.".to_owned()));
                 }
             }
             "--epoch" => {
+                if epoch_set {
+                    return Err((3, "Duplicate cas-index --epoch flag.".to_owned()));
+                }
                 i += 1;
                 if let Some(v) = args.get(i) {
                     epoch = v
                         .parse::<u64>()
                         .map_err(|e| (3, format!("Bad --epoch: {e}")))?;
+                    epoch_set = true;
                 } else {
                     return Err((3, "Missing value for --epoch.".to_owned()));
                 }
             }
             "--profile" => {
+                if profile_set {
+                    return Err((3, "Duplicate cas-index --profile flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((
@@ -2426,11 +2466,16 @@ fn cmd_cas_index(args: &[String]) -> Result<(), (u8, String)> {
                     ));
                 };
                 config.target_profile = parse_profile(val)?;
+                profile_set = true;
             }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown cas-index argument '{other}'.")));
             }
-            p => paths.push(PathBuf::from(p)),
+            p => paths.push(validate_cli_input_path_arg(
+                "cas-index input path",
+                p,
+                false,
+            )?),
         }
         i += 1;
     }
@@ -2748,6 +2793,7 @@ fn parse_batch_manifest(raw: &str) -> Result<Vec<cas::PatchOp>, String> {
 
 fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
     let mut cache_dir = PathBuf::from("target/sn-cache");
+    let mut cache_dir_set = false;
     let mut target: Option<PathBuf> = None;
     let mut handle: Option<String> = None;
     let mut patch_file: Option<PathBuf> = None;
@@ -2758,9 +2804,11 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
     let mut expect_file_hash: Option<String> = None;
     let mut lock_contracts = false;
     let mut json = false;
+    let mut profile_set = false;
     let mut diag_cap = cas::DiagCapConfig::default();
     let mut config = CompileConfig::default();
     let mut epoch = 0u64;
+    let mut epoch_set = false;
     let mut i = 0usize;
     while i < args.len() {
         let arg = args[i].as_str();
@@ -2770,13 +2818,20 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
         }
         match arg {
             "--cache-dir" => {
+                if cache_dir_set {
+                    return Err((3, "Duplicate cas-patch --cache-dir flag.".to_owned()));
+                }
                 i += 1;
-                cache_dir = args
-                    .get(i)
-                    .map(PathBuf::from)
-                    .ok_or_else(|| (3, "Missing value for --cache-dir.".to_owned()))?;
+                let Some(val) = args.get(i) else {
+                    return Err((3, "Missing value for --cache-dir.".to_owned()));
+                };
+                cache_dir = validate_cli_path_arg("cas-patch --cache-dir", val, true, false)?;
+                cache_dir_set = true;
             }
             "--profile" => {
+                if profile_set {
+                    return Err((3, "Duplicate cas-patch --profile flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((
@@ -2785,55 +2840,129 @@ fn cmd_cas_patch(args: &[String]) -> Result<(), (u8, String)> {
                     ));
                 };
                 config.target_profile = parse_profile(val)?;
+                profile_set = true;
             }
-            "--lock-contracts" => lock_contracts = true,
-            "--json" => json = true,
+            "--lock-contracts" => {
+                if lock_contracts {
+                    return Err((3, "Duplicate cas-patch --lock-contracts flag.".to_owned()));
+                }
+                lock_contracts = true;
+            }
+            "--json" => {
+                if json {
+                    return Err((3, "Duplicate cas-patch --json flag.".to_owned()));
+                }
+                json = true;
+            }
             "--emit-candidate" => {
+                if emit_candidate.is_some() {
+                    return Err((3, "Duplicate cas-patch --emit-candidate flag.".to_owned()));
+                }
                 i += 1;
-                emit_candidate = Some(
-                    args.get(i)
-                        .map(PathBuf::from)
-                        .ok_or_else(|| (3, "Missing value for --emit-candidate.".to_owned()))?,
-                );
+                let Some(val) = args.get(i) else {
+                    return Err((3, "Missing value for --emit-candidate.".to_owned()));
+                };
+                emit_candidate = Some(validate_cli_path_arg(
+                    "cas-patch --emit-candidate",
+                    val,
+                    true,
+                    true,
+                )?);
             }
             "--batch-manifest" => {
+                if batch_manifest.is_some() {
+                    return Err((3, "Duplicate cas-patch --batch-manifest flag.".to_owned()));
+                }
                 i += 1;
-                batch_manifest = Some(
-                    args.get(i)
-                        .map(PathBuf::from)
-                        .ok_or_else(|| (3, "Missing value for --batch-manifest.".to_owned()))?,
-                );
+                let Some(val) = args.get(i) else {
+                    return Err((3, "Missing value for --batch-manifest.".to_owned()));
+                };
+                batch_manifest = Some(validate_cli_input_path_arg(
+                    "cas-patch --batch-manifest",
+                    val,
+                    true,
+                )?);
             }
             "--target" => {
+                if target.is_some() {
+                    return Err((3, "Duplicate cas-patch --target flag.".to_owned()));
+                }
                 i += 1;
-                target = args.get(i).map(PathBuf::from);
+                let Some(val) = args.get(i) else {
+                    return Err((3, "Missing value for --target.".to_owned()));
+                };
+                target = Some(validate_cli_input_path_arg(
+                    "cas-patch --target",
+                    val,
+                    true,
+                )?);
             }
             "--handle" => {
+                if handle.is_some() {
+                    return Err((3, "Duplicate cas-patch --handle flag.".to_owned()));
+                }
                 i += 1;
-                handle = args.get(i).cloned();
+                let Some(val) = args.get(i) else {
+                    return Err((3, "Missing value for --handle.".to_owned()));
+                };
+                handle = Some(validate_cli_value_arg("cas-patch --handle", val)?);
             }
             "--patch-file" => {
+                if patch_file.is_some() {
+                    return Err((3, "Duplicate cas-patch --patch-file flag.".to_owned()));
+                }
                 i += 1;
-                patch_file = args.get(i).map(PathBuf::from);
+                let Some(val) = args.get(i) else {
+                    return Err((3, "Missing value for --patch-file.".to_owned()));
+                };
+                patch_file = Some(validate_cli_input_path_arg(
+                    "cas-patch --patch-file",
+                    val,
+                    true,
+                )?);
             }
             "--expect-body-hash" => {
+                if expect_body_hash.is_some() {
+                    return Err((3, "Duplicate cas-patch --expect-body-hash flag.".to_owned()));
+                }
                 i += 1;
-                expect_body_hash = args.get(i).cloned();
+                let Some(val) = args.get(i) else {
+                    return Err((3, "Missing value for --expect-body-hash.".to_owned()));
+                };
+                expect_body_hash =
+                    Some(validate_cli_value_arg("cas-patch --expect-body-hash", val)?);
             }
             "--expect-sig-hash" => {
+                if expect_sig_hash.is_some() {
+                    return Err((3, "Duplicate cas-patch --expect-sig-hash flag.".to_owned()));
+                }
                 i += 1;
-                expect_sig_hash = args.get(i).cloned();
+                let Some(val) = args.get(i) else {
+                    return Err((3, "Missing value for --expect-sig-hash.".to_owned()));
+                };
+                expect_sig_hash = Some(validate_cli_value_arg("cas-patch --expect-sig-hash", val)?);
             }
             "--expect-file-hash" => {
+                if expect_file_hash.is_some() {
+                    return Err((3, "Duplicate cas-patch --expect-file-hash flag.".to_owned()));
+                }
                 i += 1;
-                expect_file_hash = args.get(i).cloned();
+                let Some(val) = args.get(i) else {
+                    return Err((3, "Missing value for --expect-file-hash.".to_owned()));
+                };
+                expect_file_hash =
+                    Some(validate_cli_value_arg("cas-patch --expect-file-hash", val)?);
             }
             "--epoch" => {
+                if epoch_set {
+                    return Err((3, "Duplicate cas-patch --epoch flag.".to_owned()));
+                }
                 i += 1;
                 if let Some(v) = args.get(i) {
                     epoch = v
                         .parse::<u64>()
                         .map_err(|e| (3, format!("Bad --epoch: {e}")))?;
+                    epoch_set = true;
                 } else {
                     return Err((3, "Missing value for --epoch.".to_owned()));
                 }
@@ -2973,26 +3102,63 @@ fn cmd_map_trap(args: &[String]) -> Result<(), (u8, String)> {
     while i < args.len() {
         match args[i].as_str() {
             "--map" => {
+                if map_path.is_some() {
+                    return Err((3, "Duplicate map-trap --map flag.".to_owned()));
+                }
                 i += 1;
-                map_path = args.get(i).map(PathBuf::from);
+                let Some(val) = args.get(i) else {
+                    return Err((3, "Missing value for --map.".to_owned()));
+                };
+                map_path = Some(validate_cli_input_path_arg("map-trap --map", val, true)?);
             }
             "--map-dir" => {
+                if map_dir.is_some() {
+                    return Err((3, "Duplicate map-trap --map-dir flag.".to_owned()));
+                }
                 i += 1;
-                map_dir = args.get(i).map(PathBuf::from);
+                let Some(val) = args.get(i) else {
+                    return Err((3, "Missing value for --map-dir.".to_owned()));
+                };
+                map_dir = Some(validate_cli_input_path_arg(
+                    "map-trap --map-dir",
+                    val,
+                    true,
+                )?);
             }
             "--fault" => {
+                if fault_arg.is_some() {
+                    return Err((3, "Duplicate map-trap --fault flag.".to_owned()));
+                }
                 i += 1;
-                fault_arg = args.get(i).cloned();
+                let Some(val) = args.get(i) else {
+                    return Err((3, "Missing value for --fault.".to_owned()));
+                };
+                fault_arg = Some(validate_cli_value_arg("map-trap --fault", val)?);
             }
             "--site" => {
+                if site_arg.is_some() {
+                    return Err((3, "Duplicate map-trap --site flag.".to_owned()));
+                }
                 i += 1;
-                site_arg = args.get(i).cloned();
+                let Some(val) = args.get(i) else {
+                    return Err((3, "Missing value for --site.".to_owned()));
+                };
+                site_arg = Some(validate_cli_value_arg("map-trap --site", val)?);
             }
             "--symbol" => {
+                if symbol.is_some() {
+                    return Err((3, "Duplicate map-trap --symbol flag.".to_owned()));
+                }
                 i += 1;
-                symbol = args.get(i).cloned();
+                let Some(val) = args.get(i) else {
+                    return Err((3, "Missing value for --symbol.".to_owned()));
+                };
+                symbol = Some(validate_cli_value_arg("map-trap --symbol", val)?);
             }
             "--line" => {
+                if line.is_some() {
+                    return Err((3, "Duplicate map-trap --line flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((3, "map-trap --line requires a positive integer.".to_owned()));
@@ -3003,6 +3169,9 @@ fn cmd_map_trap(args: &[String]) -> Result<(), (u8, String)> {
                 );
             }
             "--func-index" => {
+                if func_index.is_some() {
+                    return Err((3, "Duplicate map-trap --func-index flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((
@@ -3016,6 +3185,9 @@ fn cmd_map_trap(args: &[String]) -> Result<(), (u8, String)> {
                 );
             }
             "--wasm-offset" => {
+                if wasm_offset.is_some() {
+                    return Err((3, "Duplicate map-trap --wasm-offset flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((
@@ -3241,10 +3413,14 @@ fn cmd_map_trap(args: &[String]) -> Result<(), (u8, String)> {
 
 fn cmd_stdlib_index(args: &[String]) -> Result<(), (u8, String)> {
     let mut max_tokens = guide::MAX_STDLIB_INDEX_TOKENS;
+    let mut max_tokens_set = false;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
             "--max-tokens" => {
+                if max_tokens_set {
+                    return Err((3, "Duplicate stdlib-index --max-tokens flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((
@@ -3255,6 +3431,7 @@ fn cmd_stdlib_index(args: &[String]) -> Result<(), (u8, String)> {
                 max_tokens = val
                     .parse::<usize>()
                     .map_err(|e| (3, format!("Bad --max-tokens value '{val}': {e}")))?;
+                max_tokens_set = true;
             }
             other => {
                 return Err((3, format!("Unknown stdlib-index argument '{other}'.")));
@@ -3366,26 +3543,31 @@ fn cmd_inspect_wave(args: &[String]) -> Result<(), (u8, String)> {
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
-            "--json" => json_mode = true,
+            "--json" => {
+                if json_mode {
+                    return Err((3, "Duplicate inspect-wave --json flag.".to_owned()));
+                }
+                json_mode = true;
+            }
             "--stem" => {
+                if stem.is_some() {
+                    return Err((3, "Duplicate inspect-wave --stem flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((3, "inspect-wave --stem requires a value.".to_owned()));
                 };
-                if val.is_empty() {
-                    return Err((3, "inspect-wave --stem must not be empty.".to_owned()));
-                }
-                stem = Some(val.clone());
+                stem = Some(validate_cli_value_arg("inspect-wave --stem", val)?);
             }
             "--stdin-name" => {
+                if stdin_name.is_some() {
+                    return Err((3, "Duplicate inspect-wave --stdin-name flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((3, "inspect-wave --stdin-name requires a value.".to_owned()));
                 };
-                if val.is_empty() {
-                    return Err((3, "inspect-wave --stdin-name must not be empty.".to_owned()));
-                }
-                stdin_name = Some(val.clone());
+                stdin_name = Some(validate_cli_value_arg("inspect-wave --stdin-name", val)?);
             }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown inspect-wave flag '{other}'.")));
@@ -3397,7 +3579,9 @@ fn cmd_inspect_wave(args: &[String]) -> Result<(), (u8, String)> {
                         "inspect-wave accepts at most one .sn source path.".to_owned(),
                     ));
                 }
-                file_arg = Some(other.to_owned());
+                let validated =
+                    validate_cli_input_path_arg("inspect-wave input path", other, false)?;
+                file_arg = Some(validated.to_string_lossy().into_owned());
             }
         }
         i += 1;
@@ -3522,7 +3706,12 @@ fn cmd_grammar_ebnf(args: &[String]) -> Result<(), (u8, String)> {
     let mut use_gbnf = false;
     for arg in args {
         match arg.as_str() {
-            "--gbnf" => use_gbnf = true,
+            "--gbnf" => {
+                if use_gbnf {
+                    return Err((3, "Duplicate grammar-ebnf --gbnf flag.".to_owned()));
+                }
+                use_gbnf = true;
+            }
             other => return Err((3, format!("Unknown grammar-ebnf argument '{other}'."))),
         }
     }
@@ -3539,9 +3728,14 @@ fn cmd_grammar_ebnf(args: &[String]) -> Result<(), (u8, String)> {
 }
 
 fn cmd_graph(args: &[String]) -> Result<(), (u8, String)> {
+    let mut json = false;
     let mut target: Option<PathBuf> = None;
     for a in args {
         if a == "--json" {
+            if json {
+                return Err((3, "Duplicate graph --json flag.".to_owned()));
+            }
+            json = true;
             continue;
         }
         if a.starts_with('-') {
@@ -3550,7 +3744,7 @@ fn cmd_graph(args: &[String]) -> Result<(), (u8, String)> {
         if target.is_some() {
             return Err((3, "graph accepts exactly one .sn path.".to_owned()));
         }
-        target = Some(PathBuf::from(a));
+        target = Some(validate_cli_input_path_arg("graph input path", a, false)?);
     }
     let Some(path) = target else {
         return Err((3, "graph requires one .sn path.".to_owned()));
@@ -3565,6 +3759,8 @@ fn cmd_graph(args: &[String]) -> Result<(), (u8, String)> {
 }
 
 fn cmd_budget(args: &[String]) -> Result<(), (u8, String)> {
+    let mut json = false;
+    let mut profile_set = false;
     let mut max_frame_bytes: Option<usize> = None;
     let mut max_sram_bytes: Option<usize> = None;
     let mut config = CompileConfig::default();
@@ -3572,8 +3768,16 @@ fn cmd_budget(args: &[String]) -> Result<(), (u8, String)> {
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
-            "--json" => {}
+            "--json" => {
+                if json {
+                    return Err((3, "Duplicate budget --json flag.".to_owned()));
+                }
+                json = true;
+            }
             "--profile" => {
+                if profile_set {
+                    return Err((3, "Duplicate budget --profile flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((
@@ -3582,8 +3786,12 @@ fn cmd_budget(args: &[String]) -> Result<(), (u8, String)> {
                     ));
                 };
                 config.target_profile = parse_profile(val)?;
+                profile_set = true;
             }
             "--max-frame-bytes" => {
+                if max_frame_bytes.is_some() {
+                    return Err((3, "Duplicate budget --max-frame-bytes flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((
@@ -3597,6 +3805,9 @@ fn cmd_budget(args: &[String]) -> Result<(), (u8, String)> {
                 );
             }
             "--max-sram-bytes" => {
+                if max_sram_bytes.is_some() {
+                    return Err((3, "Duplicate budget --max-sram-bytes flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((
@@ -3612,7 +3823,7 @@ fn cmd_budget(args: &[String]) -> Result<(), (u8, String)> {
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown budget argument '{other}'.")));
             }
-            p => paths.push(PathBuf::from(p)),
+            p => paths.push(validate_cli_input_path_arg("budget input path", p, false)?),
         }
         i += 1;
     }
@@ -3627,7 +3838,11 @@ fn cmd_budget(args: &[String]) -> Result<(), (u8, String)> {
                     for d in &errs {
                         eprintln!(
                             "{}:{}:{}: [{}] {}",
-                            d.file, d.span.line, d.span.col, d.code, d.message
+                            d.file,
+                            d.span.line,
+                            d.span.col,
+                            d.code,
+                            inspect::scrub_secret_text(&d.message)
                         );
                     }
                     (
@@ -3658,9 +3873,14 @@ fn cmd_budget(args: &[String]) -> Result<(), (u8, String)> {
 }
 
 fn cmd_fix_plan(args: &[String]) -> Result<(), (u8, String)> {
+    let mut json = false;
     let mut target: Option<PathBuf> = None;
     for a in args {
         if a == "--json" {
+            if json {
+                return Err((3, "Duplicate fix-plan --json flag.".to_owned()));
+            }
+            json = true;
             continue;
         }
         if a.starts_with('-') {
@@ -3669,7 +3889,11 @@ fn cmd_fix_plan(args: &[String]) -> Result<(), (u8, String)> {
         if target.is_some() {
             return Err((3, "fix-plan accepts exactly one .sn path.".to_owned()));
         }
-        target = Some(PathBuf::from(a));
+        target = Some(validate_cli_input_path_arg(
+            "fix-plan input path",
+            a,
+            false,
+        )?);
     }
     let Some(path) = target else {
         return Err((3, "fix-plan requires one .sn path.".to_owned()));
@@ -3685,20 +3909,29 @@ fn cmd_fix_plan(args: &[String]) -> Result<(), (u8, String)> {
 fn cmd_repo_map(args: &[String]) -> Result<(), (u8, String)> {
     let mut seeds = Vec::new();
     let mut max_tokens = repomap::DEFAULT_REPO_MAP_MAX_TOKENS;
+    let mut max_tokens_set = false;
     let mut json = false;
     let mut paths = Vec::new();
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
-            "--json" => json = true,
+            "--json" => {
+                if json {
+                    return Err((3, "Duplicate repo-map --json flag.".to_owned()));
+                }
+                json = true;
+            }
             "--seed" => {
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((3, "repo-map --seed requires a file path.".to_owned()));
                 };
-                seeds.push(PathBuf::from(val));
+                seeds.push(validate_cli_input_path_arg("repo-map --seed", val, true)?);
             }
             "--max-tokens" => {
+                if max_tokens_set {
+                    return Err((3, "Duplicate repo-map --max-tokens flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((
@@ -3709,11 +3942,16 @@ fn cmd_repo_map(args: &[String]) -> Result<(), (u8, String)> {
                 max_tokens = val
                     .parse::<usize>()
                     .map_err(|e| (3, format!("Bad --max-tokens value '{val}': {e}")))?;
+                max_tokens_set = true;
             }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown repo-map argument '{other}'.")));
             }
-            p => paths.push(PathBuf::from(p)),
+            p => paths.push(validate_cli_input_path_arg(
+                "repo-map input path",
+                p,
+                false,
+            )?),
         }
         i += 1;
     }
@@ -4332,13 +4570,17 @@ mod io_hardening_tests {
     #[test]
     fn fmt_fix_check_reject_duplicate_flags_unknown_flags_and_unsafe_paths() {
         let s = |xs: &[&str]| xs.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
+        assert!(
+            validate_cli_input_path_arg("fmt input path", "../../wave4/stage2/parser.sn", false)
+                .is_ok()
+        );
         let bad_cases = [
             (
                 "fmt dup --check",
                 cmd_fmt(&s(&["--check", "--check", "a.sn"])),
             ),
             ("fmt unknown flag", cmd_fmt(&s(&["--bogus", "a.sn"]))),
-            ("fmt traversal", cmd_fmt(&s(&["../a.sn"]))),
+            ("fmt empty", cmd_fmt(&s(&[""]))),
             ("fmt bidi", cmd_fmt(&s(&["a\u{202E}b.sn"]))),
             ("fmt ctrl", cmd_fmt(&s(&["a\nb.sn"]))),
             (
@@ -4347,7 +4589,7 @@ mod io_hardening_tests {
             ),
             ("fix dup --json", cmd_fix(&s(&["--json", "--json", "a.sn"]))),
             ("fix unknown flag", cmd_fix(&s(&["--bogus", "a.sn"]))),
-            ("fix traversal", cmd_fix(&s(&["../a.sn"]))),
+            ("fix empty", cmd_fix(&s(&[""]))),
             ("fix bidi", cmd_fix(&s(&["a\u{2066}b.sn"]))),
             ("fix ctrl", cmd_fix(&s(&["a\rb.sn"]))),
             (
@@ -4371,9 +4613,222 @@ mod io_hardening_tests {
                 cmd_check(&s(&["--cache-dir", "../c", "a.sn"])),
             ),
             ("check unknown flag", cmd_check(&s(&["--bogus", "a.sn"]))),
-            ("check traversal", cmd_check(&s(&["../a.sn"]))),
+            ("check empty", cmd_check(&s(&[""]))),
             ("check bidi", cmd_check(&s(&["a\u{202E}b.sn"]))),
             ("check ctrl", cmd_check(&s(&["a\x1b[31mb.sn"]))),
+        ];
+        for (name, res) in bad_cases {
+            assert!(
+                matches!(res, Err((3, _))),
+                "expected Err((3, _)) for {name}, got {res:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn remaining_cli_subcommands_reject_duplicate_flags_missing_values_and_unsafe_args() {
+        let s = |xs: &[&str]| xs.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
+        let bad_cases = [
+            (
+                "cas-index dup --cache-dir",
+                cmd_cas_index(&s(&["--cache-dir", "c1", "--cache-dir", "c2", "a.sn"])),
+            ),
+            (
+                "cas-index cache-dir traversal",
+                cmd_cas_index(&s(&["--cache-dir", "../c", "a.sn"])),
+            ),
+            (
+                "cas-index dup --epoch",
+                cmd_cas_index(&s(&["--epoch", "1", "--epoch", "2", "a.sn"])),
+            ),
+            (
+                "cas-index dup --profile",
+                cmd_cas_index(&s(&["--profile", "host", "--profile", "rp2350", "a.sn"])),
+            ),
+            ("cas-index empty", cmd_cas_index(&s(&[""]))),
+            ("cas-index bidi", cmd_cas_index(&s(&["a\u{202E}b.sn"]))),
+            (
+                "cas-patch dup --cache-dir",
+                cmd_cas_patch(&s(&["--cache-dir", "c1", "--cache-dir", "c2"])),
+            ),
+            (
+                "cas-patch cache-dir traversal",
+                cmd_cas_patch(&s(&["--cache-dir", "../c"])),
+            ),
+            (
+                "cas-patch dup --profile",
+                cmd_cas_patch(&s(&["--profile", "host", "--profile", "rp2350"])),
+            ),
+            (
+                "cas-patch dup --lock-contracts",
+                cmd_cas_patch(&s(&["--lock-contracts", "--lock-contracts"])),
+            ),
+            (
+                "cas-patch dup --json",
+                cmd_cas_patch(&s(&["--json", "--json"])),
+            ),
+            (
+                "cas-patch emit-candidate traversal",
+                cmd_cas_patch(&s(&["--emit-candidate", "../out.sn"])),
+            ),
+            (
+                "cas-patch emit-candidate reserved",
+                cmd_cas_patch(&s(&["--emit-candidate", "CON.sn"])),
+            ),
+            (
+                "cas-patch missing --target",
+                cmd_cas_patch(&s(&["--target"])),
+            ),
+            (
+                "cas-patch leading-dash --target",
+                cmd_cas_patch(&s(&["--target", "--json"])),
+            ),
+            (
+                "cas-patch missing --handle",
+                cmd_cas_patch(&s(&["--handle"])),
+            ),
+            (
+                "cas-patch leading-dash --handle",
+                cmd_cas_patch(&s(&["--handle", "-bad"])),
+            ),
+            (
+                "cas-patch missing --patch-file",
+                cmd_cas_patch(&s(&["--patch-file"])),
+            ),
+            (
+                "cas-patch missing --expect-body-hash",
+                cmd_cas_patch(&s(&["--expect-body-hash"])),
+            ),
+            (
+                "cas-patch missing --expect-sig-hash",
+                cmd_cas_patch(&s(&["--expect-sig-hash"])),
+            ),
+            (
+                "cas-patch missing --expect-file-hash",
+                cmd_cas_patch(&s(&["--expect-file-hash"])),
+            ),
+            (
+                "cas-patch dup --epoch",
+                cmd_cas_patch(&s(&["--epoch", "1", "--epoch", "2"])),
+            ),
+            (
+                "map-trap dup --map",
+                cmd_map_trap(&s(&["--map", "a.map", "--map", "b.map"])),
+            ),
+            ("map-trap missing --map", cmd_map_trap(&s(&["--map"]))),
+            (
+                "map-trap dup --map-dir",
+                cmd_map_trap(&s(&["--map-dir", "d1", "--map-dir", "d2"])),
+            ),
+            (
+                "map-trap missing --map-dir",
+                cmd_map_trap(&s(&["--map-dir"])),
+            ),
+            ("map-trap missing --fault", cmd_map_trap(&s(&["--fault"]))),
+            (
+                "map-trap leading-dash --site",
+                cmd_map_trap(&s(&["--site", "--symbol"])),
+            ),
+            ("map-trap missing --symbol", cmd_map_trap(&s(&["--symbol"]))),
+            (
+                "map-trap dup --line",
+                cmd_map_trap(&s(&["--line", "1", "--line", "2"])),
+            ),
+            (
+                "map-trap dup --func-index",
+                cmd_map_trap(&s(&["--func-index", "1", "--func-index", "2"])),
+            ),
+            (
+                "map-trap dup --wasm-offset",
+                cmd_map_trap(&s(&["--wasm-offset", "1", "--wasm-offset", "2"])),
+            ),
+            (
+                "stdlib-index dup --max-tokens",
+                cmd_stdlib_index(&s(&["--max-tokens", "10", "--max-tokens", "20"])),
+            ),
+            (
+                "inspect-wave dup --json",
+                cmd_inspect_wave(&s(&["--json", "--json"])),
+            ),
+            (
+                "inspect-wave dup --stem",
+                cmd_inspect_wave(&s(&["--json", "--stem", "a", "--stem", "b"])),
+            ),
+            (
+                "inspect-wave leading-dash --stem",
+                cmd_inspect_wave(&s(&["--json", "--stem", "--json"])),
+            ),
+            (
+                "inspect-wave dup --stdin-name",
+                cmd_inspect_wave(&s(&["--json", "--stdin-name", "a", "--stdin-name", "b"])),
+            ),
+            (
+                "inspect-wave bidi path",
+                cmd_inspect_wave(&s(&["--json", "--stem", "a", "x\u{202E}y.sn"])),
+            ),
+            (
+                "grammar-ebnf dup --gbnf",
+                cmd_grammar_ebnf(&s(&["--gbnf", "--gbnf"])),
+            ),
+            (
+                "graph dup --json",
+                cmd_graph(&s(&["--json", "--json", "a.sn"])),
+            ),
+            ("graph empty", cmd_graph(&s(&[""]))),
+            ("graph bidi", cmd_graph(&s(&["a\u{2066}b.sn"]))),
+            (
+                "budget dup --json",
+                cmd_budget(&s(&["--json", "--json", "a.sn"])),
+            ),
+            (
+                "budget dup --profile",
+                cmd_budget(&s(&["--profile", "host", "--profile", "rp2350", "a.sn"])),
+            ),
+            (
+                "budget dup --max-frame-bytes",
+                cmd_budget(&s(&[
+                    "--max-frame-bytes",
+                    "8",
+                    "--max-frame-bytes",
+                    "16",
+                    "a.sn",
+                ])),
+            ),
+            (
+                "budget dup --max-sram-bytes",
+                cmd_budget(&s(&[
+                    "--max-sram-bytes",
+                    "8",
+                    "--max-sram-bytes",
+                    "16",
+                    "a.sn",
+                ])),
+            ),
+            ("budget empty", cmd_budget(&s(&[""]))),
+            ("budget ctrl", cmd_budget(&s(&["a\nb.sn"]))),
+            (
+                "fix-plan dup --json",
+                cmd_fix_plan(&s(&["--json", "--json", "a.sn"])),
+            ),
+            ("fix-plan empty", cmd_fix_plan(&s(&[""]))),
+            ("fix-plan bidi", cmd_fix_plan(&s(&["a\u{202E}b.sn"]))),
+            (
+                "repo-map dup --json",
+                cmd_repo_map(&s(&["--json", "--json", "a.sn"])),
+            ),
+            (
+                "repo-map dup --max-tokens",
+                cmd_repo_map(&s(&["--max-tokens", "10", "--max-tokens", "20", "a.sn"])),
+            ),
+            (
+                "repo-map leading-dash --seed",
+                cmd_repo_map(&s(&["--seed", "--json", "a.sn"])),
+            ),
+            (
+                "repo-map bidi --seed",
+                cmd_repo_map(&s(&["--seed", "a\u{202E}b.sn", "a.sn"])),
+            ),
+            ("repo-map empty", cmd_repo_map(&s(&[""]))),
         ];
         for (name, res) in bad_cases {
             assert!(
