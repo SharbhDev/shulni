@@ -689,8 +689,8 @@ fn emit_unit(
     abi_dir: &Path,
     is_pkg: bool,
 ) -> Result<(), String> {
-    fs::create_dir_all(out_dir).map_err(|e| format!("create '{}': {e}", out_dir.display()))?;
-    fs::create_dir_all(abi_dir).map_err(|e| format!("create '{}': {e}", abi_dir.display()))?;
+    crate::ensure_safe_dir_nofollow(out_dir)?;
+    crate::ensure_safe_dir_nofollow(abi_dir)?;
     let mut cmd = Command::new(srx_sn_bin);
     if is_pkg {
         cmd.args([
@@ -1685,8 +1685,7 @@ pub fn run_c11_devloop(repo_root: &Path, args: &[String]) -> Result<(), String> 
             ));
             if *name == "fixture_10k" {
                 let decomp_dir = unit_dir.join("oq5_decomposed");
-                fs::create_dir_all(&decomp_dir)
-                    .map_err(|e| format!("create '{}': {e}", decomp_dir.display()))?;
+                crate::ensure_safe_dir_nofollow(&decomp_dir)?;
                 let decomp_inputs = DecomposedPhase0Inputs {
                     srx_sn_bin: &srx_sn_bin,
                     clang_bin: &clang_bin,

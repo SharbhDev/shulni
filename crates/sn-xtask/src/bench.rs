@@ -1277,8 +1277,8 @@ fn run_g0(repo_root: &Path, args: &[String]) -> Result<(), String> {
     let tmp = TempDirGuard::create("shulni-g0")?;
     let out_dir = tmp.path().join("out");
     let abi_dir = tmp.path().join("abi");
-    fs::create_dir_all(&out_dir).map_err(|e| format!("failed creating out dir: {e}"))?;
-    fs::create_dir_all(&abi_dir).map_err(|e| format!("failed creating abi dir: {e}"))?;
+    crate::ensure_safe_dir_nofollow(&out_dir)?;
+    crate::ensure_safe_dir_nofollow(&abi_dir)?;
 
     let emit_out = Command::new(&srx_sn_bin)
         .arg("emit-c11")

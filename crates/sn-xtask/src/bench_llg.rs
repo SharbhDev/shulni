@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::bench::{
-    ensure_real_parent_dir, locate_or_build_srx_sn, next_flag_value, parse_usize_flag,
-    resolve_input_path, run_cmd_first_line, write_atomic_nofollow,
+    locate_or_build_srx_sn, next_flag_value, parse_usize_flag, resolve_input_path,
+    run_cmd_first_line, write_atomic_nofollow,
 };
 
 /// Pinned `Qwen/Qwen2.5-Coder-7B-Instruct` revision (`Apache-2.0`, not vendored).
@@ -33,6 +33,9 @@ const DEFAULT_CORPUS: [&str; 6] = ["stdlib", "learn", "wave1", "wave3", "wave4",
 const DEFAULT_RECEIPT: &str = "bench/llguidance/RESULTS.md";
 const MAX_WARMUP: usize = 20;
 const MAX_CORPUS_FILES: usize = 4_096;
+const MAX_CORPUS_DEPTH: usize = 32;
+const MAX_TOKENIZER_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_TASKS_YAML_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Gate outcome for one benchmark run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -284,6 +287,13 @@ fn print_usage() {
 }
 
 fn collect_sn(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    collect_sn_depth(dir, out, 0)
+}
+
+fn collect_sn_depth(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) -> Result<(), String> {
+    if depth > MAX_CORPUS_DEPTH {
+        return Err(format!("corpus nesting exceeds {MAX_CORPUS_DEPTH} levels"));
+    }
     let Ok(meta) = fs::symlink_metadata(dir) else {
         return Ok(());
     };
@@ -305,7 +315,7 @@ fn collect_sn(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
         if p.file_name().is_some_and(|n| n == "target") {
             continue;
         }
-        collect_sn(&p, out)?;
+        collect_sn_depth(&p, out, depth + 1)?;
         if out.len() > MAX_CORPUS_FILES {
             return Err(format!("corpus exceeds {MAX_CORPUS_FILES} files"));
         }
@@ -327,13 +337,14 @@ fn sample_load() -> Option<f64> {
 fn ensure_tokenizer(repo_root: &Path) -> Result<PathBuf, String> {
     let dir = repo_root.join(".srx").join("llg-cache");
     let path = dir.join(format!("qwen2.5-coder-{QWEN_TOKENIZER_REV}-tokenizer.json"));
+    crate::ensure_safe_dir_nofollow(&dir)?;
+    crate::reject_symlink_or_nonfile(&path)?;
     if !path.exists() {
-        ensure_real_parent_dir(&repo_root.join(".srx"))?;
-        fs::create_dir_all(&dir).map_err(|e| format!("create '{}': {e}", dir.display()))?;
         let url = format!(
             "https://huggingface.co/{QWEN_TOKENIZER_REPO}/resolve/{QWEN_TOKENIZER_REV}/tokenizer.json"
         );
-        let tmp = dir.join("tokenizer.json.part");
+        let tmp = dir.join(format!(".tokenizer.{}.part", std::process::id()));
+        crate::reject_symlink_or_nonfile(&tmp)?;
         let status = Command::new("curl")
             .args(["-sfL", "--proto", "=https", "--max-time", "300", "-o"])
             .arg(&tmp)
@@ -344,9 +355,27 @@ fn ensure_tokenizer(repo_root: &Path) -> Result<PathBuf, String> {
             let _ = fs::remove_file(&tmp);
             return Err(format!("download failed: {url} (use --synthetic offline)"));
         }
-        fs::rename(&tmp, &path).map_err(|e| format!("rename tokenizer: {e}"))?;
+        let bytes = match crate::read_regular_bytes_capped(&tmp, MAX_TOKENIZER_BYTES) {
+            Ok(b) => b,
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                return Err(e);
+            }
+        };
+        let digest = crate::sha256::sha256_hex(&bytes);
+        if digest != QWEN_TOKENIZER_SHA256 {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!(
+                "tokenizer SHA-256 mismatch for '{}': got {digest}, want {QWEN_TOKENIZER_SHA256}",
+                path.display()
+            ));
+        }
+        let commit_res = write_atomic_nofollow(&path, &bytes);
+        let _ = fs::remove_file(&tmp);
+        commit_res?;
+        return Ok(path);
     }
-    let bytes = fs::read(&path).map_err(|e| format!("read '{}': {e}", path.display()))?;
+    let bytes = crate::read_regular_bytes_capped(&path, MAX_TOKENIZER_BYTES)?;
     let digest = crate::sha256::sha256_hex(&bytes);
     if digest != QWEN_TOKENIZER_SHA256 {
         return Err(format!(
@@ -360,13 +389,16 @@ fn ensure_tokenizer(repo_root: &Path) -> Result<PathBuf, String> {
 /// Entry point for `cargo xtask bench llg`.
 pub fn run_llg(repo_root: &Path, args: &[String]) -> Result<(), String> {
     let a = parse_args(repo_root, args)?;
-    let threshold = fs::read_to_string(repo_root.join("bench/llm/tasks.yaml"))
-        .ok()
-        .and_then(|t| parse_p95_threshold(&t))
-        .ok_or("bench/llm/tasks.yaml lacks llguidance_p95_max_ms")?;
+    let threshold = crate::read_regular_utf8_capped(
+        &repo_root.join("bench/llm/tasks.yaml"),
+        MAX_TASKS_YAML_BYTES,
+    )
+    .ok()
+    .and_then(|t| parse_p95_threshold(&t))
+    .ok_or("bench/llm/tasks.yaml lacks llguidance_p95_max_ms")?;
 
     let work = repo_root.join("target").join("llg");
-    fs::create_dir_all(&work).map_err(|e| format!("create '{}': {e}", work.display()))?;
+    crate::ensure_safe_dir_nofollow(&work)?;
     let srx_sn = locate_or_build_srx_sn(repo_root, a.srx_sn.as_deref())?;
     let grammar_out = Command::new(&srx_sn)
         .arg("grammar-ebnf")
@@ -431,7 +463,7 @@ pub fn run_llg(repo_root: &Path, args: &[String]) -> Result<(), String> {
     if !out.status.success() {
         return Err(format!(
             "sn-bench-llg failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+            crate::scrub_terminal_text(&String::from_utf8_lossy(&out.stderr), 4_096, true)
         ));
     }
     let summary = String::from_utf8_lossy(&out.stdout).trim().to_owned();
@@ -464,8 +496,7 @@ pub fn run_llg(repo_root: &Path, args: &[String]) -> Result<(), String> {
         work.join("RESULTS.loaded.md")
     };
     if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("create '{}': {e}", parent.display()))?;
-        ensure_real_parent_dir(parent)?;
+        crate::ensure_safe_dir_nofollow(parent)?;
     }
     write_atomic_nofollow(&target, receipt.as_bytes())?;
     println!("{}: receipt written to {}", v.label(), target.display());
@@ -560,5 +591,41 @@ mod tests {
         assert!(md.contains("`75.00` / `70.00`"));
         assert!(md.contains("| p95 | 0.400 |"));
         assert!(md.contains("do not count as `G15` evidence"));
+    }
+
+    #[test]
+    fn collect_sn_rejects_excessive_nesting() -> Result<(), String> {
+        let tmp = crate::bench::TempDirGuard::create("llg-depth")?;
+        let mut cur = tmp.path().to_path_buf();
+        for i in 0..=(MAX_CORPUS_DEPTH + 1) {
+            cur = cur.join(format!("d{i}"));
+        }
+        fs::create_dir_all(&cur).map_err(|e| e.to_string())?;
+        let mut files = Vec::new();
+        assert!(collect_sn(tmp.path(), &mut files).is_err());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_tokenizer_rejects_symlink_dir_and_file() -> Result<(), String> {
+        let tmp = crate::bench::TempDirGuard::create("llg-sym")?;
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(&outside).map_err(|e| e.to_string())?;
+        let repo_sym_dir = tmp.path().join("repo-sym-dir");
+        fs::create_dir_all(repo_sym_dir.join(".srx")).map_err(|e| e.to_string())?;
+        std::os::unix::fs::symlink(&outside, repo_sym_dir.join(".srx").join("llg-cache"))
+            .map_err(|e| e.to_string())?;
+        assert!(ensure_tokenizer(&repo_sym_dir).is_err());
+
+        let repo_sym_file = tmp.path().join("repo-sym-file");
+        let cache = repo_sym_file.join(".srx").join("llg-cache");
+        fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+        let outside_tok = outside.join("tok.json");
+        fs::write(&outside_tok, b"{}").map_err(|e| e.to_string())?;
+        let target = cache.join(format!("qwen2.5-coder-{QWEN_TOKENIZER_REV}-tokenizer.json"));
+        std::os::unix::fs::symlink(&outside_tok, &target).map_err(|e| e.to_string())?;
+        assert!(ensure_tokenizer(&repo_sym_file).is_err());
+        Ok(())
     }
 }

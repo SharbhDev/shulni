@@ -1023,8 +1023,18 @@ fn format_c23_embed_tu(embed_name: &str, fallback_bytes: &[u8]) -> String {
 fn run_cmd_bounded(mut cmd: Command, timeout: Duration) -> Result<(bool, Vec<u8>), String> {
     let tmp = TempDirGuard::create("shulni-cmd-err")?;
     let err_path = tmp.path().join("stderr.log");
-    let err_file =
-        fs::File::create(&err_path).map_err(|e| format!("create stderr temp file: {e}"))?;
+    let mut err_opts = fs::OpenOptions::new();
+    err_opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        err_opts
+            .mode(0o600)
+            .custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
+    }
+    let err_file = err_opts
+        .open(&err_path)
+        .map_err(|e| format!("create stderr temp file: {e}"))?;
     let mut child = cmd
         .stdout(Stdio::null())
         .stderr(Stdio::from(err_file))
@@ -1066,7 +1076,7 @@ fn run_cmd_bounded(mut cmd: Command, timeout: Duration) -> Result<(bool, Vec<u8>
             }
         }
     };
-    let stderr = fs::read(&err_path).unwrap_or_default();
+    let stderr = crate::read_regular_bytes_capped(&err_path, 4 * 1024 * 1024).unwrap_or_default();
     Ok((status.success(), stderr))
 }
 
@@ -1301,7 +1311,7 @@ fn run_fixture(
         &ctrl_dir,
         &embed_dir,
     ] {
-        fs::create_dir_all(d).map_err(|e| format!("mkdir '{}': {e}", d.display()))?;
+        crate::ensure_safe_dir_nofollow(d)?;
     }
 
     let sn_path = gen_dir.join(format!("{}.sn", spec.asset_name));
@@ -1361,7 +1371,8 @@ fn run_fixture(
         }
     };
 
-    let sn_content = fs::read(&sn_path).unwrap_or_default();
+    let sn_content =
+        crate::read_regular_bytes_capped(&sn_path, 64 * 1024 * 1024).unwrap_or_default();
     let sn_bytes = sn_content.len() as u64;
     let sn_lines = sn_content.iter().filter(|&&b| b == b'\n').count();
 
@@ -1594,7 +1605,7 @@ fn run_fixture(
         iters,
     ) {
         Ok(t) => {
-            let wasm_raw = fs::read(&wasm_path).ok();
+            let wasm_raw = crate::read_regular_bytes_capped(&wasm_path, 64 * 1024 * 1024).ok();
             let wasm_bytes = wasm_raw.as_ref().map(|b| b.len() as u64);
             let wasm_gzip_bytes = measure_gzip_bytes(&wasm_path);
             let sections = wasm_raw
