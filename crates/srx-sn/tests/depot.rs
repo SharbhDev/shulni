@@ -1731,3 +1731,70 @@ fn cli_emit_c11_and_wasm_reject_duplicate_flags_and_unsafe_out_paths() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn cli_check_and_budget_reject_duplicate_flags_and_unsafe_paths() -> Result<(), String> {
+    use std::process::Command;
+
+    let bin = env!("CARGO_BIN_EXE_srx-sn");
+    let huge = "a".repeat(4097);
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["check", "--json", "--json", "main.sn"],
+        vec![
+            "check",
+            "--profile",
+            "host",
+            "--profile",
+            "rp2350",
+            "main.sn",
+        ],
+        vec!["check", "--cache-dir", "a", "--cache-dir", "b", "main.sn"],
+        vec!["check", "--cache-dir", "-bad", "main.sn"],
+        vec!["check", "--cache-dir", "../escape", "main.sn"],
+        vec!["check", "--cache-dir", "bad\u{202E}dir", "main.sn"],
+        vec!["check", "--cache-dir", huge.as_str(), "main.sn"],
+        vec!["check", "bad\u{202E}.sn"],
+        vec!["check", huge.as_str()],
+        vec!["budget", "--json", "--json", "main.sn"],
+        vec![
+            "budget",
+            "--profile",
+            "host",
+            "--profile",
+            "rp2350",
+            "main.sn",
+        ],
+        vec![
+            "budget",
+            "--max-frame-bytes",
+            "16",
+            "--max-frame-bytes",
+            "32",
+            "main.sn",
+        ],
+        vec![
+            "budget",
+            "--max-sram-bytes",
+            "16",
+            "--max-sram-bytes",
+            "32",
+            "main.sn",
+        ],
+        vec!["budget", "bad\u{202E}.sn"],
+        vec!["budget", huge.as_str()],
+    ];
+    for args in &cases {
+        let out = Command::new(bin)
+            .args(args)
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            out.status.code(),
+            Some(3),
+            "expected exit code 3 for args {args:?}, got {:?}: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    Ok(())
+}
