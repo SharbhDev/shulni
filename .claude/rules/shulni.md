@@ -51,3 +51,6 @@
 * Make atomic signed commits after checks pass. Rebase onto `origin/main` and push `HEAD:main` without force-push.
 * Group related hardening commits in one push.
 * Require all three OS checks, their release checks, and the G8 parity check. If CI fails, coordinate one recovery push and stop unrelated pushes.
+
+* Use `srx-flow start --repo shulni <slug>` to create plain detached worktrees with zero local `target/` directories.
+* Run Cargo with `srx-flow cargo -- <args>`, task checks with `srx-flow xtask <args>`, and ghost recovery with `srx-flow restore --repo shulni <slug>`.
