@@ -1266,7 +1266,7 @@ fn check_rust_compiler(
 ) -> (bool, String) {
     let file = tmp_dir.join(format!("{}_{seed}.rs", task.id));
     let rmeta = tmp_dir.join(format!("{}_{seed}.rmeta", task.id));
-    if let Err(e) = fs::write(&file, code) {
+    if let Err(e) = crate::write_atomic_nofollow(&file, code.as_bytes()) {
         return (false, format!("write failed: {e}"));
     }
     let mut cmd = Command::new(rustc);
@@ -1323,12 +1323,14 @@ fn check_blood_compiler(
 ) -> (bool, String) {
     let pkg_dir = tmp_dir.join(format!("blood_{}_{seed}", task.id));
     let _ = fs::remove_dir_all(&pkg_dir);
-    if let Err(e) = fs::create_dir_all(&pkg_dir) {
+    if let Err(e) = crate::ensure_safe_dir_nofollow(&pkg_dir) {
         return (false, format!("mkdir failed: {e}"));
     }
     let pkg_manifest =
         "Package {\n    name: \"g2eval\"\n    version: \"0.1.0\"\n    entry: \"g2eval.main\"\n}\n";
-    if let Err(e) = fs::write(pkg_dir.join("package.blood"), pkg_manifest) {
+    if let Err(e) =
+        crate::write_atomic_nofollow(&pkg_dir.join("package.blood"), pkg_manifest.as_bytes())
+    {
         let _ = fs::remove_dir_all(&pkg_dir);
         return (false, format!("write package.blood failed: {e}"));
     }
@@ -1338,7 +1340,7 @@ fn check_blood_compiler(
         format!("namespace g2eval\n\n{code}\n")
     };
     let file = pkg_dir.join("main.blood");
-    if let Err(e) = fs::write(&file, wrapped) {
+    if let Err(e) = crate::write_atomic_nofollow(&file, wrapped.as_bytes()) {
         let _ = fs::remove_dir_all(&pkg_dir);
         return (false, format!("write failed: {e}"));
     }
@@ -1413,13 +1415,13 @@ fn check_sn_compiler(
     let base_dir = repo_root.join("stdlib/sn-base");
     let sys_dir = repo_root.join("stdlib/sn-sys");
     let out = if sn_uses_stdlib(code)
-        && base_dir.join("sn.toml").is_file()
-        && sys_dir.join("sn.toml").is_file()
+        && fs::symlink_metadata(base_dir.join("sn.toml")).is_ok_and(|m| m.file_type().is_file())
+        && fs::symlink_metadata(sys_dir.join("sn.toml")).is_ok_and(|m| m.file_type().is_file())
     {
         let pkg_dir = tmp_dir.join(format!("sn_pkg_{}_{seed}", task.id));
         let src_dir = pkg_dir.join("src");
         let _ = fs::remove_dir_all(&pkg_dir);
-        if let Err(e) = fs::create_dir_all(&src_dir) {
+        if let Err(e) = crate::ensure_safe_dir_nofollow(&src_dir) {
             return (false, format!("mkdir failed: {e}"));
         }
         let manifest = pkg_dir.join("sn.toml");
@@ -1428,11 +1430,11 @@ fn check_sn_compiler(
             escape_toml_path(&base_dir),
             escape_toml_path(&sys_dir),
         );
-        if let Err(e) = fs::write(&manifest, manifest_body) {
+        if let Err(e) = crate::write_atomic_nofollow(&manifest, manifest_body.as_bytes()) {
             let _ = fs::remove_dir_all(&pkg_dir);
             return (false, format!("write sn.toml failed: {e}"));
         }
-        if let Err(e) = fs::write(src_dir.join("lib.sn"), code) {
+        if let Err(e) = crate::write_atomic_nofollow(&src_dir.join("lib.sn"), code.as_bytes()) {
             let _ = fs::remove_dir_all(&pkg_dir);
             return (false, format!("write src/lib.sn failed: {e}"));
         }
@@ -1447,7 +1449,7 @@ fn check_sn_compiler(
         }
     } else {
         let file = tmp_dir.join(format!("{}_{seed}.sn", task.id));
-        if let Err(e) = fs::write(&file, code) {
+        if let Err(e) = crate::write_atomic_nofollow(&file, code.as_bytes()) {
             return (false, format!("write failed: {e}"));
         }
         let res = Command::new(srx_sn).args(["check"]).arg(&file).output();

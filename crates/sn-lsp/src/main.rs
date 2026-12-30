@@ -3,7 +3,7 @@
 use sn_lsp::worker_client::WorkerClientConfig;
 use sn_lsp::{LspProfile, LspServer, profile};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 fn print_usage() {
@@ -67,21 +67,92 @@ fn is_invisible_or_control(ch: char) -> bool {
     ch.is_control() || sn_lsp::scrub::is_disallowed_invisible(ch)
 }
 
+fn is_windows_reserved_device_name(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg).trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
+            | "COM0"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT0"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn validate_depot_arg(val: &str, flag: &str) -> Result<PathBuf, String> {
     if val.len() > MAX_CLI_ARG_BYTES {
         return Err(format!(
             "{flag} exceeds maximum length of {MAX_CLI_ARG_BYTES} bytes."
         ));
     }
-    if val.trim().is_empty() {
-        return Err(format!("{flag} requires a non-empty directory path."));
+    if val.trim().is_empty() || val != val.trim() {
+        return Err(format!(
+            "{flag} requires a non-empty, trimmed directory path."
+        ));
     }
     if val.chars().any(is_invisible_or_control) {
         return Err(format!(
             "{flag} path must not contain control or invisible characters."
         ));
     }
-    Ok(PathBuf::from(val))
+    let path = Path::new(val);
+    for comp in path.components() {
+        if let Component::Normal(os) = comp
+            && let Some(seg) = os.to_str()
+            && (seg.contains(':')
+                || seg.ends_with('.')
+                || seg.ends_with(' ')
+                || is_windows_reserved_device_name(seg))
+        {
+            return Err(format!(
+                "{flag} path contains an unsafe Windows device name, ADS colon, or trailing dot/space."
+            ));
+        }
+    }
+    Ok(path.to_path_buf())
+}
+
+fn collect_cli_args<I: IntoIterator<Item = std::ffi::OsString>>(
+    raw: I,
+) -> Result<Vec<String>, String> {
+    let mut args: Vec<String> = Vec::new();
+    for item in raw {
+        if args.len() >= MAX_CLI_ARGS {
+            return Err(format!("Too many CLI arguments (max {MAX_CLI_ARGS})."));
+        }
+        if item.len() > MAX_CLI_ARG_BYTES {
+            return Err(format!(
+                "CLI argument exceeds maximum length of {MAX_CLI_ARG_BYTES} bytes."
+            ));
+        }
+        let s = item
+            .into_string()
+            .map_err(|_| "CLI arguments must be valid UTF-8.".to_owned())?;
+        args.push(s);
+    }
+    Ok(args)
 }
 
 fn sanitize_terminal_text(raw: &str) -> String {
@@ -196,16 +267,7 @@ fn parse_cli_args(args: &[String]) -> Result<LspCommand, String> {
 }
 
 fn run() -> Result<u8, String> {
-    let mut args: Vec<String> = Vec::new();
-    for raw in std::env::args_os().skip(1) {
-        if args.len() >= MAX_CLI_ARGS {
-            return Err(format!("Too many CLI arguments (max {MAX_CLI_ARGS})."));
-        }
-        let s = raw
-            .into_string()
-            .map_err(|_| "CLI arguments must be valid UTF-8.".to_owned())?;
-        args.push(s);
-    }
+    let args = collect_cli_args(std::env::args_os().skip(1))?;
     match parse_cli_args(&args)? {
         LspCommand::Version => {
             println!("sn-lsp {}", env!("CARGO_PKG_VERSION"));
@@ -341,6 +403,36 @@ mod tests {
         assert!(parse_cli_args(&args(&["--depot", "   "])).is_err());
         let over_depot = "d".repeat(MAX_CLI_ARG_BYTES + 1);
         assert!(parse_cli_args(&args(&["--depot", &over_depot])).is_err());
+        let too_many_os: Vec<std::ffi::OsString> = (0..=MAX_CLI_ARGS)
+            .map(|i| std::ffi::OsString::from(format!("arg{i}")))
+            .collect();
+        assert!(collect_cli_args(too_many_os).is_err());
+        assert!(collect_cli_args(vec![std::ffi::OsString::from(&over_depot)]).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt as _;
+            assert!(
+                collect_cli_args(vec![std::ffi::OsString::from_vec(vec![0xFF, 0xFE])]).is_err()
+            );
+        }
+        for bad in [
+            "CONIN$",
+            "COM0",
+            "dir/con .depot",
+            "dir/out:ads",
+            "dir/out.",
+            "dir/sub /leaf",
+            " /tmp/d ",
+        ] {
+            assert!(
+                parse_cli_args(&args(&["--depot", bad])).is_err(),
+                "expected --depot to reject {bad:?}"
+            );
+            assert!(
+                parse_cli_args(&args(&[&format!("--depot={bad}")])).is_err(),
+                "expected --depot= to reject {bad:?}"
+            );
+        }
 
         let clean = sanitize_terminal_text(
             "bad\x1b[31m\x1b]0;x\x07\u{009B}2J\rline\n\t\u{202E}SRX-PQC-SK1:secret123",
