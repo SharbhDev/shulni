@@ -705,15 +705,39 @@ Run 29 evaluated ONLY tuning tasks (`T-01`–`T-30`) and `edit-xyz` (`E-01`–`E
 * **Run 29 exact diagnostic counts (`14B` `tuning`):** `18` `[IR_UNKNOWN_IDENT]` (`6` `requires`, `4` `_`, `3` `ensures`, `1` `len` pattern, `1` `return`, `1` `result`, `1` `len`, `1` `TrapKind::InvalidHandle`), `6` `[SN_MEM_02]`, `6` `[MOD_NOT_FOUND]` (`2` `Handle::invalid`, `1` `U32::from_zeroed_const`, `1` `Fixed::Passing`, `1` `Fix::Add`, `1` `E::new`), `5` `[IR_UNKNOWN_FN]`, `4` `[SYN_EXPECTED]`, `3` `[IR_INT_NARROW]`, `2` `[IR_CALL_ARITY]` (`1` `arena_write_byte`, `1` `slab_acquire`), `2` `[GEN_UNRESOLVED_TYPE]`, `1` `[SYN_NEST_DEPTH]`, `1` `[SYN_EXPR]`, `1` `[LEX_INT_RANGE]`, `1` `[IR_UNKNOWN_TYPE]`.
 * **Run 29 exact diagnostic counts (`7B` `tuning`):** `10` `[IR_UNKNOWN_IDENT]`, `9` `[IR_UNKNOWN_FN]`, `6` `[IR_UNKNOWN_TYPE]`, `5` `[SN_MEM_01]`, `5` `[SN_CONTRACT_FALLBACK_TYPE]`, `4` `[CONTRACT_NOT_BOOL]`, `3` `[SN_MEM_02]`, `3` `[MOD_UNRESOLVED]`, `3` `[CONTRACT_UNBOUND_IDENT]`, `2` `[SYN_IDENT]`, `2` `[IR_CALL_ARITY]`, `1` `[IR_INT_RANGE]`, `1` `[GEN_UNRESOLVED_TYPE]`.
 
-## 37. Remaining Follow-Up Actions
+## 37. Run 30: Clean `guide:base` Restore and `FnMut`/`return`/Primitive Hints (Tuning Split)
 
-* Revert `SlabPool16` and `slab_acquire` from `guide:base` while keeping the new diagnostic hints in `guide.rs`.
+Run 30 evaluated ONLY tuning tasks (`T-01`–`T-30`) and `edit-xyz` (`E-01`–`E-10`). It did not run held-out tasks (`H-01`–`H-10`).
+
+* Commit `59ba858f` restored `guide:base` to its Run 28 form (`351 / 400` BPE) and dropped `SlabPool16` and `slab_acquire` from that card.
+* It kept `LeaseError::StaleGeneration` and all Wave 21 diagnostic hints.
+* It added zero-prompt-cost hints for `FnMut*`/`FnOnce*`/`FnPtr`, `"return"` calls, and bare primitive type names in value positions.
+* All three suites ran against one release binary built from `913ef4c4` plus the `guide.rs` change (`59ba858f`).
+* Tuning harness digest: `cd90efc749f46e284fd2406dbf4ca5b2d25b5b2f65777e40b6320019fee253f7`. `edit-xyz` digest: `a07f4774b81644a0e6f1b19d7ebb1064f743284696545e61513110d0af4e3df5`.
+* **Exact `7B` BPE budgets (`12/12` pass):** `stdlib-index = 1,340 / 2,000`, `crypto-index-slice = 160 / 260`, `guide:base = 351 / 400`, `guide:slice = 372 / 400`, `guide:lease = 331 / 400`, `guide:math = 334 / 400`, `guide:crypto = 397 / 400`, `guide:sys = 126 / 400`, `guide:entropy = 269 / 400`, `guide:reactor = 392 / 400`, `guide:spsc = 261 / 400`, `blood-guide-card = 208 / 400`. All runs had `over_budget_turns = 0`.
+
+| Model / Suite / Arm (`srx-sn`, `--grammar-sn`) | Trials | Verifier `pass@1` / `repair` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` | Total Tokens | Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `14B` `tuning` `shulni_with_guide_pull` | `90` | `81.11%` / `81.11%` | `48.72%` / `65.38%` | `46.67%` `[31.11%, 62.22%]` | `61.11%` `[45.56%, 75.56%]` | **`93.33%` / `100.00%`** | `301,021` | `1,981.5 s` |
+| `14B` `edit-xyz` `shulni_with_guide_pull` | `30` | **`100.00%` / `100.00%`** | **`83.33%` / `93.33%`** | **`83.33%`** `[60.00%, 100.00%]` | **`93.33%`** `[80.00%, 100.00%]` | **`100.00%` / `100.00%`** | `71,026` | `236.2 s` |
+| `14B` `edit-xyz` `shulni_minimal` | `30` | `100.00%` / `100.00%` | `46.67%` / `56.67%` | `46.67%` `[20.00%, 76.67%]` | `56.67%` `[30.00%, 83.33%]` | `83.33%` / **`100.00%`** | `83,554` | `318.2 s` |
+| `7B` `tuning` `shulni_with_guide_pull` | `90` | `82.22%` / `82.22%` | `37.18%` / **`64.10%`** | `37.78%` `[22.22%, 53.33%]` | **`60.00%`** `[44.44%, 74.44%]` | **`60.00%` / `80.00%`** | `301,428` | `532.5 s` |
+
+* **Record `7B` `tuning`:** `pass@repair` returned to **`60.00%`** (`54 / 90`, tying Run 28). **`pqc_opacity` reached `60.00% / 80.00%`**, and `[MOD_UNRESOLVED]` fell to an all-time low of **`2`**.
+* **Record `14B` `edit-xyz`:** Held **`93.33%`** (`28 / 30`, `pass@1 = 83.33%`, `pqc_opacity = 100.00%`, `71,026` tokens) for three consecutive runs.
+* **`14B` `tuning` recovered:** `pass@repair` rose `57.78%` to **`61.11%`** (`55 / 90`, `+3.33 pp` vs Run 29). Total diagnostics fell `50` to **`43`**. Trials matched Run 28 on `89 / 90` cases (only `T-18` seed `42` failed with `Fix::Add`).
+* **Run 30 exact diagnostic counts (`14B` `tuning`):** `16` `[IR_UNKNOWN_IDENT]` (`4` `requires`, `4` `_`, `2` `return`, `2` `SliceError::InvalidData`, `1` `len` pattern, `1` `len`, `1` `ensures`, `1` `TrapKind::InvalidHandle`), `7` `[MOD_NOT_FOUND]` (`2` `Handle::invalid`, `2` `E::InvalidOperation`, `1` `U32::from_zeroed_const`, `1` `Fixed::Passing`, `1` `Fix::Add`), `4` `[SN_MEM_02]`, `4` `[IR_CALL_ARITY]` (`3` `slab_acquire`, `1` `arena_write_byte`), `3` `[SYN_EXPECTED]`, `2` `[IR_UNKNOWN_FN]`, `2` `[IR_INT_NARROW]`, `1` `[SYN_EXPR]`, `1` `[SN_CONTRACT_FALLBACK_TYPE]`, `1` `[LEX_INT_RANGE]`, `1` `[IR_BOOL_TO_INT]`, `1` `[GEN_UNRESOLVED_TYPE]`.
+* **Run 30 exact diagnostic counts (`7B` `tuning`):** `13` `[IR_UNKNOWN_FN]`, `8` `[IR_UNKNOWN_IDENT]`, `7` `[IR_UNKNOWN_TYPE]`, `5` `[SN_MEM_01]`, `5` `[SN_CONTRACT_FALLBACK_TYPE]`, `2` `[SYN_IDENT]`, `2` `[SN_MEM_02]`, `2` `[MOD_UNRESOLVED]`, `2` `[IR_CALL_ARITY]`, `1` `[SN_MEM_04]`, `1` `[SN_IR_02]`, `1` `[MOD_NOT_FOUND]`, `1` `[IR_INT_RANGE]`, `1` `[CONTRACT_UNBOUND_IDENT]`, `1` `[CONTRACT_NOT_BOOL]`.
+
+## 38. Remaining Follow-Up Actions
+
+* Run the `#334` frozen `G2` cohort (`max_repair_turns = 0`, all five arms when `blood` is installed, tuning and held-out split).
 * Reduce 2,048-token truncations on `14B` `tuning` `T-26` (`0/3`) and `T-30` (`1/3`).
-* Reduce body-placed contracts (`6` `requires`, `3` `ensures`) and wildcard `_` uses (`4`) on `14B` `tuning`.
+* Reduce body-placed contracts (`4` `requires`, `1` `ensures`), wildcard `_` uses (`4`), and `slab_acquire` 2-arg calls (`3`) on `14B` `tuning`.
 * Prevent `sn_sys::reactor::yield_io` import and EOF truncation on `14B` `edit-xyz` `E-08` (`1/3`).
 * Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.
 
-## 38. Frozen Harness: Measurement Pending
+## 39. Frozen Harness: Measurement Pending
 
 Record the first digest after #340 and #341 land. Do not record a digest from an earlier compiler.
 Use the default suite, five arms, seeds 42–44, `llama-server`, Shulni GBNF, and zero repair turns.
