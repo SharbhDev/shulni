@@ -151,6 +151,8 @@ pub const ERR_FLOAT_COND: U32 = 49
 
 pub const ERR_CONTRACT_INVALID: U32 = 50
 
+pub const ERR_RESERVED_NAME: U32 = 51
+
 fn var_ref_kind(ln_arr: &[U32; 64], h_arr: &[U64; 64], ref_arr: &[U32; 64], cnt: U32, ln: U32, h: U64) -> U32 {
     let lim: U32 = if cnt > 64 {
         64
@@ -2575,6 +2577,9 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
         let cur_mod = a.fn_mod[fi]
         if a.fn_is_crypto_leaf[fi] {
             return ERR_CRYPTO_LEAF_C11
+        }
+        if cur_mod == 0 && !a.fn_is_extern[fi] && a.fn_impl_if[fi] >= ENUM_CAP && a.fn_name_ln[fi] == 13 && a.fn_name_h[fi] == 2205644425673937029 {
+            return ERR_RESERVED_NAME
         }
         let uses_secret: Bool = a.fn_ret_wrap[fi] == WRAP_SECRET
         let spi: U32 = 0

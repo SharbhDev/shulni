@@ -1492,14 +1492,14 @@ fn put_trap_pfx_u64(o: &mut OutBuf) -> Unit {
     put_bytes_u64(o, 7575163877812434035, 8)
     put_bytes_u64(o, 7599015566273768558, 8)
     put_bytes_u64(o, 8295758465863152750, 8)
-    put_bytes_u64(o, 24430, 2)
+    put_bytes_u64(o, 104927986677874, 6)
 }
 
 fn put_trap_pfx_i64(o: &mut OutBuf) -> Unit {
     put_bytes_u64(o, 7575163877812434035, 8)
     put_bytes_u64(o, 7955925836742880366, 8)
-    put_bytes_u64(o, 7958740650679350900, 8)
-    put_bytes_u64(o, 95, 1)
+    put_bytes_u64(o, 8246971026831062644, 8)
+    put_bytes_u64(o, 409874947960, 5)
 }
 
 fn put_trap_sig_sh(o: &mut OutBuf) -> Unit {
@@ -1571,31 +1571,28 @@ fn put_trap_helpers(o: &mut OutBuf, mask: U32) -> Unit {
         put_bytes_u64(o, 2685, 2)
     }
     if mask & 64 != 0 {
-        put_bytes_u64(o, 7575163877812434035, 8)
-        put_bytes_u64(o, 35620016188526, 6)
+        put_trap_pfx_i64(o)
+        put_bytes_u64(o, 8442124355250516599, 8)
         put_bytes_u64(o, 2338598784368668265, 8)
-        put_bytes_u64(o, 6877103775251656307, 8)
-        put_bytes_u64(o, 3762322556279138419, 8)
-        put_bytes_u64(o, 7956019050547541087, 8)
-        put_bytes_u64(o, 2981981587458110324, 8)
-        put_bytes_u64(o, 6860168006088619387, 8)
-        put_bytes_u64(o, 5497862915085246580, 8)
-        put_bytes_u64(o, 2911129912124783676, 8)
-        put_bytes_u64(o, 8465405507936861282, 8)
-        put_bytes_u64(o, 2338598784368668265, 8)
-        put_bytes_u64(o, 4344931669286337901, 8)
-        put_bytes_u64(o, 8519531974172959292, 8)
-        put_bytes_u64(o, 8514167697698536742, 8)
-        put_bytes_u64(o, 2987347998820286014, 8)
-        put_bytes_u64(o, 9023926667331794473, 8)
-        put_bytes_u64(o, 8511924733606126962, 8)
-        put_bytes_u64(o, 3923882573272412988, 8)
-        put_bytes_u64(o, 7577370652226903860, 8)
-        put_bytes_u64(o, 2893972187808953454, 8)
-        put_bytes_u64(o, 7955934391160745334, 8)
-        put_bytes_u64(o, 8297927893220341364, 8)
-        put_bytes_u64(o, 9023860348405756205, 8)
-        put_byte(o, 10)
+        put_bytes_u64(o, 3617362943273151606, 8)
+        put_bytes_u64(o, 7599115363927749727, 8)
+        put_bytes_u64(o, 8295758465863152750, 8)
+        put_bytes_u64(o, 3908064875046580541, 8)
+        put_bytes_u64(o, 3908106502307134259, 8)
+        put_bytes_u64(o, 8389759109136217396, 8)
+        put_bytes_u64(o, 2899593721255244854, 8)
+        put_bytes_u64(o, 2982012132948464945, 8)
+        put_bytes_u64(o, 7871490012959027501, 8)
+        put_bytes_u64(o, 2899823887278041403, 8)
+        put_bytes_u64(o, 8968400965991476578, 8)
+        put_bytes_u64(o, 8387235763240926781, 8)
+        put_bytes_u64(o, 4572064524759102069, 8)
+        put_bytes_u64(o, 8385478439673424168, 8)
+        put_bytes_u64(o, 3923882573272086057, 8)
+        put_bytes_u64(o, 8299419603179953972, 8)
+        put_bytes_u64(o, 3762322556274093353, 8)
+        put_bytes_u64(o, 8444580748914685023, 8)
+        put_bytes_u64(o, 11532980268329, 6)
     }
     if mask & 128 != 0 {
         put_si_opt_try(o)
@@ -1628,14 +1625,41 @@ fn put_trap_helpers(o: &mut OutBuf, mask: U32) -> Unit {
         put_bytes_u64(o, 8658579710843188334, 8)
         put_bytes_u64(o, 175979389, 4)
     }
+    if mask & 512 != 0 {
+        put_trap_pfx_i64(o)
+        put_bytes_u64(o, 2897000286506869107, 8)
+        put_bytes_u64(o, 2338598784368668265, 8)
+        put_bytes_u64(o, 3762322556279139425, 8)
+        put_bytes_u64(o, 7379564882093438047, 8)
+        put_bytes_u64(o, 2987351335390569000, 8)
+        put_bytes_u64(o, 2965748389467283835, 8)
+        put_bytes_u64(o, 3762322556279160123, 8)
+        put_bytes_u64(o, 7599024190680757343, 8)
+        put_bytes_u64(o, 7001255047970845806, 8)
+        put_bytes_u64(o, 6860168006088619323, 8)
+        put_bytes_u64(o, 4485151094597623924, 8)
+        put_bytes_u64(o, 4572614035772093238, 8)
+        put_bytes_u64(o, 6860168006088619304, 8)
+        put_bytes_u64(o, 7956019032065190260, 8)
+        put_bytes_u64(o, 8466249929293313652, 8)
+        put_bytes_u64(o, 7451613976710364734, 8)
+        put_bytes_u64(o, 2898674811744314734, 8)
+        put_bytes_u64(o, 8385478439673424245, 8)
+        put_bytes_u64(o, 7959312164248168489, 8)
+        put_bytes_u64(o, 7073295076568820083, 8)
+        put_bytes_u64(o, 7958552634295728937, 8)
+        put_bytes_u64(o, 6876560534921179936, 8)
+        put_bytes_u64(o, 8225951573136732791, 8)
+        put_bytes_u64(o, 755825361714165292, 8)
+    }
 }
 
 fn put_si_opt_try(o: &mut OutBuf) -> Unit {
     put_bytes_u64(o, 7575163877812434035, 8)
-    put_bytes_u64(o, 35620016188526, 6)
-    put_bytes_u64(o, 6878246154546999923, 8)
-    put_bytes_u64(o, 8751184979158048884, 8)
-    put_byte(o, 95)
+    put_bytes_u64(o, 8246970962661698670, 8)
+    put_bytes_u64(o, 2338599060219322232, 8)
+    put_bytes_u64(o, 8385542472989176435, 8)
+    put_bytes_u64(o, 6257010, 3)
 }
 
 fn put_u64_cast(o: &mut OutBuf, arg_s: Bool) -> Unit {
@@ -1656,12 +1680,14 @@ fn put_int_conv_pfx(o: &mut OutBuf, icb: U32, arg_s: Bool) -> Unit {
         return
     }
     if icb <= 8 {
+        put_bytes_u64(o, 1601729139, 4)
         put_bytes_u64(o, 6877103775251656307, 8)
         put_bytes_u64(o, 10355, 2)
         put_u64_cast(o, arg_s)
         return
     }
     if icb <= 16 {
+        put_bytes_u64(o, 1601729139, 4)
         if arg_s {
             put_bytes_u64(o, 8313496969634868851, 8)
         } else {
@@ -2752,40 +2778,52 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                     if rhs_s && a.ex_kind[blhs % EXPR_CAP] == EX_INT && a.ex_val[blhs % EXPR_CAP] <= 9223372036854775807 {
                         ltag = 33
                     }
-                    if !a.fn_is_no_trap[fi % FN_CAP] && !is_flt {
+                    if !is_flt {
                         let rhs_nz_int = a.ex_kind[brhs % EXPR_CAP] == EX_INT && a.ex_val[brhs % EXPR_CAP] != 0
                         let rhs_sh_int = a.ex_kind[brhs % EXPR_CAP] == EX_INT && a.ex_val[brhs % EXPR_CAP] < 64
                         let trap_fn: U32 = 0
-                        if bop == TK_SLASH {
-                            if lhs_s || rhs_s {
-                                trap_fn = 2
-                            } else {
-                                if !rhs_nz_int {
-                                    trap_fn = 1
-                                }
-                            }
+                        if bop == TK_SHR && lhs_s {
+                            trap_fn = 7
                         } else {
-                            if bop == TK_PERCENT {
-                                if lhs_s || rhs_s {
-                                    trap_fn = 4
-                                } else {
-                                    if !rhs_nz_int {
-                                        trap_fn = 3
+                            if !a.fn_is_no_trap[fi % FN_CAP] {
+                                if bop == TK_SLASH {
+                                    if lhs_s || rhs_s {
+                                        trap_fn = 2
+                                    } else {
+                                        if !rhs_nz_int {
+                                            trap_fn = 1
+                                        }
                                     }
-                                }
-                            } else {
-                                if bop == TK_SHL && !lhs_s && !rhs_s && !rhs_sh_int {
-                                    trap_fn = 5
                                 } else {
-                                    if bop == TK_SHR && !lhs_s && !rhs_s && !rhs_sh_int {
-                                        trap_fn = 6
+                                    if bop == TK_PERCENT {
+                                        if lhs_s || rhs_s {
+                                            trap_fn = 4
+                                        } else {
+                                            if !rhs_nz_int {
+                                                trap_fn = 3
+                                            }
+                                        }
+                                    } else {
+                                        if bop == TK_SHL && !lhs_s && !rhs_s && !rhs_sh_int {
+                                            trap_fn = 5
+                                        } else {
+                                            if bop == TK_SHR && !lhs_s && !rhs_s && !rhs_sh_int {
+                                                trap_fn = 6
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                         if trap_fn != 0 {
-                            let one_t: U32 = 1
-                            used_traps[0] = used_traps[0] | one_t << (trap_fn - 1 & 31)
+                            if trap_fn == 7 {
+                                used_traps[0] = used_traps[0] | 576
+                                rtag = 0
+                            } else {
+                                let one_t: U32 = 1
+                                used_traps[0] = used_traps[0] | one_t << (trap_fn - 1 & 31)
+                            }
+                            put_bytes_u64(o, 1601729139, 4)
                             if trap_fn == 1 {
                                 put_bytes_u64(o, 8457608820252700275, 8)
                             } else {
@@ -2801,7 +2839,11 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                                             if trap_fn == 5 {
                                                 put_bytes_u64(o, 8457597821093113459, 8)
                                             } else {
-                                                put_bytes_u64(o, 8457604418162880115, 8)
+                                                if trap_fn == 6 {
+                                                    put_bytes_u64(o, 8457604418162880115, 8)
+                                                } else {
+                                                    put_bytes_u64(o, 7592913259642973811, 8)
+                                                }
                                             }
                                         }
                                     }
@@ -2923,6 +2965,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                     if sp + 7 <= 768 {
                         if wl_s || wr_s {
                             used_traps[0] = used_traps[0] | 64
+                            put_bytes_u64(o, 1601729139, 4)
                             put_bytes_u64(o, 6877103775251656307, 8)
                             put_bytes_u64(o, 10355, 2)
                             put_byte(o, 40)
@@ -5658,7 +5701,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
     put_iface_dispatchers(o, s, a, false)
     if used_traps[0] != 0 {
         let body_end: U32 = o.len
-        if !any_ens && used_traps[0] & 63 != 0 {
+        if !any_ens && used_traps[0] & 575 != 0 {
             put_bytes_u64(o, 7306093603886885155, 8)
             put_bytes_u64(o, 7091318266977795104, 8)
             put_bytes_u64(o, 43121535022, 5)

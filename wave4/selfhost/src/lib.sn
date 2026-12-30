@@ -19,6 +19,7 @@ pub use check::ERR_NON_EXHAUSTIVE_MATCH
 pub use check::ERR_NO_TRAP_OP
 pub use check::ERR_NO_TRAP_REQUIRES_ELSE
 pub use check::ERR_PUB_SEAM_INCOMPLETE
+pub use check::ERR_RESERVED_NAME
 pub use check::ERR_SECRET_CONTAINER
 pub use check::ERR_SECRET_LEAK
 pub use check::ERR_TRY_RET_MISMATCH

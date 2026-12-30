@@ -6156,11 +6156,11 @@ pub fn div_no_trap(a: U64, b: U64) -> U64 ! {} requires b > 0 else 0 {
         for (fn_sig, forbidden) in [
             (
                 "double sn_div_f64_ok(double sn_v_a, double sn_v_b) {",
-                "sn_div_",
+                "srx_sn_div_",
             ),
             (
                 "uint64_t sn_div_no_trap(uint64_t sn_v_a, uint64_t sn_v_b) {",
-                "sn_div_",
+                "srx_sn_div_",
             ),
         ] {
             let start = c_text
@@ -6361,8 +6361,8 @@ pub fn f32_let(x: I64) -> F32 ! {} {
             .find("\n}")
             .ok_or_else(|| format!("unterminated `{fn_sig}` in int_builtins_1.c"))?;
         assert!(
-            !body[..end].contains("sn_div_"),
-            "unexpected `sn_div_` inside float `{fn_sig}`:\n{}",
+            !body[..end].contains("srx_sn_div_"),
+            "unexpected `srx_sn_div_` inside float `{fn_sig}`:\n{}",
             &body[..end]
         );
         fs::write(
@@ -6495,6 +6495,162 @@ int main(void) {
             assert!(
                 !r.status.success() && stderr.contains(&needle),
                 "expected `{needle}` for {lbl}, got status={:?} stderr={stderr}",
+                r.status.code()
+            );
+        }
+    }
+
+    // Verify srx_sn_* helper prefixing, arithmetic signed >> (srx_sn_sar_i64), and platform_trap reservation
+    {
+        let sar_sn = out_dir.join("srx_helpers_and_sar.sn");
+        let sar_c1 = out_dir.join("srx_helpers_and_sar_1.c");
+        let sar_c2 = out_dir.join("srx_helpers_and_sar_2.c");
+        let sar_harness = out_dir.join("srx_helpers_and_sar_harness.c");
+        let sar_bin = out_dir.join(if cfg!(windows) {
+            "srx_helpers_and_sar_bin.exe"
+        } else {
+            "srx_helpers_and_sar_bin"
+        });
+        fs::write(
+            &sar_sn,
+            r#"
+pub fn div_u64(a: U64, b: U64) -> U64 ! {} { a / b }
+pub fn rem_u64(a: U64, b: U64) -> U64 ! {} { a % b }
+pub fn shl_u64(a: U64, b: U64) -> U64 ! {} { a << b }
+pub fn shr_u64(a: U64, b: U64) -> U64 ! {} { a >> b }
+pub fn sar_i64(a: I64, b: U64) -> I64 ! {} { a >> b }
+pub fn sar_lit(a: I64) -> I64 ! {} { a >> 1 }
+pub fn sar_neg_cnt(a: I64) -> I64 ! {} { a >> -1 }
+@no_trap
+pub fn sar_no_trap(a: I64) -> I64 ! {} { a >> 1 }
+pub fn wrap_s(a: I64, b: I64) -> I64 ! {} { wrap_add(a, b) }
+pub fn try_u(x: U64) -> Option<U8> ! {} { try_u8(x) }
+pub fn platform_traps() -> U32 ! {} { 1 }
+"#,
+        )
+        .map_err(|e| e.to_string())?;
+        for out_c in [&sar_c1, &sar_c2] {
+            let r = Command::new(&host_bin)
+                .arg(&sar_sn)
+                .arg(out_c)
+                .output()
+                .map_err(|e| format!("run host stage2 on srx_helpers_and_sar: {e}"))?;
+            assert!(
+                r.status.success(),
+                "self-compile srx_helpers_and_sar failed ({:?}): {}",
+                r.status.code(),
+                String::from_utf8_lossy(&r.stderr)
+            );
+        }
+        let b1 = fs::read(&sar_c1).map_err(|e| e.to_string())?;
+        let b2 = fs::read(&sar_c2).map_err(|e| e.to_string())?;
+        assert_eq!(
+            srx_sn::sha256::sha256_hex(&b1),
+            srx_sn::sha256::sha256_hex(&b2),
+            "non-deterministic SHA-256 on srx_helpers_and_sar"
+        );
+        fs::write(
+            &sar_harness,
+            r#"
+#include <stdint.h>
+#include <stdlib.h>
+typedef struct { uint8_t is_some; uint64_t val; } srx_opt_t;
+uint64_t sn_div_u64(uint64_t a, uint64_t b);
+uint64_t sn_rem_u64(uint64_t a, uint64_t b);
+uint64_t sn_shl_u64(uint64_t a, uint64_t b);
+uint64_t sn_shr_u64(uint64_t a, uint64_t b);
+int64_t sn_sar_i64(int64_t a, uint64_t b);
+int64_t sn_sar_lit(int64_t a);
+int64_t sn_sar_neg_cnt(int64_t a);
+int64_t sn_sar_no_trap(int64_t a);
+int64_t sn_wrap_s(int64_t a, int64_t b);
+srx_opt_t sn_try_u(uint64_t x);
+uint32_t sn_platform_traps(void);
+int main(int argc, char **argv) {
+    int mode = (argc > 1) ? atoi(argv[1]) : 0;
+    int64_t imin = (-9223372036854775807LL - 1LL);
+    int64_t imax = 9223372036854775807LL;
+    if (mode == 0) {
+        if (sn_div_u64(20ULL, 4ULL) != 5ULL) return 1;
+        if (sn_rem_u64(20ULL, 6ULL) != 2ULL) return 2;
+        if (sn_shl_u64(1ULL, 5ULL) != 32ULL) return 3;
+        if (sn_shr_u64(32ULL, 5ULL) != 1ULL) return 4;
+        if (sn_sar_i64(-8LL, 1ULL) != -4LL) return 5;
+        if (sn_sar_i64(-1LL, 1ULL) != -1LL) return 6;
+        if (sn_sar_i64(imin, 1ULL) != -4611686018427387904LL) return 7;
+        if (sn_sar_i64(imin, 63ULL) != -1LL) return 8;
+        if (sn_sar_i64(16LL, 2ULL) != 4LL) return 9;
+        if (sn_sar_i64(-5LL, 0ULL) != -5LL) return 10;
+        if (sn_sar_lit(-8LL) != -4LL) return 11;
+        if (sn_sar_no_trap(-8LL) != -4LL) return 12;
+        if (sn_wrap_s(imax, 1LL) != imin) return 13;
+        if (!sn_try_u(255ULL).is_some || sn_try_u(256ULL).is_some) return 14;
+        if (sn_platform_traps() != 1u) return 15;
+        return 0;
+    }
+    if (mode == 1) return (int)sn_sar_i64(-8LL, 64ULL);
+    if (mode == 2) return (int)sn_sar_neg_cnt(-8LL);
+    return 99;
+}
+"#,
+        )
+        .map_err(|e| e.to_string())?;
+        compile_c11(
+            &cc,
+            is_msvc,
+            &out_dir,
+            &out_dir,
+            &["srx_helpers_and_sar_1.c", "srx_helpers_and_sar_harness.c"],
+            &sar_bin,
+            true,
+        )?;
+        let ok_run = Command::new(&sar_bin)
+            .arg("0")
+            .output()
+            .map_err(|e| format!("run srx_helpers_and_sar mode 0: {e}"))?;
+        assert!(
+            ok_run.status.success(),
+            "srx_helpers_and_sar mode 0 failed ({:?}): {}",
+            ok_run.status.code(),
+            String::from_utf8_lossy(&ok_run.stderr)
+        );
+        for mode in 1..=2 {
+            let trap_run = Command::new(&sar_bin)
+                .arg(mode.to_string())
+                .output()
+                .map_err(|e| format!("run srx_helpers_and_sar mode {mode}: {e}"))?;
+            let stderr = String::from_utf8_lossy(&trap_run.stderr);
+            assert!(
+                !trap_run.status.success(),
+                "expected signed >> trap for mode {mode}, got exit 0"
+            );
+            assert!(
+                !stderr.contains("runtime error:"),
+                "UBSan runtime error on signed >> trap mode {mode}: {stderr}"
+            );
+        }
+        for (lbl, src) in [
+            (
+                "neg_platform_trap_pub",
+                "pub fn platform_trap(x: U32) -> U32 ! {} { x }\n",
+            ),
+            (
+                "neg_platform_trap_priv",
+                "fn platform_trap() -> U32 ! {} { 1 }\n",
+            ),
+        ] {
+            let neg_sn = out_dir.join(format!("{lbl}.sn"));
+            let neg_c = out_dir.join(format!("{lbl}.c"));
+            fs::write(&neg_sn, src).map_err(|e| e.to_string())?;
+            let r = Command::new(&host_bin)
+                .arg(&neg_sn)
+                .arg(&neg_c)
+                .output()
+                .map_err(|e| format!("run host stage2 on {lbl}: {e}"))?;
+            let stderr = String::from_utf8_lossy(&r.stderr);
+            assert!(
+                !r.status.success() && stderr.contains("rc=51 ovf=0"),
+                "expected `rc=51 ovf=0` for {lbl}, got status={:?} stderr={stderr}",
                 r.status.code()
             );
         }
