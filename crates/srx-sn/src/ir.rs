@@ -3615,6 +3615,20 @@ fn arm_binding_ty(scr_ty: &IrTy, pat: &str, ty_ctx: &IrTypeCtx) -> IrTy {
     }
 }
 
+fn ir_arith_ty(lhs: &Expr, lt: &IrTy, rhs: &Expr, rt: &IrTy) -> IrTy {
+    // Literal context cannot change a shared default-width integer type.
+    // Avoid recursively walking both operands again in that case.
+    if lt == rt && matches!(lt, IrTy::I64 | IrTy::U64) {
+        return lt.clone();
+    }
+    crate::backend_common::arith_int_ty(
+        lt,
+        crate::backend_common::is_int_literal_expr(lhs),
+        rt,
+        crate::backend_common::is_int_literal_expr(rhs),
+    )
+}
+
 fn infer_ir_expr_ty(
     expr: &Expr,
     locals_scope: &[BTreeMap<String, IrTy>],
@@ -3665,12 +3679,7 @@ fn infer_ir_expr_ty(
                     .collect();
                 match (&b, args.as_slice()) {
                     (crate::backend_common::IntBuiltin::Wrap(_), [l, r]) => {
-                        crate::backend_common::arith_int_ty(
-                            &arg_tys[0],
-                            crate::backend_common::is_int_literal_expr(l),
-                            &arg_tys[1],
-                            crate::backend_common::is_int_literal_expr(r),
-                        )
+                        ir_arith_ty(l, &arg_tys[0], r, &arg_tys[1])
                     }
                     _ => crate::backend_common::int_builtin_ret_ty(&b, &arg_tys),
                 }
@@ -3729,12 +3738,7 @@ fn infer_ir_expr_ty(
                 let lt = infer_ir_expr_ty(lhs, locals_scope, ty_ctx);
                 let rt = infer_ir_expr_ty(rhs, locals_scope, ty_ctx);
                 if is_ir_int(&lt) && is_ir_int(&rt) {
-                    crate::backend_common::arith_int_ty(
-                        &lt,
-                        crate::backend_common::is_int_literal_expr(lhs),
-                        &rt,
-                        crate::backend_common::is_int_literal_expr(rhs),
-                    )
+                    ir_arith_ty(lhs, &lt, rhs, &rt)
                 } else {
                     unify_ir_tys(lt, rt)
                 }
@@ -8574,12 +8578,7 @@ impl<'a> NoTrapCtx<'a> {
                         let lt = infer_ir_expr_ty(lhs, &self.ty_scopes, self.ty_ctx);
                         let rt = infer_ir_expr_ty(rhs, &self.ty_scopes, self.ty_ctx);
                         if is_ir_int(&lt) && is_ir_int(&rt) {
-                            let w = crate::backend_common::arith_int_ty(
-                                &lt,
-                                crate::backend_common::is_int_literal_expr(lhs),
-                                &rt,
-                                crate::backend_common::is_int_literal_expr(rhs),
-                            );
+                            let w = ir_arith_ty(lhs, &lt, rhs, &rt);
                             self.check_arith_site(*op, lhs, rhs, &w, *span);
                         }
                     }
