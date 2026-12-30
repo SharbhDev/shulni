@@ -278,6 +278,107 @@ pub fn strip_terminal_escapes(raw: &str) -> String {
     cleaned
 }
 
+fn strip_non_escape_invisibles(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if is_disallowed_invisible(ch) {
+            continue;
+        }
+        if ch.is_control()
+            && !matches!(ch, '\n' | '\t' | '\x1b' | '\x07')
+            && !('\u{0080}'..='\u{009F}').contains(&ch)
+        {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn skip_optional_osc_param_header(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    let mut probe = chars.clone();
+    let mut count = 0usize;
+    while let Some(&c) = probe.peek() {
+        if c.is_ascii_digit() {
+            let _ = probe.next();
+            count += 1;
+        } else if c == ';' {
+            for _ in 0..=count {
+                let _ = chars.next();
+            }
+            return;
+        } else {
+            return;
+        }
+    }
+}
+
+fn strip_escapes_preserve_body(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    skip_csi_sequence(&mut chars);
+                }
+                Some(']') => {
+                    let _ = chars.next();
+                    skip_optional_osc_param_header(&mut chars);
+                }
+                Some('P' | 'X' | '^' | '_' | '\\') => {
+                    let _ = chars.next();
+                }
+                Some('(' | ')' | '*' | '+' | '#' | '%') => {
+                    while let Some(&c) = chars.peek() {
+                        if ('!'..='/').contains(&c) {
+                            let _ = chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    if let Some(&c) = chars.peek()
+                        && ('0'..='~').contains(&c)
+                    {
+                        let _ = chars.next();
+                    }
+                }
+                Some('0'..='~') => {
+                    let _ = chars.next();
+                }
+                _ => {}
+            },
+            '\u{009B}' => {
+                skip_csi_sequence(&mut chars);
+            }
+            '\u{009D}' => {
+                skip_optional_osc_param_header(&mut chars);
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009C}' | '\u{009E}' | '\u{009F}' => {}
+            '\r' => {}
+            _ if (ch.is_control() && !matches!(ch, '\n' | '\t')) || is_disallowed_invisible(ch) => {
+            }
+            _ => cleaned.push(ch),
+        }
+    }
+    cleaned
+}
+
+fn strip_controls_and_invisibles(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch == '\r'
+            || (ch.is_control() && !matches!(ch, '\n' | '\t'))
+            || is_disallowed_invisible(ch)
+        {
+            continue;
+        }
+        cleaned.push(ch);
+    }
+    cleaned
+}
+
 /// Scrubs direct and escape/invisible-char-split `K-INV-12` secret spans from diagnostic text.
 pub fn scrub_secret_text(raw: &str) -> String {
     let direct = redact_secret_spans(raw);
@@ -285,10 +386,15 @@ pub fn scrub_secret_text(raw: &str) -> String {
         .chars()
         .any(|c| (c.is_control() && !matches!(c, '\n' | '\t')) || is_disallowed_invisible(c))
     {
-        let stripped = strip_terminal_escapes(&direct);
-        let redacted_stripped = redact_secret_spans(&stripped);
-        if redacted_stripped != stripped {
-            return redacted_stripped;
+        for candidate in [
+            strip_terminal_escapes(&direct),
+            strip_escapes_preserve_body(&direct),
+            strip_controls_and_invisibles(&direct),
+        ] {
+            let redacted = redact_secret_spans(&candidate);
+            if redacted != candidate {
+                return redacted;
+            }
         }
     }
     direct
@@ -296,7 +402,8 @@ pub fn scrub_secret_text(raw: &str) -> String {
 
 /// Redacts direct and escape/invisible-split `K-INV-12` secrets while stripping terminal escapes.
 pub fn scrub_and_strip_terminal_escapes(raw: &str) -> String {
-    let first = redact_secret_spans_impl(raw, true);
+    let normalized = strip_non_escape_invisibles(raw);
+    let first = redact_secret_spans_impl(&normalized, true);
     redact_secret_spans_impl(&first, false)
 }
 
@@ -511,6 +618,34 @@ mod tests {
                 "pre -----begin private key-----\nSECRET\n-----end private key----- post"
             ),
             "pre [REDACTED:K-INV-12] post"
+        );
+    }
+
+    #[test]
+    fn closes_osc_dcs_apc_escape_swallow_and_esc_invisible_secret_bypasses() {
+        for sample in [
+            "SRX-PQC-\x1b]0;SK1:unterminated_osc_canary",
+            "\x1b]0;sk_\u{200B}live_osc_canary\x07",
+            "\x1b_SRX-PQC-\x1b[31mSK1:apc_canary\x1b\\",
+            "gh\x1bPp_dcs_canary",
+            "\u{009D}0;Bearer\u{200B} c1_osc_bearer_canary\u{009C}",
+            "\u{009F}sk_\u{3164}live_c1_apc_canary\u{009C}",
+            "\x1bSRX-PQC-\u{200B}SK1:esc_inv_canary",
+        ] {
+            let scrubbed = scrub_secret_text(sample);
+            assert!(
+                !scrubbed.contains("canary") && scrubbed.contains("[REDACTED:K-INV-12]"),
+                "scrub_secret_text leaked for {sample:?}: {scrubbed:?}"
+            );
+            let stripped = scrub_and_strip_terminal_escapes(sample);
+            assert!(
+                !stripped.contains("canary"),
+                "scrub_and_strip_terminal_escapes leaked for {sample:?}: {stripped:?}"
+            );
+        }
+        assert_eq!(
+            scrub_and_strip_terminal_escapes("\x1b[31merr \x1bSRX-PQC-\u{200B}SK1:esc_inv_canary"),
+            "err [REDACTED:K-INV-12]"
         );
     }
 }

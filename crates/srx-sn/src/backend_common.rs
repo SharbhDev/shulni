@@ -315,6 +315,104 @@ pub(crate) fn strip_terminal_escapes(raw: &str) -> String {
     out
 }
 
+pub(crate) fn strip_non_escape_invisibles(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if is_bidi_or_invisible(ch) {
+            continue;
+        }
+        if ch.is_control()
+            && !matches!(ch, '\n' | '\t' | '\x1b' | '\x07')
+            && !('\u{0080}'..='\u{009F}').contains(&ch)
+        {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn skip_optional_osc_param_header(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    let mut probe = chars.clone();
+    let mut count = 0usize;
+    while let Some(&c) = probe.peek() {
+        if c.is_ascii_digit() {
+            let _ = probe.next();
+            count += 1;
+        } else if c == ';' {
+            for _ in 0..=count {
+                let _ = chars.next();
+            }
+            return;
+        } else {
+            return;
+        }
+    }
+}
+
+pub(crate) fn strip_escapes_preserve_body(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    skip_csi_sequence(&mut chars);
+                }
+                Some(']') => {
+                    let _ = chars.next();
+                    skip_optional_osc_param_header(&mut chars);
+                }
+                Some('P' | 'X' | '^' | '_' | '\\') => {
+                    let _ = chars.next();
+                }
+                Some('(' | ')' | '*' | '+' | '#' | '%') => {
+                    while let Some(&c) = chars.peek() {
+                        if ('!'..='/').contains(&c) {
+                            let _ = chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    if let Some(&c) = chars.peek()
+                        && ('0'..='~').contains(&c)
+                    {
+                        let _ = chars.next();
+                    }
+                }
+                Some('0'..='~') => {
+                    let _ = chars.next();
+                }
+                _ => {}
+            },
+            '\u{009B}' => {
+                skip_csi_sequence(&mut chars);
+            }
+            '\u{009D}' => {
+                skip_optional_osc_param_header(&mut chars);
+            }
+            '\u{0090}' | '\u{0098}' | '\u{009C}' | '\u{009E}' | '\u{009F}' => {}
+            '\r' => {}
+            _ if (ch.is_control() && !matches!(ch, '\n' | '\t')) || is_bidi_or_invisible(ch) => {}
+            _ => cleaned.push(ch),
+        }
+    }
+    cleaned
+}
+
+pub(crate) fn strip_controls_and_invisibles(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch == '\r' || (ch.is_control() && !matches!(ch, '\n' | '\t')) || is_bidi_or_invisible(ch)
+        {
+            continue;
+        }
+        cleaned.push(ch);
+    }
+    cleaned
+}
+
 pub(crate) fn sanitize_trap_field(raw: &str) -> String {
     strip_terminal_escapes(raw)
         .chars()

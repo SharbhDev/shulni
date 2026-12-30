@@ -158,10 +158,15 @@ pub fn scrub_secret_text(raw: &str) -> String {
         (c.is_control() && !matches!(c, '\n' | '\t'))
             || crate::backend_common::is_bidi_or_invisible(c)
     }) {
-        let stripped = crate::backend_common::strip_terminal_escapes(&direct);
-        let redacted_stripped = c11::redact_secret_spans(&stripped);
-        if redacted_stripped != stripped {
-            return redacted_stripped;
+        for candidate in [
+            crate::backend_common::strip_terminal_escapes(&direct),
+            crate::backend_common::strip_escapes_preserve_body(&direct),
+            crate::backend_common::strip_controls_and_invisibles(&direct),
+        ] {
+            let redacted = c11::redact_secret_spans(&candidate);
+            if redacted != candidate {
+                return redacted;
+            }
         }
     }
     direct
@@ -169,7 +174,8 @@ pub fn scrub_secret_text(raw: &str) -> String {
 
 /// Redacts direct and escape/invisible-split `K-INV-12` secrets while stripping terminal escapes.
 pub fn scrub_and_strip_terminal_escapes(raw: &str) -> String {
-    let first = c11::redact_secret_spans_impl(raw, true);
+    let normalized = crate::backend_common::strip_non_escape_invisibles(raw);
+    let first = c11::redact_secret_spans_impl(&normalized, true);
     c11::redact_secret_spans_impl(&first, false)
 }
 

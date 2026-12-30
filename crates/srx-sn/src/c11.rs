@@ -5302,8 +5302,7 @@ fn find_prefix_match(haystack: &str, prefix: &str) -> Option<usize> {
     }
 }
 
-/// Rejects diagnostic payloads containing any `K-INV-12` secret prefix (`G7`).
-pub fn scrub_source_map_for_diagnostics(text: &str) -> Result<(), String> {
+fn check_plain_no_secret_diagnostics(text: &str) -> Result<(), String> {
     if find_bearer_prefix(text).is_some() {
         return Err(
             "K-INV-12 scrub rejected diagnostic containing secret prefix 'Bearer '.".to_owned(),
@@ -5316,22 +5315,21 @@ pub fn scrub_source_map_for_diagnostics(text: &str) -> Result<(), String> {
             ));
         }
     }
+    Ok(())
+}
+
+/// Rejects diagnostic payloads containing any `K-INV-12` secret prefix (`G7`).
+pub fn scrub_source_map_for_diagnostics(text: &str) -> Result<(), String> {
+    check_plain_no_secret_diagnostics(text)?;
     if text.chars().any(|c| {
         (c.is_control() && c != '\n' && c != '\t') || crate::backend_common::is_bidi_or_invisible(c)
     }) {
         let stripped = crate::backend_common::strip_terminal_escapes(text);
-        if find_bearer_prefix(&stripped).is_some() {
-            return Err(
-                "K-INV-12 scrub rejected diagnostic containing secret prefix 'Bearer '.".to_owned(),
-            );
-        }
-        for prefix in SECRET_DIAGNOSTIC_PREFIXES {
-            if *prefix != "Bearer " && find_prefix_match(&stripped, prefix).is_some() {
-                return Err(format!(
-                    "K-INV-12 scrub rejected diagnostic containing secret prefix '{prefix}'."
-                ));
-            }
-        }
+        check_plain_no_secret_diagnostics(&stripped)?;
+        let preserved = crate::backend_common::strip_escapes_preserve_body(text);
+        check_plain_no_secret_diagnostics(&preserved)?;
+        let controls_stripped = crate::backend_common::strip_controls_and_invisibles(text);
+        check_plain_no_secret_diagnostics(&controls_stripped)?;
     }
     Ok(())
 }
@@ -6038,6 +6036,40 @@ mod tests {
             !lower_chained_pem.contains("MIIE_CANARY")
                 && lower_chained_pem.contains("[REDACTED:K-INV-12]"),
             "leaked in {lower_chained_pem:?}"
+        );
+    }
+
+    #[test]
+    fn closes_osc_dcs_apc_escape_swallow_and_esc_invisible_secret_bypasses() {
+        for sample in [
+            "SRX-PQC-\x1b]0;SK1:unterminated_osc_canary",
+            "\x1b]0;sk_\u{200B}live_osc_canary\x07",
+            "\x1b_SRX-PQC-\x1b[31mSK1:apc_canary\x1b\\",
+            "gh\x1bPp_dcs_canary",
+            "\u{009D}0;Bearer\u{200B} c1_osc_bearer_canary\u{009C}",
+            "\u{009F}sk_\u{3164}live_c1_apc_canary\u{009C}",
+            "\x1bSRX-PQC-\u{200B}SK1:esc_inv_canary",
+        ] {
+            assert!(
+                scrub_source_map_for_diagnostics(sample).is_err(),
+                "scrub_source_map_for_diagnostics missed {sample:?}"
+            );
+            let scrubbed = crate::inspect::scrub_secret_text(sample);
+            assert!(
+                !scrubbed.contains("canary") && scrubbed.contains("[REDACTED:K-INV-12]"),
+                "scrub_secret_text leaked for {sample:?}: {scrubbed:?}"
+            );
+            let stripped = crate::inspect::scrub_and_strip_terminal_escapes(sample);
+            assert!(
+                !stripped.contains("canary"),
+                "scrub_and_strip_terminal_escapes leaked for {sample:?}: {stripped:?}"
+            );
+        }
+        assert_eq!(
+            crate::inspect::scrub_and_strip_terminal_escapes(
+                "\x1b[31merr \x1bSRX-PQC-\u{200B}SK1:esc_inv_canary"
+            ),
+            "err [REDACTED:K-INV-12]"
         );
     }
 
