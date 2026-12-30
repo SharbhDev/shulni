@@ -5,8 +5,8 @@ use crate::core::sim::{
     CrossMutator, CycleMutator, DashMutator, DefendMutator, DigMutator, DriftMutator, GolfMutator,
     HockeyMutator, HopMutator, InvadeMutator, JoustMutator, LanderMutator, Match3Mutator,
     MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PoolMutator, RollMutator,
-    RunnerMutator, SliceMutator, StackMutator, StarMutator, TankMutator, TowerMutator,
-    ViperMutator, VortexMutator, WorldOptics, WorldPack,
+    RunnerMutator, SliceMutator, SlideMutator, StackMutator, StarMutator, TankMutator,
+    TowerMutator, ViperMutator, VortexMutator, WorldOptics, WorldPack,
 };
 
 /// Clean-room Shulni biome definitions for `forge` and `crucible`.
@@ -146,6 +146,10 @@ impl WorldPack for ShulniWorld {
         "FORGE DASH"
     }
 
+    fn slide_title(self) -> &'static str {
+        "FORGE SLIDE"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
@@ -276,6 +280,10 @@ impl WorldPack for ShulniWorld {
 
     fn dash_mutator(self) -> DashMutator {
         DashMutator::SlagBlast
+    }
+
+    fn slide_mutator(self) -> SlideMutator {
+        SlideMutator::SlagMelt
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -478,6 +486,10 @@ impl WorldPack for ShulniWorld {
 
     fn dash_caption_start(self) -> &'static str {
         "WASD/Arrows dig caverns, push boulders, gather gems; B triggers Slag Blast."
+    }
+
+    fn slide_caption_start(self) -> &'static str {
+        "WASD/Arrows move, Space kicks or shatters ice blocks, B triggers Slag Melt."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

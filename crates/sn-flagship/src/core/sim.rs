@@ -366,6 +366,17 @@ pub enum DashMutator {
     PrismShift,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Ice Slide arena.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlideMutator {
+    /// Sharbh `slide`: `B` triggers a quake that stuns all drones for 3.5s.
+    CedarQuake,
+    /// Shulni `slagslide`: `B` melts ice within Manhattan distance 2 and stuns drones 2.0s.
+    SlagMelt,
+    /// Prangri `prismslide`: `B` freezes all drones for 3.5s and awards 250 points.
+    PrismFreeze,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -401,6 +412,7 @@ pub trait WorldPack: Copy {
     fn slice_title(self) -> &'static str;
     fn burst_title(self) -> &'static str;
     fn dash_title(self) -> &'static str;
+    fn slide_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -434,6 +446,7 @@ pub trait WorldPack: Copy {
     fn slice_mutator(self) -> SliceMutator;
     fn burst_mutator(self) -> BurstMutator;
     fn dash_mutator(self) -> DashMutator;
+    fn slide_mutator(self) -> SlideMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -480,6 +493,7 @@ pub trait WorldPack: Copy {
     fn slice_caption_start(self) -> &'static str;
     fn burst_caption_start(self) -> &'static str;
     fn dash_caption_start(self) -> &'static str;
+    fn slide_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 
     /// Per-world cinema optics palette (`Sharbh` Legacy cyan, `Shulni` Ares crimson, `Prangri` ISO silver).

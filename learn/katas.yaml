@@ -66,3 +66,5 @@ kata: 32-wall-bounce-x|developer|beginner|rustc_test|main.rs|reflects_shot_x_bet
 hint: 32-wall-bounce-x|Guard is_finite() on all three floats and half_w > 0.0 before clamping reflected positions and setting vx.abs() or -vx.abs().
 kata: 33-push-boulder-rule|developer|beginner|rustc_test|main.rs|validates_horizontal_boulder_push|Validate Horizontal Boulder Push|Return the destination cell when dx is -1 or 1, the adjacent tile is a boulder, and the cell behind it is empty.
 hint: 33-push-boulder-rule|Reject dx outside {-1, 1} and validate cols * rows == grid.len() with checked signed offsets before indexing.
+kata: 34-diamond-line-check|developer|beginner|rustc_test|main.rs|checks_three_contiguous_diamonds_in_line|Check Contiguous Diamond Triad|Return true only when all three coordinates share a row or column and form three consecutive indices.
+hint: 34-diamond-line-check|Sort the varying axis coordinates and verify each adjacent pair differs by exactly 1 using checked_add.
