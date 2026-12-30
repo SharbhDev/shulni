@@ -86,6 +86,7 @@ use parse::WRAP_NONE
 use parse::WRAP_OPTION
 use parse::WRAP_RESULT
 use parse::WRAP_SECRET
+use parse::int_conv_builtin
 use parse::wrap_builtin_op
 
 pub const ERR_PUB_SEAM_INCOMPLETE: U32 = 20
@@ -1047,6 +1048,12 @@ fn expr_wrap_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vw
         if callee != 255 {
             return a.fn_ret_wrap[callee % FN_CAP]
         }
+        if a.ex_op[ei] == 0 {
+            let icb = int_conv_builtin(a, a.ex_name_ln[ei], a.ex_name_h[ei])
+            if icb >= 9 && icb <= 16 {
+                return WRAP_OPTION
+            }
+        }
     }
     WRAP_NONE
 }
@@ -1266,6 +1273,12 @@ fn expr_is_float(a: &AstBuf, m: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64],
             if cal != 255 && a.fn_ret_wrap[cal % FN_CAP] == WRAP_NONE {
                 let sc = scalar_ty_code(a.fn_ret_ty_ln[cal % FN_CAP], a.fn_ret_ty_h[cal % FN_CAP])
                 if sc == 8 || sc == 9 {
+                    return true
+                }
+            }
+            if a.ex_op[id] == 0 {
+                let icb = int_conv_builtin(a, a.ex_name_ln[id], a.ex_name_h[id])
+                if icb == 17 || icb == 18 {
                     return true
                 }
             }
@@ -1960,6 +1973,28 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                     stk_bh[sp + 1] = cur_bh
                     stk_bsty[sp + 1] = cur_bsty
                     sp += 2
+                }
+                continue
+            }
+            let icb = if a.ex_op[idx % EXPR_CAP] == 0 {
+                int_conv_builtin(a, a.ex_name_ln[idx % EXPR_CAP], a.ex_name_h[idx % EXPR_CAP])
+            } else {
+                0
+            }
+            if icb != 0 {
+                if a.ex_argc[idx % EXPR_CAP] != 1 {
+                    return ERR_ARITY
+                }
+                if icb >= 9 && icb <= 16 {
+                    a.uses_option = true
+                }
+                let ca_ic = a.ex_lhs[idx % EXPR_CAP]
+                if sp < 256 {
+                    stack[sp] = a.ca_expr[ca_ic % CALL_ARG_CAP]
+                    stk_bln[sp] = cur_bln
+                    stk_bh[sp] = cur_bh
+                    stk_bsty[sp] = cur_bsty
+                    sp += 1
                 }
                 continue
             }

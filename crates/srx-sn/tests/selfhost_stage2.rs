@@ -6232,6 +6232,253 @@ int main(int argc, char **argv) {
         }
     }
 
+    // Verify UB-free signed/unsigned wrap_* and all 18 explicit integer conversion builtins
+    {
+        let ib_sn = out_dir.join("int_builtins.sn");
+        let ib_c1 = out_dir.join("int_builtins_1.c");
+        let ib_c2 = out_dir.join("int_builtins_2.c");
+        let ib_harness = out_dir.join("int_builtins_harness.c");
+        let ib_bin = out_dir.join(if cfg!(windows) {
+            "int_builtins_bin.exe"
+        } else {
+            "int_builtins_bin"
+        });
+        fs::write(
+            &ib_sn,
+            r#"
+pub fn s_wadd(a: I64, b: I64) -> I64 ! {} {
+    let z = wrap_add(a, b)
+    z
+}
+pub fn s_wsub(a: I64, b: I64) -> I64 ! {} {
+    wrap_sub(a, b)
+}
+pub fn s_wmul(a: I64, b: I64) -> I64 ! {} {
+    wrap_mul(a, b)
+}
+pub fn u_wadd(a: U64, b: U64) -> U64 ! {} {
+    wrap_add(a, b)
+}
+pub fn u_wsub(a: U64, b: U64) -> U64 ! {} {
+    wrap_sub(a, b)
+}
+pub fn u_wmul(a: U64, b: U64) -> U64 ! {} {
+    wrap_mul(a, b)
+}
+pub fn cw_u8_u(x: U64) -> U8 ! {} { as_u8_wrap(x) }
+pub fn cw_u16_u(x: U64) -> U16 ! {} { as_u16_wrap(x) }
+pub fn cw_u32_u(x: U64) -> U32 ! {} { as_u32_wrap(x) }
+pub fn cw_u64_s(x: I64) -> U64 ! {} { as_u64_wrap(x) }
+pub fn cw_i8_u(x: U64) -> I8 ! {} { as_i8_wrap(x) }
+pub fn cw_i16_u(x: U64) -> I16 ! {} { as_i16_wrap(x) }
+pub fn cw_i32_u(x: U64) -> I32 ! {} { as_i32_wrap(x) }
+pub fn cw_i64_s(x: I64) -> I64 ! {} { as_i64_wrap(x) }
+pub fn tu8_u(x: U64) -> Option<U8> ! {} { try_u8(x) }
+pub fn tu16_u(x: U64) -> Option<U16> ! {} { try_u16(x) }
+pub fn tu32_u(x: U64) -> Option<U32> ! {} { try_u32(x) }
+pub fn tu64_u(x: U64) -> Option<U64> ! {} { try_u64(x) }
+pub fn ti8_u(x: U64) -> Option<I8> ! {} { try_i8(x) }
+pub fn ti16_u(x: U64) -> Option<I16> ! {} { try_i16(x) }
+pub fn ti32_u(x: U64) -> Option<I32> ! {} { try_i32(x) }
+pub fn ti64_u(x: U64) -> Option<I64> ! {} { try_i64(x) }
+pub fn tu8_s(x: I64) -> Option<U8> ! {} { try_u8(x) }
+pub fn tu16_s(x: I64) -> Option<U16> ! {} { try_u16(x) }
+pub fn tu32_s(x: I64) -> Option<U32> ! {} { try_u32(x) }
+pub fn tu64_s(x: I64) -> Option<U64> ! {} { try_u64(x) }
+pub fn ti8_s(x: I64) -> Option<I8> ! {} { try_i8(x) }
+pub fn ti16_s(x: I64) -> Option<I16> ! {} { try_i16(x) }
+pub fn ti32_s(x: I64) -> Option<I32> ! {} { try_i32(x) }
+pub fn ti64_s(x: I64) -> Option<I64> ! {} { try_i64(x) }
+pub fn match_try(x: I64) -> U64 ! {} {
+    let o = try_u8(x)
+    match o {
+        Some(v) => v,
+        None => 999,
+    }
+}
+pub fn f32_u(x: U64) -> F32 ! {} { as_f32(x) }
+pub fn f32_s(x: I64) -> F32 ! {} { as_f32(x) }
+pub fn f64_u(x: U64) -> F64 ! {} {
+    let f = as_f64(x)
+    f / as_f64(2)
+}
+pub fn f64_s(x: I64) -> F64 ! {} { as_f64(x) }
+pub fn f32_let(x: I64) -> F32 ! {} {
+    let f = as_f32(x)
+    f
+}
+"#,
+        )
+        .map_err(|e| e.to_string())?;
+        for out_c in [&ib_c1, &ib_c2] {
+            let r = Command::new(&host_bin)
+                .arg(&ib_sn)
+                .arg(out_c)
+                .output()
+                .map_err(|e| format!("run host stage2 on int_builtins: {e}"))?;
+            assert!(
+                r.status.success(),
+                "self-compile int_builtins failed ({:?}): {}",
+                r.status.code(),
+                String::from_utf8_lossy(&r.stderr)
+            );
+        }
+        let b1 = fs::read(&ib_c1).map_err(|e| e.to_string())?;
+        let b2 = fs::read(&ib_c2).map_err(|e| e.to_string())?;
+        assert_eq!(
+            srx_sn::sha256::sha256_hex(&b1),
+            srx_sn::sha256::sha256_hex(&b2),
+            "non-deterministic SHA-256 on int_builtins"
+        );
+        let c_text = String::from_utf8_lossy(&b1);
+        let fn_sig = "double sn_f64_u(uint64_t sn_v_x) {";
+        let start = c_text
+            .find(fn_sig)
+            .ok_or_else(|| format!("missing `{fn_sig}` in int_builtins_1.c:\n{c_text}"))?;
+        let body = &c_text[start + fn_sig.len()..];
+        let end = body
+            .find("\n}")
+            .ok_or_else(|| format!("unterminated `{fn_sig}` in int_builtins_1.c"))?;
+        assert!(
+            !body[..end].contains("sn_div_"),
+            "unexpected `sn_div_` inside float `{fn_sig}`:\n{}",
+            &body[..end]
+        );
+        fs::write(
+            &ib_harness,
+            r#"
+#include <stdint.h>
+typedef struct { uint8_t is_some; uint64_t val; } srx_opt_t;
+int64_t sn_s_wadd(int64_t a, int64_t b);
+int64_t sn_s_wsub(int64_t a, int64_t b);
+int64_t sn_s_wmul(int64_t a, int64_t b);
+uint64_t sn_u_wadd(uint64_t a, uint64_t b);
+uint64_t sn_u_wsub(uint64_t a, uint64_t b);
+uint64_t sn_u_wmul(uint64_t a, uint64_t b);
+uint8_t sn_cw_u8_u(uint64_t x);
+uint16_t sn_cw_u16_u(uint64_t x);
+uint32_t sn_cw_u32_u(uint64_t x);
+uint64_t sn_cw_u64_s(int64_t x);
+int8_t sn_cw_i8_u(uint64_t x);
+int16_t sn_cw_i16_u(uint64_t x);
+int32_t sn_cw_i32_u(uint64_t x);
+int64_t sn_cw_i64_s(int64_t x);
+srx_opt_t sn_tu8_u(uint64_t x);
+srx_opt_t sn_tu16_u(uint64_t x);
+srx_opt_t sn_tu32_u(uint64_t x);
+srx_opt_t sn_tu64_u(uint64_t x);
+srx_opt_t sn_ti8_u(uint64_t x);
+srx_opt_t sn_ti16_u(uint64_t x);
+srx_opt_t sn_ti32_u(uint64_t x);
+srx_opt_t sn_ti64_u(uint64_t x);
+srx_opt_t sn_tu8_s(int64_t x);
+srx_opt_t sn_tu16_s(int64_t x);
+srx_opt_t sn_tu32_s(int64_t x);
+srx_opt_t sn_tu64_s(int64_t x);
+srx_opt_t sn_ti8_s(int64_t x);
+srx_opt_t sn_ti16_s(int64_t x);
+srx_opt_t sn_ti32_s(int64_t x);
+srx_opt_t sn_ti64_s(int64_t x);
+uint64_t sn_match_try(int64_t x);
+float sn_f32_u(uint64_t x);
+float sn_f32_s(int64_t x);
+double sn_f64_u(uint64_t x);
+double sn_f64_s(int64_t x);
+float sn_f32_let(int64_t x);
+int main(void) {
+    int64_t imax = 9223372036854775807LL;
+    int64_t imin = (-9223372036854775807LL - 1LL);
+    uint64_t umax = 18446744073709551615ULL;
+    if (sn_s_wadd(imax, 1LL) != imin) return 1;
+    if (sn_s_wsub(imin, 1LL) != imax) return 2;
+    if (sn_s_wmul(imin, 2LL) != 0LL) return 3;
+    if (sn_u_wadd(umax, 1ULL) != 0ULL) return 4;
+    if (sn_u_wsub(0ULL, 1ULL) != umax) return 5;
+    if (sn_u_wmul(umax, 2ULL) != umax - 1ULL) return 6;
+    if (sn_cw_u8_u(257ULL) != 1u) return 7;
+    if (sn_cw_u16_u(70000ULL) != 4464u) return 8;
+    if (sn_cw_u32_u(4294967297ULL) != 1u) return 9;
+    if (sn_cw_u64_s(-1LL) != umax) return 10;
+    if (sn_cw_i8_u(128ULL) != -128) return 11;
+    if (sn_cw_i8_u(255ULL) != -1) return 12;
+    if (sn_cw_i16_u(32768ULL) != -32768) return 13;
+    if (sn_cw_i32_u(2147483648ULL) != -2147483647 - 1) return 14;
+    if (sn_cw_i64_s(imin) != imin) return 15;
+    if (!sn_tu8_u(255ULL).is_some || sn_tu8_u(255ULL).val != 255ULL) return 16;
+    if (sn_tu8_u(256ULL).is_some) return 17;
+    if (!sn_tu16_u(65535ULL).is_some || sn_tu16_u(65536ULL).is_some) return 18;
+    if (!sn_tu32_u(4294967295ULL).is_some || sn_tu32_u(4294967296ULL).is_some) return 19;
+    if (!sn_tu64_u(umax).is_some || sn_tu64_u(umax).val != umax) return 20;
+    if (!sn_ti8_u(127ULL).is_some || sn_ti8_u(128ULL).is_some) return 21;
+    if (!sn_ti16_u(32767ULL).is_some || sn_ti16_u(32768ULL).is_some) return 22;
+    if (!sn_ti32_u(2147483647ULL).is_some || sn_ti32_u(2147483648ULL).is_some) return 23;
+    if (!sn_ti64_u((uint64_t)imax).is_some || sn_ti64_u((uint64_t)imax + 1ULL).is_some) return 24;
+    if (sn_tu8_s(-1LL).is_some || !sn_tu8_s(0LL).is_some || sn_tu8_s(256LL).is_some) return 25;
+    if (sn_tu16_s(-1LL).is_some || !sn_tu16_s(65535LL).is_some) return 26;
+    if (sn_tu32_s(-1LL).is_some || !sn_tu32_s(4294967295LL).is_some) return 27;
+    if (sn_tu64_s(imin).is_some || !sn_tu64_s(imax).is_some) return 28;
+    if (sn_ti8_s(-129LL).is_some || !sn_ti8_s(-128LL).is_some || (int64_t)sn_ti8_s(-128LL).val != -128LL || sn_ti8_s(128LL).is_some) return 29;
+    if (sn_ti16_s(-32769LL).is_some || !sn_ti16_s(-32768LL).is_some) return 30;
+    if (sn_ti32_s(-2147483649LL).is_some || !sn_ti32_s(-2147483648LL).is_some) return 31;
+    if (!sn_ti64_s(imin).is_some || (int64_t)sn_ti64_s(imin).val != imin) return 32;
+    if (sn_match_try(42LL) != 42ULL || sn_match_try(-1LL) != 999ULL) return 33;
+    if (sn_f32_u(7ULL) != 7.0f || sn_f32_s(-3LL) != -3.0f) return 34;
+    if (sn_f64_u(9ULL) != 4.5 || sn_f64_s(-5LL) != -5.0) return 35;
+    if (sn_f32_let(-8LL) != -8.0f) return 36;
+    return 0;
+}
+"#,
+        )
+        .map_err(|e| e.to_string())?;
+        compile_c11(
+            &cc,
+            is_msvc,
+            &out_dir,
+            &out_dir,
+            &["int_builtins_1.c", "int_builtins_harness.c"],
+            &ib_bin,
+            true,
+        )?;
+        let ib_run = Command::new(&ib_bin)
+            .output()
+            .map_err(|e| format!("run int_builtins_bin: {e}"))?;
+        assert!(
+            ib_run.status.success(),
+            "int_builtins_bin failed ({:?}): {}",
+            ib_run.status.code(),
+            String::from_utf8_lossy(&ib_run.stderr)
+        );
+        // Synthetic negative checks: float condition (rc=49) and bad arity (rc=23)
+        for (lbl, src, expected_rc) in [
+            (
+                "neg_float_cond",
+                "pub fn bad(x: U64) -> U64 ! {} { if as_f64(x) { 1 } else { 0 } }\n",
+                49u32,
+            ),
+            (
+                "neg_arity",
+                "pub fn bad(x: U64) -> U8 ! {} { as_u8_wrap(x, 1) }\n",
+                23u32,
+            ),
+        ] {
+            let neg_sn = out_dir.join(format!("{lbl}.sn"));
+            let neg_c = out_dir.join(format!("{lbl}.c"));
+            fs::write(&neg_sn, src).map_err(|e| e.to_string())?;
+            let r = Command::new(&host_bin)
+                .arg(&neg_sn)
+                .arg(&neg_c)
+                .output()
+                .map_err(|e| format!("run host stage2 on {lbl}: {e}"))?;
+            let stderr = String::from_utf8_lossy(&r.stderr);
+            let needle = format!("rc={expected_rc} ovf=0");
+            assert!(
+                !r.status.success() && stderr.contains(&needle),
+                "expected `{needle}` for {lbl}, got status={:?} stderr={stderr}",
+                r.status.code()
+            );
+        }
+    }
+
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }

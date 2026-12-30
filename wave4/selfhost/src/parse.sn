@@ -4399,3 +4399,80 @@ pub fn wrap_builtin_op(a: &AstBuf, ln: U32, h: U64) -> U32 ! {} {
     }
     op
 }
+
+pub fn int_conv_builtin(a: &AstBuf, ln: U32, h: U64) -> U32 ! {} {
+    let code: U32 = 0
+    if ln == 6 {
+        if h == 4509067455199 {
+            code = 9
+        }
+        if h == 4509067453627 {
+            code = 13
+        }
+        if h == 3776293312860 {
+            code = 17
+        }
+        if h == 3776293313255 {
+            code = 18
+        }
+    }
+    if ln == 7 {
+        if h == 590687836630206 {
+            code = 10
+        }
+        if h == 590687836630464 {
+            code = 11
+        }
+        if h == 590687836630859 {
+            code = 12
+        }
+        if h == 590687836424274 {
+            code = 14
+        }
+        if h == 590687836424532 {
+            code = 15
+        }
+        if h == 590687836424927 {
+            code = 16
+        }
+    }
+    if ln == 10 {
+        if h == 701827884214443493 {
+            code = 1
+        }
+        if h == 701767237256712121 {
+            code = 5
+        }
+    }
+    if ln == 11 {
+        if h == 2011538506550483542 {
+            code = 2
+        }
+        if h == 2011548460058813500 {
+            code = 3
+        }
+        if h == 2011563698957225645 {
+            code = 4
+        }
+        if h == 2003593755087673810 {
+            code = 6
+        }
+        if h == 2003603708596003768 {
+            code = 7
+        }
+        if h == 2003618947494415913 {
+            code = 8
+        }
+    }
+    if code == 0 {
+        return 0
+    }
+    let i: U32 = 0
+    while i < a.fn_count && i < FN_CAP {
+        if a.fn_name_ln[i] == ln && a.fn_name_h[i] == h {
+            return 0
+        }
+        i += 1
+    }
+    code
+}

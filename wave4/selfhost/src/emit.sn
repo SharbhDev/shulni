@@ -91,6 +91,7 @@ use parse::WRAP_NONE
 use parse::WRAP_OPTION
 use parse::WRAP_RESULT
 use parse::WRAP_SECRET
+use parse::int_conv_builtin
 use parse::wrap_builtin_op
 
 pub struct OutBuf {
@@ -390,6 +391,12 @@ fn emit_expr_wrap_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64
         }
         if callee != 255 {
             return a.fn_ret_wrap[callee % FN_CAP]
+        }
+        if a.ex_op[ei] == 0 {
+            let icb = int_conv_builtin(a, a.ex_name_ln[ei], a.ex_name_h[ei])
+            if icb >= 9 && icb <= 16 {
+                return WRAP_OPTION
+            }
         }
     }
     WRAP_NONE
@@ -1381,6 +1388,27 @@ fn emit_expr_num_kind(a: &AstBuf, m: U32, root: U32, lvln: &[U32; 64], lvh: &[U6
                     saw_signed = true
                 }
             }
+            if a.ex_op[ei] == 0 {
+                if wrap_builtin_op(a, a.ex_name_ln[ei], a.ex_name_h[ei]) != 0 && a.ex_argc[ei] == 2 {
+                    let ca_nk = a.ex_lhs[ei]
+                    if sp + 2 <= 64 {
+                        stk[sp] = a.ca_expr[ca_nk % CALL_ARG_CAP]
+                        stk[sp + 1] = a.ca_expr[(ca_nk + 1) % CALL_ARG_CAP]
+                        sp += 2
+                    }
+                    continue
+                }
+                let icb = int_conv_builtin(a, a.ex_name_ln[ei], a.ex_name_h[ei])
+                if icb == 17 || icb == 18 {
+                    return 2
+                }
+                if icb >= 5 && icb <= 8 {
+                    saw_signed = true
+                }
+                if icb != 0 {
+                    continue
+                }
+            }
             continue
         }
         if k == EX_BIN {
@@ -1542,6 +1570,172 @@ fn put_trap_helpers(o: &mut OutBuf, mask: U32) -> Unit {
         put_bytes_u64(o, 2322557962757172839, 8)
         put_bytes_u64(o, 2685, 2)
     }
+    if mask & 64 != 0 {
+        put_bytes_u64(o, 7575163877812434035, 8)
+        put_bytes_u64(o, 35620016188526, 6)
+        put_bytes_u64(o, 2338598784368668265, 8)
+        put_bytes_u64(o, 6877103775251656307, 8)
+        put_bytes_u64(o, 3762322556279138419, 8)
+        put_bytes_u64(o, 7956019050547541087, 8)
+        put_bytes_u64(o, 2981981587458110324, 8)
+        put_bytes_u64(o, 6860168006088619387, 8)
+        put_bytes_u64(o, 5497862915085246580, 8)
+        put_bytes_u64(o, 2911129912124783676, 8)
+        put_bytes_u64(o, 8465405507936861282, 8)
+        put_bytes_u64(o, 2338598784368668265, 8)
+        put_bytes_u64(o, 4344931669286337901, 8)
+        put_bytes_u64(o, 8519531974172959292, 8)
+        put_bytes_u64(o, 8514167697698536742, 8)
+        put_bytes_u64(o, 2987347998820286014, 8)
+        put_bytes_u64(o, 9023926667331794473, 8)
+        put_bytes_u64(o, 8511924733606126962, 8)
+        put_bytes_u64(o, 3923882573272412988, 8)
+        put_bytes_u64(o, 7577370652226903860, 8)
+        put_bytes_u64(o, 2893972187808953454, 8)
+        put_bytes_u64(o, 7955934391160745334, 8)
+        put_bytes_u64(o, 8297927893220341364, 8)
+        put_bytes_u64(o, 9023860348405756205, 8)
+        put_byte(o, 10)
+    }
+    if mask & 128 != 0 {
+        put_si_opt_try(o)
+        put_bytes_u64(o, 3762322556279138421, 8)
+        put_bytes_u64(o, 7956019050581095519, 8)
+        put_bytes_u64(o, 2983670437318506100, 8)
+        put_bytes_u64(o, 2336931105441411707, 8)
+        put_bytes_u64(o, 8246979595442404472, 8)
+        put_bytes_u64(o, 2987117406560673656, 8)
+        put_bytes_u64(o, 2898767265261760891, 8)
+        put_bytes_u64(o, 6878246154546999923, 8)
+        put_bytes_u64(o, 8444298183155853684, 8)
+        put_bytes_u64(o, 175979389, 4)
+    }
+    if mask & 256 != 0 {
+        put_si_opt_try(o)
+        put_bytes_u64(o, 6860168006088599667, 8)
+        put_bytes_u64(o, 3923882573343236212, 8)
+        put_bytes_u64(o, 7599028789170167604, 8)
+        put_bytes_u64(o, 7503124931445945454, 8)
+        put_bytes_u64(o, 7958552634295745321, 8)
+        put_bytes_u64(o, 8658307157453469728, 8)
+        put_bytes_u64(o, 7956019032025870398, 8)
+        put_bytes_u64(o, 4501393407347013236, 8)
+        put_bytes_u64(o, 6879374269730466152, 8)
+        put_bytes_u64(o, 3493431515750363247, 8)
+        put_bytes_u64(o, 8297946623941553269, 8)
+        put_bytes_u64(o, 8385549057440839794, 8)
+        put_bytes_u64(o, 7599024117667429161, 8)
+        put_bytes_u64(o, 8658579710843188334, 8)
+        put_bytes_u64(o, 175979389, 4)
+    }
+}
+
+fn put_si_opt_try(o: &mut OutBuf) -> Unit {
+    put_bytes_u64(o, 7575163877812434035, 8)
+    put_bytes_u64(o, 35620016188526, 6)
+    put_bytes_u64(o, 6878246154546999923, 8)
+    put_bytes_u64(o, 8751184979158048884, 8)
+    put_byte(o, 95)
+}
+
+fn put_u64_cast(o: &mut OutBuf, arg_s: Bool) -> Unit {
+    put_bytes_u64(o, 6860168006088619304, 8)
+    if arg_s {
+        put_bytes_u64(o, 10612, 2)
+        put_bytes_u64(o, 8385478439673424168, 8)
+        put_bytes_u64(o, 10281, 2)
+    } else {
+        put_bytes_u64(o, 2632052, 3)
+    }
+}
+
+fn put_int_conv_pfx(o: &mut OutBuf, icb: U32, arg_s: Bool) -> Unit {
+    if icb <= 4 {
+        put_byte(o, 40)
+        put_u64_cast(o, arg_s)
+        return
+    }
+    if icb <= 8 {
+        put_bytes_u64(o, 6877103775251656307, 8)
+        put_bytes_u64(o, 10355, 2)
+        put_u64_cast(o, arg_s)
+        return
+    }
+    if icb <= 16 {
+        if arg_s {
+            put_bytes_u64(o, 8313496969634868851, 8)
+        } else {
+            put_bytes_u64(o, 8457612157710724723, 8)
+        }
+        put_byte(o, 40)
+    } else {
+        if icb == 17 {
+            put_bytes_u64(o, 2987119584041379880, 8)
+        } else {
+            put_bytes_u64(o, 7308324551835002920, 8)
+            put_byte(o, 41)
+        }
+    }
+    if arg_s {
+        put_bytes_u64(o, 8385478439673424168, 8)
+        put_bytes_u64(o, 10281, 2)
+    } else {
+        put_u64_cast(o, false)
+    }
+}
+
+fn put_int_conv_suffix(o: &mut OutBuf, code: U32, is_signed_in: Bool) -> Unit {
+    if code == 4 {
+        put_bytes_u64(o, 10537, 2)
+        return
+    }
+    let one64: U64 = 1
+    let one32: U32 = 1
+    if code <= 3 {
+        let b3: U32 = 8 * (one32 << code - 1)
+        put_bytes_u64(o, 9769, 2)
+        put_u64(o, (one64 << b3) - 1)
+        put_byte(o, 41)
+        return
+    }
+    put_bytes_u64(o, 11305, 2)
+    if code <= 8 {
+        put_u32_dec(o, 8 * (one32 << code - 5))
+        put_bytes_u64(o, 10613, 2)
+        return
+    }
+    let sh: U32 = if code <= 12 {
+        code - 9
+    } else {
+        code - 13
+    }
+    let bits: U32 = 8 * (one32 << sh)
+    let is_s_dst: Bool = code >= 13
+    let hi: U64 = if is_s_dst {
+        (one64 << bits - 1) - 1
+    } else {
+        if sh == 3 {
+            18446744073709551615
+        } else {
+            (one64 << bits) - 1
+        }
+    }
+    if is_signed_in {
+        if code == 16 {
+            put_byte(o, 40)
+            put_i64_const(o, hi, true)
+            put_bytes_u64(o, 2699565, 3)
+        } else {
+            put_i64_const(o, if is_s_dst {
+                hi + 1
+            } else {
+                0
+            }, is_s_dst)
+        }
+        put_byte(o, 44)
+    }
+    put_u64(o, hi)
+    put_byte(o, 41)
 }
 
 fn put_enum_ty_name(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, ei: U32) -> Unit {
@@ -2016,6 +2210,22 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
         }
         if tag == 33 {
             put_i64_const(o, a.ex_val[val % EXPR_CAP], false)
+            continue
+        }
+        if tag == 34 {
+            put_int_conv_suffix(o, val, false)
+            continue
+        }
+        if tag == 35 {
+            put_int_conv_suffix(o, val, true)
+            continue
+        }
+        if tag == 36 {
+            put_u64_cast(o, true)
+            continue
+        }
+        if tag == 37 {
+            put_u64_cast(o, false)
             continue
         }
         if tag == 24 {
@@ -2710,24 +2920,95 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                     if wr_s && a.ex_kind[wl % EXPR_CAP] == EX_INT && a.ex_val[wl % EXPR_CAP] <= 9223372036854775807 {
                         wltag = 33
                     }
-                    if sp + 5 <= 768 {
-                        tags[sp] = 1
-                        vals[sp] = 41
-                        tags[sp + 1] = wrtag
-                        vals[sp + 1] = wr
-                        b_ln[sp + 1] = cur_bln
-                        b_h[sp + 1] = cur_bh
-                        b_sc[sp + 1] = cur_bsc
-                        tags[sp + 2] = 2
-                        vals[sp + 2] = wop
-                        tags[sp + 3] = wltag
-                        vals[sp + 3] = wl
-                        b_ln[sp + 3] = cur_bln
-                        b_h[sp + 3] = cur_bh
-                        b_sc[sp + 3] = cur_bsc
-                        tags[sp + 4] = 1
-                        vals[sp + 4] = 40
-                        sp += 5
+                    if sp + 7 <= 768 {
+                        if wl_s || wr_s {
+                            used_traps[0] = used_traps[0] | 64
+                            put_bytes_u64(o, 6877103775251656307, 8)
+                            put_bytes_u64(o, 10355, 2)
+                            put_byte(o, 40)
+                            put_u64_cast(o, true)
+                            tags[sp] = 34
+                            vals[sp] = 8
+                            tags[sp + 3] = 36
+                        } else {
+                            put_byte(o, 40)
+                            put_u64_cast(o, false)
+                            tags[sp] = 1
+                            vals[sp] = 41
+                            tags[sp + 3] = 37
+                        }
+                        tags[sp + 1] = 1
+                        vals[sp + 1] = 41
+                        tags[sp + 2] = wrtag
+                        vals[sp + 2] = wr
+                        b_ln[sp + 2] = cur_bln
+                        b_h[sp + 2] = cur_bh
+                        b_sc[sp + 2] = cur_bsc
+                        vals[sp + 3] = 0
+                        tags[sp + 4] = 2
+                        vals[sp + 4] = wop
+                        tags[sp + 5] = 1
+                        vals[sp + 5] = 41
+                        tags[sp + 6] = wltag
+                        vals[sp + 6] = wl
+                        b_ln[sp + 6] = cur_bln
+                        b_h[sp + 6] = cur_bh
+                        b_sc[sp + 6] = cur_bsc
+                        sp += 7
+                    }
+                    continue
+                }
+                let icb = if a.ex_op[val % EXPR_CAP] == 0 && a.ex_argc[val % EXPR_CAP] == 1 {
+                    int_conv_builtin(a, a.ex_name_ln[val % EXPR_CAP], a.ex_name_h[val % EXPR_CAP])
+                } else {
+                    0
+                }
+                if icb != 0 {
+                    let arg = a.ca_expr[a.ex_lhs[val % EXPR_CAP] % CALL_ARG_CAP]
+                    let arg_s = emit_expr_num_kind(a, a.fn_mod[fi], arg, lvln, lvh, lvsty, lvety, lvsigned, lvfloat, lvcnt) == 1
+                    let atag: U32 = 0
+                    if arg_s && a.ex_kind[arg % EXPR_CAP] == EX_INT && a.ex_val[arg % EXPR_CAP] <= 9223372036854775807 {
+                        atag = 33
+                    }
+                    put_int_conv_pfx(o, icb, arg_s)
+                    if icb >= 5 && icb <= 8 {
+                        used_traps[0] = used_traps[0] | 64
+                    }
+                    if icb >= 9 && icb <= 16 {
+                        used_traps[0] = used_traps[0] | if arg_s {
+                            256
+                        } else {
+                            128
+                        }
+                    }
+                    if icb >= 17 {
+                        if sp + 3 <= 768 {
+                            tags[sp] = 1
+                            vals[sp] = 41
+                            tags[sp + 1] = 1
+                            vals[sp + 1] = 41
+                            tags[sp + 2] = atag
+                            vals[sp + 2] = arg
+                            b_ln[sp + 2] = cur_bln
+                            b_h[sp + 2] = cur_bh
+                            b_sc[sp + 2] = cur_bsc
+                            sp += 3
+                        }
+                    } else {
+                        if sp + 2 <= 768 {
+                            tags[sp] = if icb >= 9 && arg_s {
+                                35
+                            } else {
+                                34
+                            }
+                            vals[sp] = icb
+                            tags[sp + 1] = atag
+                            vals[sp + 1] = arg
+                            b_ln[sp + 1] = cur_bln
+                            b_h[sp + 1] = cur_bh
+                            b_sc[sp + 1] = cur_bsc
+                            sp += 2
+                        }
                     }
                     continue
                 }
@@ -4283,9 +4564,9 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
     o.len = 0
     o.overflow = false
     put_header(o)
-    let hdr_pos: U32 = o.len
     let used_traps: [U32; 1] = [0; 1]
     let any_ens: Bool = put_preamble(o, s, a)
+    let hdr_pos: U32 = o.len
     let pass: U32 = 0
     while pass < 2 {
         let p_lim: U32 = a.fn_count
@@ -4933,11 +5214,19 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                                                             lt_ln = a.fn_ret_ty_ln[lcal % FN_CAP]
                                                             lt_h = a.fn_ret_ty_h[lcal % FN_CAP]
                                                         }
+                                                        if a.ex_op[le_i] == 0 && int_conv_builtin(a, a.ex_name_ln[le_i], a.ex_name_h[le_i]) == 17 {
+                                                            lt_ln = 3
+                                                            lt_h = 1208001
+                                                        }
                                                     }
-                                                    if let_nk == 1 {
+                                                    if lt_ln == 0 && let_nk == 1 {
                                                         put_bytes_u64(o, 2338598784368668265, 8)
                                                     } else {
-                                                        put_scalar_ty(o, lt_ln, lt_h)
+                                                        if lt_ln == 0 && let_nk == 2 {
+                                                            put_scalar_ty(o, 3, 1208396)
+                                                        } else {
+                                                            put_scalar_ty(o, lt_ln, lt_h)
+                                                        }
                                                     }
                                                 }
                                             } else {
@@ -5369,7 +5658,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
     put_iface_dispatchers(o, s, a, false)
     if used_traps[0] != 0 {
         let body_end: U32 = o.len
-        if !any_ens {
+        if !any_ens && used_traps[0] & 63 != 0 {
             put_bytes_u64(o, 7306093603886885155, 8)
             put_bytes_u64(o, 7091318266977795104, 8)
             put_bytes_u64(o, 43121535022, 5)
