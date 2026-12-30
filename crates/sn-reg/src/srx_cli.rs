@@ -71,7 +71,8 @@ fn safe_cli_path_arg(path: &Path) -> Result<OsString, String> {
 }
 
 fn is_regular_file(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+    fs::symlink_metadata(path)
+        .is_ok_and(|m| !crate::is_symlink_or_reparse(&m) && m.file_type().is_file())
 }
 
 fn is_shulni_workspace_root(dir: &Path) -> bool {
