@@ -1315,3 +1315,25 @@ fn an_arm_value_keeps_its_declared_type_for_the_narrowing_check() {
         assert!(codes(&src).is_empty(), "{src}: {:?}", codes(&src));
     }
 }
+
+/// A function `platform_trap` has the C symbol `sn_platform_trap`, which is
+/// the hook that the host supplies for `--trap-sink=platform`.
+#[test]
+fn check_reserves_the_platform_trap_hook_name() {
+    for src in [
+        "pub fn platform_trap(x: U32) -> U32 ! {} {\n    x\n}\n",
+        "fn platform_trap() -> U32 ! {} {\n    1\n}\n",
+    ] {
+        let diags = check_source("t.sn", src).err().unwrap_or_default();
+        let codes: Vec<&str> = diags.iter().map(|d| d.code.as_str()).collect();
+        assert_eq!(codes, ["IR_RESERVED_NAME"], "{src}");
+        assert!(
+            diags[0].message.contains("sn_platform_trap"),
+            "{}",
+            diags[0].message
+        );
+    }
+    // Only the exact name gives that C symbol.
+    let near = "pub fn platform_traps() -> U32 ! {} {\n    1\n}\n";
+    assert!(codes(near).is_empty(), "{:?}", codes(near));
+}

@@ -1424,6 +1424,19 @@ pub fn lower_and_check_with_config(
     let mut declared_map = BTreeMap::new();
     let mut fn_rets = BTreeMap::new();
     for f in &module.functions {
+        // `Backend Tier 1` names a function `sn_<name>`, and the host supplies
+        // `sn_platform_trap` for `--trap-sink=platform`.
+        if f.name == "platform_trap" {
+            errs.push(make_diag(
+                crate::catalog::DIAG_IR_RESERVED_NAME,
+                &module.file,
+                f.span,
+                &f.name,
+                "Function name 'platform_trap' is reserved: its C symbol 'sn_platform_trap' is the trap hook that the host supplies. Rename the function."
+                    .to_owned(),
+                FixKind::Mechanical,
+            ));
+        }
         if f.is_pub && f.effects.is_none() {
             errs.push(make_diag(
                 crate::catalog::DIAG_SN_IR_01,

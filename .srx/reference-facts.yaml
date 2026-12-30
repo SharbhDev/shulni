@@ -101,6 +101,7 @@ diag: IR_INT_RANGE|ir|mechanical|true|shipped|Integer literal exceeds the target
 diag: IR_INT_TO_FLOAT|ir|mechanical|true|shipped|Implicit integer-to-float conversion can round the value.
 diag: IR_LOOP_CTRL|ir|mechanical|true|shipped|Break or continue appears outside a loop.
 diag: IR_MATCH_EXHAUSTIVE|ir|mechanical|true|shipped|Match expression omits one or more enum variants.
+diag: IR_RESERVED_NAME|ir|mechanical|true|shipped|Function name gives a C symbol that the toolchain reserves.
 diag: IR_UNKNOWN_FN|ir|mechanical|true|shipped|Call targets an undeclared function.
 diag: IR_UNKNOWN_IDENT|ir|mechanical|true|shipped|Reference targets an undeclared identifier, field, or variant.
 diag: IR_UNKNOWN_TYPE|ir|mechanical|true|shipped|Type annotation references an undeclared type.
