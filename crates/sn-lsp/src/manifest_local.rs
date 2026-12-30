@@ -58,6 +58,18 @@ fn has_control_or_invisible(raw: &str) -> bool {
         .any(|ch| ch.is_control() || crate::scrub::is_disallowed_invisible(ch))
 }
 
+fn sanitize_err_token(raw: &str) -> String {
+    let scrubbed = crate::scrub::scrub_and_strip_terminal_escapes(raw);
+    if scrubbed.len() <= 128 {
+        return scrubbed;
+    }
+    let mut end = 128usize;
+    while end > 0 && !scrubbed.is_char_boundary(end) {
+        end -= 1;
+    }
+    scrubbed[..end].to_owned()
+}
+
 fn validate_safe_entry_rel_path(raw: &str) -> Result<(), String> {
     if raw.is_empty() || raw.trim().is_empty() {
         return Err("sn.toml [package].entry must not be empty.".to_owned());
@@ -72,7 +84,8 @@ fn validate_safe_entry_rel_path(raw: &str) -> Result<(), String> {
     }
     if raw.contains('\\') || raw.contains(':') {
         return Err(format!(
-            "sn.toml [package].entry '{raw}' contains disallowed path separator or prefix."
+            "sn.toml [package].entry '{}' contains disallowed path separator or prefix.",
+            sanitize_err_token(raw)
         ));
     }
     let mut saw_component = false;
@@ -81,7 +94,8 @@ fn validate_safe_entry_rel_path(raw: &str) -> Result<(), String> {
             Component::Normal(_) => saw_component = true,
             _ => {
                 return Err(format!(
-                    "sn.toml [package].entry '{raw}' must be a safe relative path."
+                    "sn.toml [package].entry '{}' must be a safe relative path.",
+                    sanitize_err_token(raw)
                 ));
             }
         }
@@ -118,13 +132,15 @@ pub(crate) fn validate_safe_depot_dir_name(raw: &str) -> Result<(), String> {
         || is_windows_reserved_device_name(raw)
     {
         return Err(format!(
-            "sn.depot.yaml dir_name '{raw}' must be a single safe path segment."
+            "sn.depot.yaml dir_name '{}' must be a single safe path segment.",
+            sanitize_err_token(raw)
         ));
     }
     let mut comps = Path::new(raw).components();
     if !matches!(comps.next(), Some(Component::Normal(_))) || comps.next().is_some() {
         return Err(format!(
-            "sn.depot.yaml dir_name '{raw}' must be a single safe path segment."
+            "sn.depot.yaml dir_name '{}' must be a single safe path segment.",
+            sanitize_err_token(raw)
         ));
     }
     Ok(())
@@ -167,7 +183,10 @@ fn unquote_toml_value(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
         if inner.contains('"') {
-            return Err(format!("Malformed quoted TOML string '{trimmed}'."));
+            return Err(format!(
+                "Malformed quoted TOML string '{}'.",
+                sanitize_err_token(trimmed)
+            ));
         }
         return Ok(inner.to_owned());
     }
@@ -176,11 +195,17 @@ fn unquote_toml_value(raw: &str) -> Result<String, String> {
         .and_then(|s| s.strip_suffix('\''))
     {
         if inner.contains('\'') {
-            return Err(format!("Malformed quoted TOML string '{trimmed}'."));
+            return Err(format!(
+                "Malformed quoted TOML string '{}'.",
+                sanitize_err_token(trimmed)
+            ));
         }
         return Ok(inner.to_owned());
     }
-    Err(format!("Expected quoted TOML string, found '{trimmed}'."))
+    Err(format!(
+        "Expected quoted TOML string, found '{}'.",
+        sanitize_err_token(trimmed)
+    ))
 }
 
 fn strip_toml_comment(line: &str) -> &str {
@@ -309,7 +334,10 @@ pub fn parse_manifest(raw: &str) -> Result<LocalManifest, String> {
             continue;
         }
         let Some((k, v)) = trimmed.split_once('=') else {
-            return Err(format!("Malformed sn.toml line {line_no}: '{trimmed}'."));
+            return Err(format!(
+                "Malformed sn.toml line {line_no}: '{}'.",
+                sanitize_err_token(trimmed)
+            ));
         };
         let key = k.trim();
         let val = v.trim();
@@ -425,12 +453,14 @@ fn unquote_depot_yaml(raw: &str) -> Result<String, String> {
     let val = if trimmed.starts_with('"') || trimmed.ends_with('"') {
         let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
             return Err(format!(
-                "Unbalanced double quotes in sn.depot.yaml value '{trimmed}'."
+                "Unbalanced double quotes in sn.depot.yaml value '{}'.",
+                sanitize_err_token(trimmed)
             ));
         };
         if inner.contains('"') {
             return Err(format!(
-                "Malformed double-quoted sn.depot.yaml value '{trimmed}'."
+                "Malformed double-quoted sn.depot.yaml value '{}'.",
+                sanitize_err_token(trimmed)
             ));
         }
         inner.to_owned()
@@ -440,12 +470,14 @@ fn unquote_depot_yaml(raw: &str) -> Result<String, String> {
             .and_then(|s| s.strip_suffix('\''))
         else {
             return Err(format!(
-                "Unbalanced single quotes in sn.depot.yaml value '{trimmed}'."
+                "Unbalanced single quotes in sn.depot.yaml value '{}'.",
+                sanitize_err_token(trimmed)
             ));
         };
         if inner.contains('\'') {
             return Err(format!(
-                "Malformed single-quoted sn.depot.yaml value '{trimmed}'."
+                "Malformed single-quoted sn.depot.yaml value '{}'.",
+                sanitize_err_token(trimmed)
             ));
         }
         inner.to_owned()
@@ -485,33 +517,34 @@ fn finalize_depot_entry(
     if entry.name.len() > MAX_MANIFEST_STR_BYTES || has_control_or_invisible(&entry.name) {
         return Err(format!(
             "sn.depot.yaml package name '{}' is invalid.",
-            entry.name
+            sanitize_err_token(&entry.name)
         ));
     }
     if entry.version.len() > MAX_MANIFEST_STR_BYTES || has_control_or_invisible(&entry.version) {
         return Err(format!(
             "sn.depot.yaml package '{}' has invalid version.",
-            entry.name
+            sanitize_err_token(&entry.name)
         ));
     }
     validate_safe_depot_dir_name(&entry.dir_name)?;
     if !is_valid_pinned_sha256(&entry.sha256) {
         return Err(format!(
             "sn.depot.yaml package '{}' has invalid sha256 '{}'.",
-            entry.name, entry.sha256
+            sanitize_err_token(&entry.name),
+            sanitize_err_token(&entry.sha256)
         ));
     }
     if packages.contains_key(&entry.name) {
         return Err(format!(
             "Duplicate package '{}' in sn.depot.yaml.",
-            entry.name
+            sanitize_err_token(&entry.name)
         ));
     }
     let dir_key = entry.dir_name.to_ascii_lowercase();
     if !seen_dirs.insert(dir_key) {
         return Err(format!(
             "Case-colliding or duplicate dir_name '{}' in sn.depot.yaml.",
-            entry.dir_name
+            sanitize_err_token(&entry.dir_name)
         ));
     }
     packages.insert(entry.name.clone(), entry);
@@ -655,13 +688,24 @@ pub fn parse_depot_index(raw: &str) -> Result<DepotIndex, String> {
                 entry.mcu_ready = match rest.trim() {
                     "true" => true,
                     "false" => false,
-                    other => return Err(format!("Invalid mcu_ready boolean '{other}'.")),
+                    other => {
+                        return Err(format!(
+                            "Invalid mcu_ready boolean '{}'.",
+                            sanitize_err_token(other)
+                        ));
+                    }
                 };
             } else {
-                return Err(format!("Unexpected sn.depot.yaml line: '{trimmed}'."));
+                return Err(format!(
+                    "Unexpected sn.depot.yaml line: '{}'.",
+                    sanitize_err_token(trimmed)
+                ));
             }
         } else {
-            return Err(format!("Unexpected sn.depot.yaml line: '{trimmed}'."));
+            return Err(format!(
+                "Unexpected sn.depot.yaml line: '{}'.",
+                sanitize_err_token(trimmed)
+            ));
         }
     }
     if let Some(prev) = cur.take() {
@@ -1086,5 +1130,32 @@ mod tests {
                 "expected reserved rejection for {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn manifest_and_depot_errors_scrub_secrets_and_escapes() {
+        let err = parse_manifest("[package]\nname = SRX-SECRET:man_canary_1\n")
+            .err()
+            .unwrap_or_default();
+        assert!(err.contains("[REDACTED:K-INV-12]"), "unexpected: {err}");
+        assert!(!err.contains("man_canary_1"), "leaked secret: {err}");
+
+        let depot_err = super::validate_safe_depot_dir_name("../SRX-SECRET:dep_canary_2")
+            .err()
+            .unwrap_or_default();
+        assert!(
+            depot_err.contains("[REDACTED:K-INV-12]"),
+            "unexpected: {depot_err}"
+        );
+        assert!(
+            !depot_err.contains("dep_canary_2"),
+            "leaked secret: {depot_err}"
+        );
+
+        let mal = parse_manifest("SRX-SECRET:line_canary_3")
+            .err()
+            .unwrap_or_default();
+        assert!(mal.contains("[REDACTED:K-INV-12]"), "unexpected: {mal}");
+        assert!(!mal.contains("line_canary_3"), "leaked secret: {mal}");
     }
 }

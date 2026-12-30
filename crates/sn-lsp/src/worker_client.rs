@@ -116,25 +116,31 @@ fn is_shulni_workspace_root(dir: &Path) -> bool {
             || is_regular_file(&dir.join("compiler/srx-sn/sn.toml")))
 }
 
+fn sanitize_path_display(path: &Path) -> String {
+    let scrubbed = crate::scrub::scrub_and_strip_terminal_escapes(&path.display().to_string());
+    if scrubbed.len() <= 256 {
+        return scrubbed;
+    }
+    let mut end = 256usize;
+    while end > 0 && !scrubbed.is_char_boundary(end) {
+        end -= 1;
+    }
+    scrubbed[..end].to_owned()
+}
+
 fn check_workspace_worker_candidate(
     candidate: &Path,
     label: &str,
 ) -> Result<Option<PathBuf>, String> {
+    crate::manifest_local::check_safe_ancestors_nofollow(candidate)?;
     if fs::symlink_metadata(candidate).is_ok() {
-        crate::manifest_local::check_safe_ancestors_nofollow(candidate)?;
         if !is_regular_file(candidate) {
             return Err(format!(
                 "{label} worker binary '{}' must be a regular non-symlink file.",
-                candidate.display()
+                sanitize_path_display(candidate)
             ));
         }
         return Ok(Some(candidate.to_path_buf()));
-    }
-    if candidate
-        .parent()
-        .is_some_and(|p| fs::symlink_metadata(p).is_ok())
-    {
-        crate::manifest_local::check_safe_ancestors_nofollow(candidate)?;
     }
     Ok(None)
 }
@@ -197,7 +203,7 @@ fn validate_env_bin(val: &std::ffi::OsStr) -> Result<PathBuf, String> {
     if !is_regular_file(&path) {
         return Err(format!(
             "SRX_SN_BIN path '{}' is not an existing regular file.",
-            path.display()
+            sanitize_path_display(&path)
         ));
     }
     Ok(path)
@@ -222,7 +228,7 @@ fn resolve_worker_bin(config: &WorkerClientConfig) -> Result<PathBuf, String> {
         if !is_regular_file(b) {
             return Err(format!(
                 "Worker binary path '{}' is not an existing regular file.",
-                b.display()
+                sanitize_path_display(b)
             ));
         }
         return Ok(b.clone());
@@ -815,6 +821,24 @@ mod tests {
         fs::create_dir_all(ws3.join("target")).map_err(|e| e.to_string())?;
         symlink(&outside, ws3.join("target/debug")).map_err(|e| e.to_string())?;
         assert!(find_workspace_worker_bin(&ws3, "srx-sn").is_err());
+
+        // Symlinked target/ directory to empty dir (target/bootstrap missing) rejected.
+        let ws4 = root.join("ws4");
+        let empty_dir = root.join("empty");
+        fs::create_dir_all(&ws4).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&empty_dir).map_err(|e| e.to_string())?;
+        symlink(&empty_dir, ws4.join("target")).map_err(|e| e.to_string())?;
+        assert!(find_workspace_worker_bin(&ws4, "srx-sn").is_err());
+
+        // validate_env_bin scrubs secrets from error messages.
+        let env_err = validate_env_bin(std::ffi::OsStr::new("/nonexistent/SRX-SECRET:wc_canary"))
+            .err()
+            .unwrap_or_default();
+        assert!(
+            env_err.contains("[REDACTED:K-INV-12]"),
+            "unexpected: {env_err}"
+        );
+        assert!(!env_err.contains("wc_canary"), "leaked secret: {env_err}");
 
         // spawn_child rejects leading-dash / whitespace profile and symlinked depot_dir.
         for bad_profile in ["--evil", "host mcu"] {
