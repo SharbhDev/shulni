@@ -40,6 +40,7 @@ pub const GAME_ID_DASH: u32 = 33;
 pub const GAME_ID_SLIDE: u32 = 34;
 pub const GAME_ID_VIAL: u32 = 35;
 pub const GAME_ID_RAID: u32 = 36;
+pub const GAME_ID_LODE: u32 = 37;
 
 pub const CMD_INIT_CAP: usize = 1_048_576; // 1 MiB init buffer
 pub const CMD_FRAME_CAP: usize = 262_144; // 256 KiB per-frame buffer

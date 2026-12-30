@@ -72,3 +72,5 @@ kata: 35-capsule-rotate-fit|developer|beginner|rustc_test|main.rs|rotates_second
 hint: 35-capsule-rotate-fit|Guard x < cols and y < rows, advance orient with (orient + 1) & 3, and apply checked_add_signed before checking bounds.
 kata: 36-fuel-burn-step|developer|beginner|rustc_test|main.rs|steps_fuel_drain_and_depot_refill|Step Fuel Drain and Depot Refill|Clamp fuel to 0..=100, subtract burn, and add refill when flying over a fuel depot.
 hint: 36-fuel-burn-step|Use fuel.min(100).saturating_sub(burn), then add refill with saturating_add when over_depot is true and clamp with .min(100).
+kata: 37-pit-refill-timer|developer|beginner|rustc_test|main.rs|steps_pit_refill_timers_and_counts_closures|Step Pit Refill Timers|Decrement active pit refill timers by dt_ms using saturating math and count pits that reach 0.
+hint: 37-pit-refill-timer|Skip entries already at 0, compute t.saturating_sub(dt_ms), and increment closed when rem == 0.

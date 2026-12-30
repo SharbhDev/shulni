@@ -399,6 +399,17 @@ pub enum RaidMutator {
     PrismStealth,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Lode Run platformer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LodeMutator {
+    /// Sharbh `lode`: `B` freezes all sentries for 3.5s.
+    CedarLock,
+    /// Shulni `slaglode`: `B` digs pits under sentries standing on brick.
+    SlagCavity,
+    /// Prangri `prismlode`: `B` collects one remote gold cell and slows sentries.
+    PrismMagnet,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -437,6 +448,7 @@ pub trait WorldPack: Copy {
     fn slide_title(self) -> &'static str;
     fn vial_title(self) -> &'static str;
     fn raid_title(self) -> &'static str;
+    fn lode_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -473,6 +485,7 @@ pub trait WorldPack: Copy {
     fn slide_mutator(self) -> SlideMutator;
     fn vial_mutator(self) -> VialMutator;
     fn raid_mutator(self) -> RaidMutator;
+    fn lode_mutator(self) -> LodeMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -522,6 +535,7 @@ pub trait WorldPack: Copy {
     fn slide_caption_start(self) -> &'static str;
     fn vial_caption_start(self) -> &'static str;
     fn raid_caption_start(self) -> &'static str;
+    fn lode_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 
     /// Per-world cinema optics palette (`Sharbh` Legacy cyan, `Shulni` Ares crimson, `Prangri` ISO silver).

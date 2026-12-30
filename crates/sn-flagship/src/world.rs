@@ -3,10 +3,10 @@
 use crate::core::sim::{
     BlitzMutator, BomberMutator, BowlMutator, BreakerMutator, BurstMutator, ClimbMutator,
     CrossMutator, CycleMutator, DashMutator, DefendMutator, DigMutator, DriftMutator, GolfMutator,
-    HockeyMutator, HopMutator, InvadeMutator, JoustMutator, LanderMutator, Match3Mutator,
-    MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PoolMutator, RaidMutator,
-    RollMutator, RunnerMutator, SliceMutator, SlideMutator, StackMutator, StarMutator, TankMutator,
-    TowerMutator, VialMutator, ViperMutator, VortexMutator, WorldOptics, WorldPack,
+    HockeyMutator, HopMutator, InvadeMutator, JoustMutator, LanderMutator, LodeMutator,
+    Match3Mutator, MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PoolMutator,
+    RaidMutator, RollMutator, RunnerMutator, SliceMutator, SlideMutator, StackMutator, StarMutator,
+    TankMutator, TowerMutator, VialMutator, ViperMutator, VortexMutator, WorldOptics, WorldPack,
 };
 
 /// Clean-room Shulni biome definitions for `forge` and `crucible`.
@@ -158,6 +158,10 @@ impl WorldPack for ShulniWorld {
         "FORGE RAID"
     }
 
+    fn lode_title(self) -> &'static str {
+        "FORGE LODE"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
@@ -300,6 +304,10 @@ impl WorldPack for ShulniWorld {
 
     fn raid_mutator(self) -> RaidMutator {
         RaidMutator::SlagNapalm
+    }
+
+    fn lode_mutator(self) -> LodeMutator {
+        LodeMutator::SlagCavity
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -514,6 +522,10 @@ impl WorldPack for ShulniWorld {
 
     fn raid_caption_start(self) -> &'static str {
         "A/D bank jet, W/S throttle, Space fires plasma, B triggers Slag Napalm."
+    }
+
+    fn lode_caption_start(self) -> &'static str {
+        "A/D move, W/S climb, Space digs ahead, B triggers Slag Cavity."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {
