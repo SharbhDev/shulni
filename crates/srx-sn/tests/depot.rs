@@ -1420,3 +1420,33 @@ fn cli_frontier_rejects_traversal_oversize_and_reserved_out_paths() -> Result<()
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn cli_pkg_lock_rejects_duplicate_flags_and_unsafe_paths() -> Result<(), String> {
+    use std::process::Command;
+
+    let bin = env!("CARGO_BIN_EXE_srx-sn");
+    let cases: &[&[&str]] = &[
+        &["pkg-lock", "--check", "--check", "sn.toml"],
+        &["pkg-lock", "--depot", "a", "--depot", "b", "sn.toml"],
+        &["pkg-lock", "--depot=", "sn.toml"],
+        &["pkg-lock", "--depot", "-evil", "sn.toml"],
+        &["pkg-lock", "--depot", "../escape", "sn.toml"],
+        &["pkg-lock", "../escape/sn.toml"],
+        &["pkg-lock", "a/sn.toml", "b/sn.toml"],
+    ];
+    for args in cases {
+        let out = Command::new(bin)
+            .args(*args)
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            out.status.code(),
+            Some(3),
+            "expected exit code 3 for args {args:?}, got {:?}: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    Ok(())
+}

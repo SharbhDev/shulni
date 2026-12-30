@@ -1060,10 +1060,11 @@ fn is_windows_reserved_stem(name: &str) -> bool {
     )
 }
 
-fn validate_frontier_path_arg(
+fn validate_cli_path_arg(
     label: &str,
     raw: &str,
     reject_leading_dash: bool,
+    reject_reserved_filename: bool,
 ) -> Result<PathBuf, (u8, String)> {
     if raw.is_empty()
         || raw.len() > MAX_FRONTIER_PATH_ARG_BYTES
@@ -1079,7 +1080,7 @@ fn validate_frontier_path_arg(
     {
         return Err((3, format!("Invalid {label} value.")));
     }
-    if reject_leading_dash {
+    if reject_reserved_filename {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             return Err((3, format!("Invalid {label} value.")));
         };
@@ -1088,6 +1089,14 @@ fn validate_frontier_path_arg(
         }
     }
     Ok(path)
+}
+
+fn validate_frontier_path_arg(
+    label: &str,
+    raw: &str,
+    reject_leading_dash: bool,
+) -> Result<PathBuf, (u8, String)> {
+    validate_cli_path_arg(label, raw, reject_leading_dash, reject_leading_dash)
 }
 
 fn cmd_frontier_encode(args: &[String]) -> Result<(), (u8, String)> {
@@ -1303,22 +1312,43 @@ fn cmd_pkg_lock(args: &[String]) -> Result<(), (u8, String)> {
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
-            "--check" => check_only = true,
+            "--check" => {
+                if check_only {
+                    return Err((3, "Duplicate pkg-lock --check flag.".to_owned()));
+                }
+                check_only = true;
+            }
             "--depot" => {
+                if depot_dir.is_some() {
+                    return Err((3, "Duplicate pkg-lock --depot flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((3, "pkg-lock --depot requires a directory path.".to_owned()));
                 };
-                depot_dir = Some(PathBuf::from(val));
+                depot_dir = Some(validate_cli_path_arg("pkg-lock --depot", val, true, false)?);
             }
             other if other.starts_with("--depot=") => {
+                if depot_dir.is_some() {
+                    return Err((3, "Duplicate pkg-lock --depot flag.".to_owned()));
+                }
                 let val = other.strip_prefix("--depot=").unwrap_or("");
-                depot_dir = Some(PathBuf::from(val));
+                depot_dir = Some(validate_cli_path_arg("pkg-lock --depot", val, true, false)?);
             }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown pkg-lock argument '{other}'.")));
             }
-            p => manifest = Some(PathBuf::from(p)),
+            p => {
+                if manifest.is_some() {
+                    return Err((3, "pkg-lock accepts exactly one sn.toml path.".to_owned()));
+                }
+                manifest = Some(validate_cli_path_arg(
+                    "pkg-lock manifest path",
+                    p,
+                    false,
+                    false,
+                )?);
+            }
         }
         i += 1;
     }
