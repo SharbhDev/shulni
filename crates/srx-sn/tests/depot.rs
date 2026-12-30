@@ -1513,3 +1513,125 @@ fn cli_pkg_check_rejects_duplicate_flags_and_unsafe_paths() -> Result<(), String
     }
     Ok(())
 }
+
+#[test]
+fn cli_pkg_emit_c11_and_wasm_reject_duplicate_flags_and_unsafe_paths() -> Result<(), String> {
+    use std::process::Command;
+
+    let bin = env!("CARGO_BIN_EXE_srx-sn");
+    let huge = "a".repeat(4097);
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["pkg-emit-c11", "--out-dir"],
+        vec!["pkg-emit-c11", "--abi-dir"],
+        vec![
+            "pkg-emit-c11",
+            "--out-dir",
+            "a",
+            "--out-dir",
+            "b",
+            "sn.toml",
+        ],
+        vec![
+            "pkg-emit-c11",
+            "--abi-dir",
+            "a",
+            "--abi-dir",
+            "b",
+            "sn.toml",
+        ],
+        vec!["pkg-emit-c11", "--locked", "--locked", "sn.toml"],
+        vec![
+            "pkg-emit-c11",
+            "--profile",
+            "host",
+            "--profile",
+            "rp2350",
+            "sn.toml",
+        ],
+        vec![
+            "pkg-emit-c11",
+            "--contracts",
+            "erase",
+            "--contracts=trap",
+            "sn.toml",
+        ],
+        vec![
+            "pkg-emit-c11",
+            "--trap-sink",
+            "inline",
+            "--trap-sink=platform",
+            "sn.toml",
+        ],
+        vec![
+            "pkg-emit-c11",
+            "--emit-trap-shim",
+            "--emit-trap-shim",
+            "sn.toml",
+        ],
+        vec!["pkg-emit-c11", "--debug-info", "--debug-info", "sn.toml"],
+        vec!["pkg-emit-c11", "--depot", "a", "--depot=b", "sn.toml"],
+        vec!["pkg-emit-c11", "a/sn.toml", "b/sn.toml"],
+        vec!["pkg-emit-c11", "--out-dir", "-bad", "sn.toml"],
+        vec!["pkg-emit-c11", "--abi-dir", "../escape", "sn.toml"],
+        vec!["pkg-emit-c11", "--depot", "-bad", "sn.toml"],
+        vec!["pkg-emit-c11", "--out-dir", "bad\u{202E}dir", "sn.toml"],
+        vec!["pkg-emit-c11", "--out-dir", huge.as_str(), "sn.toml"],
+        vec!["pkg-emit-c11", "../escape/sn.toml"],
+        vec!["pkg-emit-wasm", "--out-dir"],
+        vec![
+            "pkg-emit-wasm",
+            "--out-dir",
+            "a",
+            "--out-dir",
+            "b",
+            "sn.toml",
+        ],
+        vec!["pkg-emit-wasm", "--locked", "--locked", "sn.toml"],
+        vec![
+            "pkg-emit-wasm",
+            "--profile",
+            "host",
+            "--profile",
+            "rp2350",
+            "sn.toml",
+        ],
+        vec![
+            "pkg-emit-wasm",
+            "--contracts",
+            "erase",
+            "--contracts=trap",
+            "sn.toml",
+        ],
+        vec![
+            "pkg-emit-wasm",
+            "--preset",
+            "sbc-tight",
+            "--preset=desktop-cli",
+            "sn.toml",
+        ],
+        vec!["pkg-emit-wasm", "--debug-info", "--debug-info", "sn.toml"],
+        vec!["pkg-emit-wasm", "--eval-v1", "--eval-v1", "sn.toml"],
+        vec!["pkg-emit-wasm", "--depot", "a", "--depot=b", "sn.toml"],
+        vec!["pkg-emit-wasm", "a/sn.toml", "b/sn.toml"],
+        vec!["pkg-emit-wasm", "--out-dir", "-bad", "sn.toml"],
+        vec!["pkg-emit-wasm", "--out-dir", "../escape", "sn.toml"],
+        vec!["pkg-emit-wasm", "--depot", "../escape", "sn.toml"],
+        vec!["pkg-emit-wasm", "--out-dir", "bad\u{202E}dir", "sn.toml"],
+        vec!["pkg-emit-wasm", "--out-dir", huge.as_str(), "sn.toml"],
+        vec!["pkg-emit-wasm", "../escape/sn.toml"],
+    ];
+    for args in &cases {
+        let out = Command::new(bin)
+            .args(args)
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            out.status.code(),
+            Some(3),
+            "expected exit code 3 for args {args:?}, got {:?}: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    Ok(())
+}

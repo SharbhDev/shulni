@@ -1399,10 +1399,14 @@ pub fn run_mix(x: U32) -> U64 ! {Entropy, Io, Timer} {
 
     let pkg_out = tmp.path.join("pkg_out");
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .ok_or_else(|| "missing repo root".to_owned())?;
     let pkg_cli = Command::new(bin)
         .args(["pkg-emit-wasm", "--locked", "--out-dir"])
         .arg(&pkg_out)
-        .arg(manifest_dir.join("../../stdlib/sn-base/sn.toml"))
+        .arg(repo_root.join("stdlib/sn-base/sn.toml"))
         .output()
         .map_err(|e| e.to_string())?;
     assert!(

@@ -1436,6 +1436,8 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
     let mut out_dir: Option<PathBuf> = None;
     let mut abi_dir: Option<PathBuf> = None;
     let mut locked = false;
+    let mut profile_set = false;
+    let mut contracts_set = false;
     let mut config = CompileConfig::default();
     let mut contract_mode = c11::ContractMode::Erase;
     let mut trap_sink_override: Option<c11::TrapSink> = None;
@@ -1447,15 +1449,51 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
     while i < args.len() {
         match args[i].as_str() {
             "--out-dir" => {
+                if out_dir.is_some() {
+                    return Err((3, "Duplicate pkg-emit-c11 --out-dir flag.".to_owned()));
+                }
                 i += 1;
-                out_dir = args.get(i).map(PathBuf::from);
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "pkg-emit-c11 --out-dir requires a directory path.".to_owned(),
+                    ));
+                };
+                out_dir = Some(validate_cli_path_arg(
+                    "pkg-emit-c11 --out-dir",
+                    val,
+                    true,
+                    false,
+                )?);
             }
             "--abi-dir" => {
+                if abi_dir.is_some() {
+                    return Err((3, "Duplicate pkg-emit-c11 --abi-dir flag.".to_owned()));
+                }
                 i += 1;
-                abi_dir = args.get(i).map(PathBuf::from);
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "pkg-emit-c11 --abi-dir requires a directory path.".to_owned(),
+                    ));
+                };
+                abi_dir = Some(validate_cli_path_arg(
+                    "pkg-emit-c11 --abi-dir",
+                    val,
+                    true,
+                    false,
+                )?);
             }
-            "--locked" => locked = true,
+            "--locked" => {
+                if locked {
+                    return Err((3, "Duplicate pkg-emit-c11 --locked flag.".to_owned()));
+                }
+                locked = true;
+            }
             "--profile" => {
+                if profile_set {
+                    return Err((3, "Duplicate pkg-emit-c11 --profile flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((
@@ -1464,8 +1502,12 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
                     ));
                 };
                 config.target_profile = parse_profile(val)?;
+                profile_set = true;
             }
             "--contracts" => {
+                if contracts_set {
+                    return Err((3, "Duplicate pkg-emit-c11 --contracts flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((
@@ -1474,12 +1516,20 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
                     ));
                 };
                 contract_mode = parse_contract_mode(val)?;
+                contracts_set = true;
             }
             other if other.starts_with("--contracts=") => {
+                if contracts_set {
+                    return Err((3, "Duplicate pkg-emit-c11 --contracts flag.".to_owned()));
+                }
                 let val = other.strip_prefix("--contracts=").unwrap_or("");
                 contract_mode = parse_contract_mode(val)?;
+                contracts_set = true;
             }
             "--trap-sink" => {
+                if trap_sink_override.is_some() {
+                    return Err((3, "Duplicate pkg-emit-c11 --trap-sink flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((
@@ -1490,13 +1540,25 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
                 trap_sink_override = Some(parse_trap_sink(val)?);
             }
             other if other.starts_with("--trap-sink=") => {
+                if trap_sink_override.is_some() {
+                    return Err((3, "Duplicate pkg-emit-c11 --trap-sink flag.".to_owned()));
+                }
                 let val = other.strip_prefix("--trap-sink=").unwrap_or("");
                 trap_sink_override = Some(parse_trap_sink(val)?);
             }
             "--emit-trap-shim" => {
+                if emit_trap_shim {
+                    return Err((
+                        3,
+                        "Duplicate pkg-emit-c11 --emit-trap-shim flag.".to_owned(),
+                    ));
+                }
                 emit_trap_shim = true;
             }
             "--debug-info" => {
+                if debug_info {
+                    return Err((3, "Duplicate pkg-emit-c11 --debug-info flag.".to_owned()));
+                }
                 debug_info = true;
             }
             "--export-roots" => {
@@ -1532,6 +1594,9 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
                 }
             }
             "--depot" => {
+                if config.depot_dir.is_some() {
+                    return Err((3, "Duplicate pkg-emit-c11 --depot flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((
@@ -1539,16 +1604,42 @@ fn cmd_pkg_emit_c11(args: &[String]) -> Result<(), (u8, String)> {
                         "pkg-emit-c11 --depot requires a directory path.".to_owned(),
                     ));
                 };
-                config.depot_dir = Some(PathBuf::from(val));
+                config.depot_dir = Some(validate_cli_path_arg(
+                    "pkg-emit-c11 --depot",
+                    val,
+                    true,
+                    false,
+                )?);
             }
             other if other.starts_with("--depot=") => {
+                if config.depot_dir.is_some() {
+                    return Err((3, "Duplicate pkg-emit-c11 --depot flag.".to_owned()));
+                }
                 let val = other.strip_prefix("--depot=").unwrap_or("");
-                config.depot_dir = Some(PathBuf::from(val));
+                config.depot_dir = Some(validate_cli_path_arg(
+                    "pkg-emit-c11 --depot",
+                    val,
+                    true,
+                    false,
+                )?);
             }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown pkg-emit-c11 argument '{other}'.")));
             }
-            p => manifest = Some(PathBuf::from(p)),
+            p => {
+                if manifest.is_some() {
+                    return Err((
+                        3,
+                        "pkg-emit-c11 accepts exactly one sn.toml path.".to_owned(),
+                    ));
+                }
+                manifest = Some(validate_cli_path_arg(
+                    "pkg-emit-c11 manifest path",
+                    p,
+                    false,
+                    false,
+                )?);
+            }
         }
         i += 1;
     }
@@ -1841,6 +1932,9 @@ fn cmd_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
 fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
     let mut out_dir: Option<PathBuf> = None;
     let mut locked = false;
+    let mut profile_set = false;
+    let mut contracts_set = false;
+    let mut preset_set = false;
     let mut config = CompileConfig::default();
     let mut contract_mode = c11::ContractMode::Erase;
     let mut host_preset = wasm::HostPreset::default();
@@ -1853,11 +1947,33 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
     while i < args.len() {
         match args[i].as_str() {
             "--out-dir" => {
+                if out_dir.is_some() {
+                    return Err((3, "Duplicate pkg-emit-wasm --out-dir flag.".to_owned()));
+                }
                 i += 1;
-                out_dir = args.get(i).map(PathBuf::from);
+                let Some(val) = args.get(i) else {
+                    return Err((
+                        3,
+                        "pkg-emit-wasm --out-dir requires a directory path.".to_owned(),
+                    ));
+                };
+                out_dir = Some(validate_cli_path_arg(
+                    "pkg-emit-wasm --out-dir",
+                    val,
+                    true,
+                    false,
+                )?);
             }
-            "--locked" => locked = true,
+            "--locked" => {
+                if locked {
+                    return Err((3, "Duplicate pkg-emit-wasm --locked flag.".to_owned()));
+                }
+                locked = true;
+            }
             "--profile" => {
+                if profile_set {
+                    return Err((3, "Duplicate pkg-emit-wasm --profile flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((
@@ -1866,8 +1982,12 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
                     ));
                 };
                 config.target_profile = parse_profile(val)?;
+                profile_set = true;
             }
             "--contracts" => {
+                if contracts_set {
+                    return Err((3, "Duplicate pkg-emit-wasm --contracts flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((
@@ -1876,12 +1996,20 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
                     ));
                 };
                 contract_mode = parse_contract_mode(val)?;
+                contracts_set = true;
             }
             other if other.starts_with("--contracts=") => {
+                if contracts_set {
+                    return Err((3, "Duplicate pkg-emit-wasm --contracts flag.".to_owned()));
+                }
                 let val = other.strip_prefix("--contracts=").unwrap_or("");
                 contract_mode = parse_contract_mode(val)?;
+                contracts_set = true;
             }
             "--preset" => {
+                if preset_set {
+                    return Err((3, "Duplicate pkg-emit-wasm --preset flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((
@@ -1890,15 +2018,26 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
                     ));
                 };
                 host_preset = parse_wasm_preset(val)?;
+                preset_set = true;
             }
             other if other.starts_with("--preset=") => {
+                if preset_set {
+                    return Err((3, "Duplicate pkg-emit-wasm --preset flag.".to_owned()));
+                }
                 let val = other.strip_prefix("--preset=").unwrap_or("");
                 host_preset = parse_wasm_preset(val)?;
+                preset_set = true;
             }
             "--debug-info" => {
+                if debug_info {
+                    return Err((3, "Duplicate pkg-emit-wasm --debug-info flag.".to_owned()));
+                }
                 debug_info = true;
             }
             "--eval-v1" => {
+                if eval_v1 {
+                    return Err((3, "Duplicate pkg-emit-wasm --eval-v1 flag.".to_owned()));
+                }
                 eval_v1 = true;
             }
             "--export-roots" => {
@@ -1963,6 +2102,9 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
                     Some(dce::parse_strip_export_prefix(val).map_err(|e| (3, e))?);
             }
             "--depot" => {
+                if config.depot_dir.is_some() {
+                    return Err((3, "Duplicate pkg-emit-wasm --depot flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((
@@ -1970,16 +2112,42 @@ fn cmd_pkg_emit_wasm(args: &[String]) -> Result<(), (u8, String)> {
                         "pkg-emit-wasm --depot requires a directory path.".to_owned(),
                     ));
                 };
-                config.depot_dir = Some(PathBuf::from(val));
+                config.depot_dir = Some(validate_cli_path_arg(
+                    "pkg-emit-wasm --depot",
+                    val,
+                    true,
+                    false,
+                )?);
             }
             other if other.starts_with("--depot=") => {
+                if config.depot_dir.is_some() {
+                    return Err((3, "Duplicate pkg-emit-wasm --depot flag.".to_owned()));
+                }
                 let val = other.strip_prefix("--depot=").unwrap_or("");
-                config.depot_dir = Some(PathBuf::from(val));
+                config.depot_dir = Some(validate_cli_path_arg(
+                    "pkg-emit-wasm --depot",
+                    val,
+                    true,
+                    false,
+                )?);
             }
             other if other.starts_with('-') => {
                 return Err((3, format!("Unknown pkg-emit-wasm argument '{other}'.")));
             }
-            p => manifest = Some(PathBuf::from(p)),
+            p => {
+                if manifest.is_some() {
+                    return Err((
+                        3,
+                        "pkg-emit-wasm accepts exactly one sn.toml path.".to_owned(),
+                    ));
+                }
+                manifest = Some(validate_cli_path_arg(
+                    "pkg-emit-wasm manifest path",
+                    p,
+                    false,
+                    false,
+                )?);
+            }
         }
         i += 1;
     }

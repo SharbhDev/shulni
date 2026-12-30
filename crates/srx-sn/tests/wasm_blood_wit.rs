@@ -167,6 +167,10 @@ fn phase3_wasm_host_preset_memory_caps_and_cli() -> Result<(), String> {
 
     let pkg_out = tmp.path.join("pkg_out");
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .ok_or_else(|| "missing repo root".to_owned())?;
     let pkg_ok = Command::new(bin)
         .args([
             "pkg-emit-wasm",
@@ -175,7 +179,7 @@ fn phase3_wasm_host_preset_memory_caps_and_cli() -> Result<(), String> {
             "--out-dir",
         ])
         .arg(&pkg_out)
-        .arg(manifest_dir.join("../../stdlib/sn-base/sn.toml"))
+        .arg(repo_root.join("stdlib/sn-base/sn.toml"))
         .output()
         .map_err(|e| e.to_string())?;
     assert!(
