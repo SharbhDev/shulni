@@ -11,6 +11,7 @@ const MAX_DEPOT_PACKAGES: usize = 2_048;
 const MAX_MANIFEST_STR_BYTES: usize = 4_096;
 const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 const MAX_MANIFEST_DEPS: usize = 512;
+const MAX_ENTRY_DEPTH: usize = 32;
 
 fn has_disallowed_doc_char(raw: &str) -> bool {
     raw.chars().any(|ch| {
@@ -58,6 +59,11 @@ fn has_control_or_invisible(raw: &str) -> bool {
         .any(|ch| ch.is_control() || crate::scrub::is_disallowed_invisible(ch))
 }
 
+fn has_windows_forbidden_path_char(seg: &str) -> bool {
+    seg.chars()
+        .any(|ch| matches!(ch, '<' | '>' | '|' | '?' | '*' | '"'))
+}
+
 fn sanitize_err_token(raw: &str) -> String {
     let scrubbed = crate::scrub::scrub_and_strip_terminal_escapes(raw);
     if scrubbed.len() <= 128 {
@@ -68,6 +74,10 @@ fn sanitize_err_token(raw: &str) -> String {
         end -= 1;
     }
     scrubbed[..end].to_owned()
+}
+
+fn sanitize_path_err(path: &Path) -> String {
+    sanitize_err_token(&path.display().to_string())
 }
 
 fn validate_safe_entry_rel_path(raw: &str) -> Result<(), String> {
@@ -88,10 +98,31 @@ fn validate_safe_entry_rel_path(raw: &str) -> Result<(), String> {
             sanitize_err_token(raw)
         ));
     }
-    let mut saw_component = false;
+    let mut depth = 0usize;
     for comp in Path::new(raw).components() {
         match comp {
-            Component::Normal(_) => saw_component = true,
+            Component::Normal(os) => {
+                depth += 1;
+                if depth > MAX_ENTRY_DEPTH {
+                    return Err(format!(
+                        "sn.toml [package].entry exceeds maximum depth ({MAX_ENTRY_DEPTH})."
+                    ));
+                }
+                let Some(seg) = os.to_str() else {
+                    return Err("sn.toml [package].entry must be valid UTF-8.".to_owned());
+                };
+                if seg.starts_with(' ')
+                    || seg.ends_with(' ')
+                    || seg.ends_with('.')
+                    || has_windows_forbidden_path_char(seg)
+                    || is_windows_reserved_device_name(seg)
+                {
+                    return Err(format!(
+                        "sn.toml [package].entry '{}' contains an unsafe path segment.",
+                        sanitize_err_token(raw)
+                    ));
+                }
+            }
             _ => {
                 return Err(format!(
                     "sn.toml [package].entry '{}' must be a safe relative path.",
@@ -100,10 +131,48 @@ fn validate_safe_entry_rel_path(raw: &str) -> Result<(), String> {
             }
         }
     }
-    if !saw_component {
+    if depth == 0 {
         return Err("sn.toml [package].entry must not be empty.".to_owned());
     }
     Ok(())
+}
+
+pub(crate) fn is_safe_relative_dep_path(raw: &str) -> bool {
+    if raw.trim().is_empty()
+        || raw.len() > MAX_MANIFEST_STR_BYTES
+        || raw.contains('\\')
+        || raw.contains(':')
+        || raw.starts_with('/')
+        || Path::new(raw).is_absolute()
+        || has_control_or_invisible(raw)
+    {
+        return false;
+    }
+    let mut depth = 0usize;
+    for comp in Path::new(raw).components() {
+        depth += 1;
+        if depth > MAX_ENTRY_DEPTH {
+            return false;
+        }
+        match comp {
+            Component::CurDir | Component::ParentDir => {}
+            Component::Normal(os) => {
+                let Some(seg) = os.to_str() else {
+                    return false;
+                };
+                if seg.starts_with(' ')
+                    || seg.ends_with(' ')
+                    || seg.ends_with('.')
+                    || has_windows_forbidden_path_char(seg)
+                    || is_windows_reserved_device_name(seg)
+                {
+                    return false;
+                }
+            }
+            Component::Prefix(_) | Component::RootDir => return false,
+        }
+    }
+    depth > 0
 }
 
 pub(crate) fn validate_safe_depot_dir_name(raw: &str) -> Result<(), String> {
@@ -129,6 +198,7 @@ pub(crate) fn validate_safe_depot_dir_name(raw: &str) -> Result<(), String> {
         || raw.ends_with(' ')
         || raw.ends_with('.')
         || raw.eq_ignore_ascii_case(DEPOT_INDEX_FILE)
+        || has_windows_forbidden_path_char(raw)
         || is_windows_reserved_device_name(raw)
     {
         return Err(format!(
@@ -327,7 +397,8 @@ pub fn parse_manifest(raw: &str) -> Result<LocalManifest, String> {
             }
             if !seen_sections.insert(sec_name.to_owned()) {
                 return Err(format!(
-                    "Duplicate section '[{sec_name}]' at line {line_no}."
+                    "Duplicate section '[{}]' at line {line_no}.",
+                    sanitize_err_token(sec_name)
                 ));
             }
             section = sec_name.to_owned();
@@ -386,47 +457,56 @@ pub fn parse_manifest(raw: &str) -> Result<LocalManifest, String> {
                         "Dependency name contains control or invisible characters at line {line_no}."
                     ));
                 }
-                let dep_path = if let Some(inner) =
-                    val.strip_prefix('{').and_then(|s| s.strip_suffix('}'))
-                {
-                    let mut found_path: Option<String> = None;
-                    for part in split_top_level_commas(inner)
-                        .map_err(|msg| format!("{msg} For dependency '{key}' at line {line_no}."))?
-                    {
-                        let p = part.trim();
-                        if p.is_empty() {
-                            continue;
-                        }
-                        let Some((pk, pv)) = p.split_once('=') else {
-                            return Err(format!(
-                                "Malformed dependency table for '{key}' at line {line_no}."
-                            ));
-                        };
-                        if pk.trim() == "path" {
-                            if found_path.is_some() {
-                                return Err(format!(
-                                    "Duplicate path key for dependency '{key}' at line {line_no}."
-                                ));
+                let dep_path =
+                    if let Some(inner) = val.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+                        let mut found_path: Option<String> = None;
+                        for part in split_top_level_commas(inner).map_err(|msg| {
+                            format!(
+                                "{msg} For dependency '{}' at line {line_no}.",
+                                sanitize_err_token(key)
+                            )
+                        })? {
+                            let p = part.trim();
+                            if p.is_empty() {
+                                continue;
                             }
-                            found_path = Some(unquote_toml_value(pv)?);
+                            let Some((pk, pv)) = p.split_once('=') else {
+                                return Err(format!(
+                                    "Malformed dependency table for '{}' at line {line_no}.",
+                                    sanitize_err_token(key)
+                                ));
+                            };
+                            if pk.trim() == "path" {
+                                if found_path.is_some() {
+                                    return Err(format!(
+                                        "Duplicate path key for dependency '{}' at line {line_no}.",
+                                        sanitize_err_token(key)
+                                    ));
+                                }
+                                found_path = Some(unquote_toml_value(pv)?);
+                            }
                         }
-                    }
-                    found_path.unwrap_or_default()
-                } else {
-                    unquote_toml_value(val)?
-                };
+                        found_path.unwrap_or_default()
+                    } else {
+                        unquote_toml_value(val)?
+                    };
                 if dep_path.len() > MAX_MANIFEST_STR_BYTES {
                     return Err(format!(
-                        "Dependency path for '{key}' exceeds {MAX_MANIFEST_STR_BYTES} byte cap."
+                        "Dependency path for '{}' exceeds {MAX_MANIFEST_STR_BYTES} byte cap.",
+                        sanitize_err_token(key)
                     ));
                 }
                 if has_control_or_invisible(&dep_path) {
                     return Err(format!(
-                        "Dependency path for '{key}' contains control or invisible characters."
+                        "Dependency path for '{}' contains control or invisible characters.",
+                        sanitize_err_token(key)
                     ));
                 }
                 if dependencies.contains_key(key) {
-                    return Err(format!("Duplicate dependency '{key}' at line {line_no}."));
+                    return Err(format!(
+                        "Duplicate dependency '{}' at line {line_no}.",
+                        sanitize_err_token(key)
+                    ));
                 }
                 if dependencies.len() >= MAX_MANIFEST_DEPS {
                     return Err(format!(
@@ -654,7 +734,7 @@ pub fn parse_depot_index(raw: &str) -> Result<DepotIndex, String> {
                 if seen_version {
                     return Err(format!(
                         "Duplicate version field for package '{}'.",
-                        entry.name
+                        sanitize_err_token(&entry.name)
                     ));
                 }
                 seen_version = true;
@@ -663,7 +743,7 @@ pub fn parse_depot_index(raw: &str) -> Result<DepotIndex, String> {
                 if seen_dir_name {
                     return Err(format!(
                         "Duplicate dir_name field for package '{}'.",
-                        entry.name
+                        sanitize_err_token(&entry.name)
                     ));
                 }
                 seen_dir_name = true;
@@ -672,7 +752,7 @@ pub fn parse_depot_index(raw: &str) -> Result<DepotIndex, String> {
                 if seen_sha256 {
                     return Err(format!(
                         "Duplicate sha256 field for package '{}'.",
-                        entry.name
+                        sanitize_err_token(&entry.name)
                     ));
                 }
                 seen_sha256 = true;
@@ -681,7 +761,7 @@ pub fn parse_depot_index(raw: &str) -> Result<DepotIndex, String> {
                 if seen_mcu_ready {
                     return Err(format!(
                         "Duplicate mcu_ready field for package '{}'.",
-                        entry.name
+                        sanitize_err_token(&entry.name)
                     ));
                 }
                 seen_mcu_ready = true;
@@ -759,7 +839,7 @@ pub(crate) fn check_safe_ancestors_nofollow(path: &Path) -> Result<(), String> {
                     if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
                         return Err(format!(
                             "Refusing to traverse symlink or non-directory ancestor '{}'.",
-                            ancestor.display()
+                            sanitize_path_err(ancestor)
                         ));
                     }
                 }
@@ -767,7 +847,7 @@ pub(crate) fn check_safe_ancestors_nofollow(path: &Path) -> Result<(), String> {
                 Err(err) => {
                     return Err(format!(
                         "Failed inspecting ancestor '{}': {err}",
-                        ancestor.display()
+                        sanitize_path_err(ancestor)
                     ));
                 }
             }
@@ -779,17 +859,17 @@ pub(crate) fn check_safe_ancestors_nofollow(path: &Path) -> Result<(), String> {
 fn read_regular_file_capped(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
     check_safe_ancestors_nofollow(path)?;
     let pre = fs::symlink_metadata(path)
-        .map_err(|e| format!("Failed inspecting '{}': {e}", path.display()))?;
+        .map_err(|e| format!("Failed inspecting '{}': {e}", sanitize_path_err(path)))?;
     if crate::is_symlink_or_reparse(&pre) || !pre.file_type().is_file() {
         return Err(format!(
             "Refusing to read symlink or non-regular file '{}'.",
-            path.display()
+            sanitize_path_err(path)
         ));
     }
     if pre.len() > max_bytes as u64 {
         return Err(format!(
             "File '{}' exceeds {max_bytes} byte cap ({} bytes).",
-            path.display(),
+            sanitize_path_err(path),
             pre.len()
         ));
     }
@@ -802,14 +882,14 @@ fn read_regular_file_capped(path: &Path, max_bytes: usize) -> Result<Vec<u8>, St
     }
     let file = opts
         .open(path)
-        .map_err(|e| format!("Failed opening '{}': {e}", path.display()))?;
+        .map_err(|e| format!("Failed opening '{}': {e}", sanitize_path_err(path)))?;
     let post = file
         .metadata()
-        .map_err(|e| format!("Failed stating '{}': {e}", path.display()))?;
+        .map_err(|e| format!("Failed stating '{}': {e}", sanitize_path_err(path)))?;
     if crate::is_symlink_or_reparse(&post) || !post.file_type().is_file() {
         return Err(format!(
             "Opened descriptor '{}' is not a regular file.",
-            path.display()
+            sanitize_path_err(path)
         ));
     }
     #[cfg(unix)]
@@ -818,14 +898,14 @@ fn read_regular_file_capped(path: &Path, max_bytes: usize) -> Result<Vec<u8>, St
         if pre.dev() != post.dev() || pre.ino() != post.ino() {
             return Err(format!(
                 "File '{}' changed identity while opening.",
-                path.display()
+                sanitize_path_err(path)
             ));
         }
     }
     if post.len() > max_bytes as u64 {
         return Err(format!(
             "File '{}' exceeds {max_bytes} byte cap ({} bytes).",
-            path.display(),
+            sanitize_path_err(path),
             post.len()
         ));
     }
@@ -833,11 +913,11 @@ fn read_regular_file_capped(path: &Path, max_bytes: usize) -> Result<Vec<u8>, St
     let mut buf = Vec::with_capacity((post.len() as usize).min(max_bytes));
     file.take(cap)
         .read_to_end(&mut buf)
-        .map_err(|e| format!("Failed reading '{}': {e}", path.display()))?;
+        .map_err(|e| format!("Failed reading '{}': {e}", sanitize_path_err(path)))?;
     if buf.len() > max_bytes {
         return Err(format!(
             "File '{}' grew past {max_bytes} byte cap.",
-            path.display()
+            sanitize_path_err(path)
         ));
     }
     Ok(buf)
@@ -847,17 +927,17 @@ fn read_regular_file_capped(path: &Path, max_bytes: usize) -> Result<Vec<u8>, St
 pub fn load_depot_index(depot_dir: &Path) -> Result<DepotIndex, String> {
     check_safe_ancestors_nofollow(depot_dir)?;
     let dir_meta = fs::symlink_metadata(depot_dir)
-        .map_err(|e| format!("Failed inspecting '{}': {e}", depot_dir.display()))?;
+        .map_err(|e| format!("Failed inspecting '{}': {e}", sanitize_path_err(depot_dir)))?;
     if crate::is_symlink_or_reparse(&dir_meta) || !dir_meta.file_type().is_dir() {
         return Err(format!(
             "Refusing to load symlink or non-directory depot '{}'.",
-            depot_dir.display()
+            sanitize_path_err(depot_dir)
         ));
     }
     let depot_path = depot_dir.join(DEPOT_INDEX_FILE);
     let raw_bytes = read_regular_file_capped(&depot_path, MAX_DEPOT_FILE_BYTES)?;
     let raw = String::from_utf8(raw_bytes)
-        .map_err(|e| format!("Invalid UTF-8 in '{}': {e}", depot_path.display()))?;
+        .map_err(|e| format!("Invalid UTF-8 in '{}': {e}", sanitize_path_err(&depot_path)))?;
     parse_depot_index(&raw)
 }
 
@@ -1157,5 +1237,99 @@ mod tests {
             .unwrap_or_default();
         assert!(mal.contains("[REDACTED:K-INV-12]"), "unexpected: {mal}");
         assert!(!mal.contains("line_canary_3"), "leaked secret: {mal}");
+
+        let dup_sec = parse_manifest("[SRX-SECRET:sec_canary_4]\n[SRX-SECRET:sec_canary_4]\n")
+            .err()
+            .unwrap_or_default();
+        assert!(
+            dup_sec.contains("[REDACTED:K-INV-12]"),
+            "unexpected: {dup_sec}"
+        );
+        assert!(
+            !dup_sec.contains("sec_canary_4"),
+            "leaked secret: {dup_sec}"
+        );
+
+        let dup_dep = parse_manifest(
+            "[package]\nname = \"app\"\n[dependencies]\nSRX-SECRET:depkey_canary_5 = { path = \"../a\" }\nSRX-SECRET:depkey_canary_5 = { path = \"../b\" }\n",
+        )
+        .err()
+        .unwrap_or_default();
+        assert!(
+            dup_dep.contains("[REDACTED:K-INV-12]"),
+            "unexpected: {dup_dep}"
+        );
+        assert!(
+            !dup_dep.contains("depkey_canary_5"),
+            "leaked secret: {dup_dep}"
+        );
+
+        let missing_path = std::path::Path::new("/nonexistent/SRX-SECRET:depot_path_canary_6");
+        let missing_depot = super::load_depot_index(missing_path)
+            .err()
+            .unwrap_or_default();
+        assert!(
+            missing_depot.contains("[REDACTED:K-INV-12]"),
+            "unexpected: {missing_depot}"
+        );
+        assert!(
+            !missing_depot.contains("depot_path_canary_6"),
+            "leaked secret: {missing_depot}"
+        );
+    }
+
+    #[test]
+    fn entry_depot_and_relative_dep_paths_reject_windows_reserved_wildcards_and_trailing_dots() {
+        for bad_entry in [
+            "src/CON.sn",
+            "NUL/main.sn",
+            "src/COM1.sn",
+            "src/main*.sn",
+            "src/main?.sn",
+            "src/main|a.sn",
+            "src/main.sn.",
+            "src/main.sn ",
+            " src/main.sn",
+        ] {
+            let raw = format!("[package]\nname = \"app\"\nentry = \"{bad_entry}\"\n");
+            assert!(
+                parse_manifest(&raw).is_err(),
+                "expected entry rejection for {bad_entry:?}"
+            );
+        }
+
+        let deep_entry = format!("{}main.sn", "a/".repeat(super::MAX_ENTRY_DEPTH));
+        let deep_raw = format!("[package]\nname = \"app\"\nentry = \"{deep_entry}\"\n");
+        assert!(parse_manifest(&deep_raw).is_err());
+
+        for bad_dir in ["dep*", "dep?", "dep|a", "dep<1>", "dep\"q"] {
+            assert!(
+                super::validate_safe_depot_dir_name(bad_dir).is_err(),
+                "expected depot dir rejection for {bad_dir:?}"
+            );
+        }
+
+        assert!(super::is_safe_relative_dep_path("../sn-base"));
+        assert!(super::is_safe_relative_dep_path("./sub/pkg"));
+        for bad_dep in [
+            "",
+            "   ",
+            "/abs/dep",
+            "C:/dep",
+            "../CON",
+            "../NUL.pkg",
+            "../dep*",
+            "../dep?",
+            "../dep.",
+            "../dep ",
+            "../ dep",
+        ] {
+            assert!(
+                !super::is_safe_relative_dep_path(bad_dep),
+                "expected relative dep rejection for {bad_dep:?}"
+            );
+        }
+        let deep_dep = format!("{}pkg", "a/".repeat(super::MAX_ENTRY_DEPTH));
+        assert!(!super::is_safe_relative_dep_path(&deep_dep));
     }
 }

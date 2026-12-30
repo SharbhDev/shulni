@@ -115,8 +115,8 @@ pub fn document_end_position(text: &str, encoding: PositionEncoding) -> (u32, u3
         .map(|l| encoding.units(l.trim_end_matches('\r')))
         .unwrap_or(0);
     (
-        u32::try_from(end_line).unwrap_or(0),
-        u32::try_from(end_char).unwrap_or(0),
+        u32::try_from(end_line).unwrap_or(u32::MAX),
+        u32::try_from(end_char).unwrap_or(u32::MAX),
     )
 }
 
@@ -168,7 +168,21 @@ pub(crate) fn line_col_to_byte_offset(
 
 #[cfg(test)]
 mod tests {
-    use super::uri_to_path;
+    use super::{document_end_position, uri_to_path};
+    use crate::text_pos::PositionEncoding;
+
+    #[test]
+    fn document_end_position_counts_lines_and_code_units() {
+        assert_eq!(document_end_position("", PositionEncoding::Utf16), (0, 0));
+        assert_eq!(
+            document_end_position("a\r\nb😀", PositionEncoding::Utf16),
+            (1, 3)
+        );
+        assert_eq!(
+            document_end_position("a\r\nb😀", PositionEncoding::Utf8),
+            (1, 5)
+        );
+    }
 
     #[test]
     fn uri_to_path_accepts_local_file_uris_and_rejects_remote_or_invalid_utf8() {
