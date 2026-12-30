@@ -352,6 +352,8 @@ impl<W: WorldPack> FlagshipGame for BlitzGame<W> {
     fn tick(&mut self, dt_s: f32, input: InputState, audio: &mut Vec<u8>) {
         let dt = dt_s.clamp(0.0, 0.05);
         self.time_s += dt;
+        self.cvd_safe = (input.options & OPT_CVD_SAFE) != 0;
+        self.reduced_motion = (input.options & OPT_REDUCED_MOTION) != 0;
         self.flash_t = (self.flash_t - dt).max(0.0);
         self.fire_cd = (self.fire_cd - dt).max(0.0);
         self.shield_t = (self.shield_t - dt).max(0.0);
