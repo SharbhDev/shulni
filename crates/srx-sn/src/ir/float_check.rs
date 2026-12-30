@@ -198,16 +198,15 @@ impl<'a> FloatCheck<'a> {
 
     /// Reports an integer operand of `+`, `-`, `*`, `/`, or `%` that does not fit the
     /// integer type in which the operator computes.
-    fn arith_operands(&mut self, lhs: &Expr, rhs: &Expr, span: Span) {
-        let (lt, rt) = (self.ty(lhs), self.ty(rhs));
-        if !is_ir_int(&lt) || !is_ir_int(&rt) {
+    fn arith_operands(&mut self, lhs: &Expr, rhs: &Expr, lt: &IrTy, rt: &IrTy, span: Span) {
+        if !is_ir_int(lt) || !is_ir_int(rt) {
             return;
         }
         let (ll, rl) = (
             crate::backend_common::is_int_literal_expr(lhs),
             crate::backend_common::is_int_literal_expr(rhs),
         );
-        let w = crate::backend_common::arith_int_ty(&lt, ll, &rt, rl);
+        let w = crate::backend_common::arith_int_ty(lt, ll, rt, rl);
         let Some((wlo, whi)) = crate::backend_common::int_ty_bounds(&w) else {
             return;
         };
@@ -272,7 +271,8 @@ impl<'a> FloatCheck<'a> {
             }
         }
         if let (crate::backend_common::IntBuiltin::Wrap(_), [l, r]) = (b, args) {
-            self.arith_operands(l, r, span);
+            let (lt, rt) = (self.ty(l), self.ty(r));
+            self.arith_operands(l, r, &lt, &rt, span);
         }
     }
 
@@ -564,24 +564,20 @@ impl<'a> FloatCheck<'a> {
             Expr::Bin { op, lhs, rhs, span } => {
                 self.expr(lhs, None);
                 self.expr(rhs, None);
+                let (lhs_ty, rhs_ty) = (self.ty(lhs), self.ty(rhs));
                 if rejects_bool(*op) {
-                    let lhs_ty = self.ty(lhs);
-                    let rhs_ty = self.ty(rhs);
                     self.bool_operands(op.as_str(), [&lhs_ty, &rhs_ty], *span);
                 }
                 if rejects_float(*op) {
-                    let lhs_ty = self.ty(lhs);
-                    let rhs_ty = self.ty(rhs);
                     self.binary_operands(op.as_str(), [&lhs_ty, &rhs_ty], *span);
                 }
                 if matches!(
                     op,
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
                 ) {
-                    self.arith_operands(lhs, rhs, *span);
+                    self.arith_operands(lhs, rhs, &lhs_ty, &rhs_ty, *span);
                 }
                 if !rejects_float(*op) {
-                    let (lhs_ty, rhs_ty) = (self.ty(lhs), self.ty(rhs));
                     if is_ir_float(&lhs_ty) && is_ir_int(&rhs_ty) {
                         self.int_to_float(rhs, &lhs_ty);
                     } else if is_ir_float(&rhs_ty) && is_ir_int(&lhs_ty) {
