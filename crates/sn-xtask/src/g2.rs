@@ -40,7 +40,7 @@ const REPAIR_CODE_CHARS: usize = 2400;
 const REPAIR_DIAG_CHARS: usize = 1800;
 const REVISION_TRIGGER_PP: f64 = 10.0;
 const BOOTSTRAP_RESAMPLES: usize = 2000;
-const HTTP_TIMEOUT_SECS: u64 = 180;
+const HTTP_TIMEOUT_SECS: u64 = 600;
 
 const GUIDE_TOPICS: [&str; 9] = [
     "base", "slice", "lease", "math", "crypto", "sys", "entropy", "reactor", "spsc",
