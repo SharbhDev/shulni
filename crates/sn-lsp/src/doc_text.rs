@@ -27,15 +27,21 @@ pub const SEMANTIC_TOKEN_MODIFIERS: &[&str] = &["declaration", "readonly"];
 
 /// Converts a `file://` URI into a local path string with `%XX` decoding.
 pub fn uri_to_path(uri: &str) -> String {
-    let raw = if let Some(rest) = uri.strip_prefix("file://") {
+    let raw = if uri
+        .get(..7)
+        .is_some_and(|head| head.eq_ignore_ascii_case("file://"))
+    {
+        let rest = &uri[7..];
         if rest
             .as_bytes()
             .get(..10)
             .is_some_and(|head| head.eq_ignore_ascii_case(b"localhost/"))
         {
             &rest[9..]
-        } else {
+        } else if rest.starts_with('/') {
             rest
+        } else {
+            return String::new();
         }
     } else {
         uri
@@ -88,7 +94,7 @@ fn percent_decode_checked(input: &str) -> Option<String> {
         out.push(bytes[i]);
         i += 1;
     }
-    Some(String::from_utf8(out).unwrap_or_else(|_| input.to_owned()))
+    String::from_utf8(out).ok()
 }
 
 fn hex_val(b: u8) -> Option<u8> {
@@ -158,4 +164,32 @@ pub(crate) fn line_col_to_byte_offset(
     let rest = &text[line_start..];
     let line = rest.find('\n').map_or(rest, |nl| &rest[..nl]);
     line_start + encoding.byte_offset(line.trim_end_matches('\r'), target_col)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::uri_to_path;
+
+    #[test]
+    fn uri_to_path_accepts_local_file_uris_and_rejects_remote_or_invalid_utf8() {
+        assert_eq!(
+            uri_to_path("file:///tmp/hello%20world.sn"),
+            "/tmp/hello world.sn"
+        );
+        assert_eq!(uri_to_path("file://localhost/tmp/a.sn"), "/tmp/a.sn");
+        assert_eq!(uri_to_path("FILE:///tmp/a.sn"), "/tmp/a.sn");
+        assert_eq!(uri_to_path("file:///C:/repo/a.sn"), "C:/repo/a.sn");
+        assert_eq!(uri_to_path("file:////?/C:/repo/a.sn"), "//?/C:/repo/a.sn");
+
+        for bad in [
+            "file://evil.example/share/a.sn",
+            "file://127.0.0.1/etc/passwd",
+            "FILE://host/a.sn",
+            "file:///tmp/%FF%FE.sn",
+            "file:///tmp/%C0%AF.sn",
+            "file:///tmp/a%00b.sn",
+        ] {
+            assert_eq!(uri_to_path(bad), "", "expected rejection for {bad}");
+        }
+    }
 }

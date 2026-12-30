@@ -156,6 +156,7 @@ pub fn find_package_manifest(doc_path: &Path) -> Option<PathBuf> {
     } else {
         doc_path.parent().unwrap_or(doc_path)
     };
+    manifest_local::check_safe_ancestors_nofollow(start).ok()?;
     let mut current = Some(start);
     for _ in 0..MAX_ANCESTOR_DEPTH {
         let dir = current?;
@@ -163,7 +164,9 @@ pub fn find_package_manifest(doc_path: &Path) -> Option<PathBuf> {
             return None;
         }
         let candidate = dir.join("sn.toml");
-        if is_regular_non_symlink_file(&candidate) {
+        if manifest_local::check_safe_ancestors_nofollow(&candidate).is_ok()
+            && is_regular_non_symlink_file(&candidate)
+        {
             return Some(normalize_path(&candidate));
         }
         current = dir.parent();
@@ -231,7 +234,9 @@ fn collect_pkg_recursive(
             let Some(index) = maybe_index else {
                 continue;
             };
-            if !is_regular_non_symlink_dir(depot_dir) {
+            if manifest_local::check_safe_ancestors_nofollow(depot_dir).is_err()
+                || !is_regular_non_symlink_dir(depot_dir)
+            {
                 continue;
             }
             let Some(entry) = index.packages.get(dep_name) else {
@@ -277,7 +282,11 @@ fn collect_pkg_recursive(
 }
 
 fn collect_sn_dir(dir: &Path, depth: usize, files: &mut BTreeSet<PathBuf>) {
-    if depth > 6 || files.len() >= MAX_WORKSPACE_FILES || !is_regular_non_symlink_dir(dir) {
+    if depth > 6
+        || files.len() >= MAX_WORKSPACE_FILES
+        || (depth == 0 && manifest_local::check_safe_ancestors_nofollow(dir).is_err())
+        || !is_regular_non_symlink_dir(dir)
+    {
         return;
     }
     let Ok(entries) = fs::read_dir(dir) else {
@@ -315,6 +324,9 @@ fn collect_sn_dir(dir: &Path, depth: usize, files: &mut BTreeSet<PathBuf>) {
 
 /// Discovers `sn.toml` manifests inside `root` up to `MAX_SCAN_DEPTH`.
 pub fn discover_workspace_manifests(root: &Path) -> Vec<PathBuf> {
+    if manifest_local::check_safe_ancestors_nofollow(root).is_err() {
+        return Vec::new();
+    }
     let mut manifests = BTreeSet::new();
     scan_manifests(root, 0, &mut manifests);
     manifests.into_iter().collect()
@@ -493,7 +505,11 @@ mod tests {
             "//?/C:/Users/dev/a.sn"
         );
         assert_eq!(crate::analysis::uri_to_path("file:///tmp/a%00b.sn"), "");
-        assert!(!crate::analysis::uri_to_path("file://éééééééé").is_empty());
+        assert_eq!(crate::analysis::uri_to_path("file://éééééééé"), "");
+        assert_eq!(
+            crate::analysis::uri_to_path("file:///éééééééé"),
+            "/éééééééé"
+        );
     }
 
     #[test]
@@ -571,6 +587,33 @@ mod tests {
             let _ = std::os::unix::fs::symlink(&app_manifest, &link_app_manifest);
             assert!(collect_package_files(&link_app_manifest).is_empty());
         }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn find_and_discover_reject_symlinked_ancestors() {
+        use std::os::unix::fs::symlink;
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root =
+            std::env::temp_dir().join(format!("sn-lsp-ws-anc-{}-{nanos}", std::process::id()));
+        let real_dir = root.join("real");
+        let sub_dir = real_dir.join("sub");
+        let _ = fs::create_dir_all(&sub_dir);
+        let _ = fs::write(sub_dir.join("sn.toml"), "[package]\nname = \"pkg\"\n");
+        let _ = fs::write(sub_dir.join("main.sn"), "pub fn main() -> U32 ! {} { 0 }\n");
+
+        let link_dir = root.join("link");
+        let _ = symlink(&real_dir, &link_dir);
+
+        assert!(find_package_manifest(&link_dir.join("sub/main.sn")).is_none());
+        assert!(discover_workspace_manifests(&link_dir.join("sub")).is_empty());
+        assert!(find_package_manifest(&sub_dir.join("main.sn")).is_some());
+        assert!(!discover_workspace_manifests(&sub_dir).is_empty());
 
         let _ = fs::remove_dir_all(&root);
     }
