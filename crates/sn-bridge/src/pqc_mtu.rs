@@ -174,9 +174,14 @@ fn is_all_zero(bytes: &[u8]) -> bool {
     core::hint::black_box(acc) == 0
 }
 
-fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+fn skip_csi_sequence_inner(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    preserve_bare_tail: bool,
+) {
+    let mut saw_param_or_inter = false;
     while let Some(&c) = chars.peek() {
         if ('0'..='?').contains(&c) {
+            saw_param_or_inter = true;
             let _ = chars.next();
         } else {
             break;
@@ -184,12 +189,14 @@ fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
     }
     while let Some(&c) = chars.peek() {
         if (' '..='/').contains(&c) {
+            saw_param_or_inter = true;
             let _ = chars.next();
         } else {
             break;
         }
     }
-    if let Some(&c) = chars.peek()
+    if (!preserve_bare_tail || saw_param_or_inter)
+        && let Some(&c) = chars.peek()
         && ('@'..='~').contains(&c)
     {
         let _ = chars.next();
@@ -208,7 +215,7 @@ fn skip_st_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, allow_
     }
 }
 
-fn normalize_for_canary_scan(input: &str) -> String {
+fn normalize_for_canary_scan_inner(input: &str, preserve_bare_esc_tail: bool) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -216,7 +223,7 @@ fn normalize_for_canary_scan(input: &str) -> String {
             match chars.peek().copied() {
                 Some('[') => {
                     let _ = chars.next();
-                    skip_csi_sequence(&mut chars);
+                    skip_csi_sequence_inner(&mut chars, preserve_bare_esc_tail);
                 }
                 Some(']') => {
                     let _ = chars.next();
@@ -240,7 +247,7 @@ fn normalize_for_canary_scan(input: &str) -> String {
                         let _ = chars.next();
                     }
                 }
-                Some('0'..='~') => {
+                Some('0'..='~') if !preserve_bare_esc_tail => {
                     let _ = chars.next();
                 }
                 _ => {}
@@ -248,7 +255,7 @@ fn normalize_for_canary_scan(input: &str) -> String {
             continue;
         }
         if ch == '\u{009B}' {
-            skip_csi_sequence(&mut chars);
+            skip_csi_sequence_inner(&mut chars, preserve_bare_esc_tail);
             continue;
         }
         if ch == '\u{009D}' {
@@ -265,6 +272,10 @@ fn normalize_for_canary_scan(input: &str) -> String {
         out.push(ch);
     }
     out
+}
+
+fn normalize_for_canary_scan(input: &str) -> String {
+    normalize_for_canary_scan_inner(input, false)
 }
 
 fn strip_non_escape_invisibles(raw: &str) -> String {
@@ -302,7 +313,7 @@ fn skip_optional_osc_param_header(chars: &mut std::iter::Peekable<std::str::Char
     }
 }
 
-fn strip_escapes_preserve_body(input: &str) -> String {
+fn strip_escapes_preserve_body_inner(input: &str, preserve_bare_esc_tail: bool) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -310,7 +321,7 @@ fn strip_escapes_preserve_body(input: &str) -> String {
             match chars.peek().copied() {
                 Some('[') => {
                     let _ = chars.next();
-                    skip_csi_sequence(&mut chars);
+                    skip_csi_sequence_inner(&mut chars, preserve_bare_esc_tail);
                 }
                 Some(']') => {
                     let _ = chars.next();
@@ -333,7 +344,7 @@ fn strip_escapes_preserve_body(input: &str) -> String {
                         let _ = chars.next();
                     }
                 }
-                Some('0'..='~') => {
+                Some('0'..='~') if !preserve_bare_esc_tail => {
                     let _ = chars.next();
                 }
                 _ => {}
@@ -341,7 +352,7 @@ fn strip_escapes_preserve_body(input: &str) -> String {
             continue;
         }
         if ch == '\u{009B}' {
-            skip_csi_sequence(&mut chars);
+            skip_csi_sequence_inner(&mut chars, preserve_bare_esc_tail);
             continue;
         }
         if ch == '\u{009D}' {
@@ -770,17 +781,28 @@ pub fn contains_secret_canary(text: &str) -> bool {
     if contains_secret_canary_plain(&normalized) {
         return true;
     }
-    let body_preserved = strip_escapes_preserve_body(text);
+    let soft_normalized = normalize_for_canary_scan_inner(text, true);
+    if contains_secret_canary_plain(&soft_normalized) {
+        return true;
+    }
+    let body_preserved = strip_escapes_preserve_body_inner(text, false);
     if contains_secret_canary_plain(&body_preserved) {
+        return true;
+    }
+    let soft_body_preserved = strip_escapes_preserve_body_inner(text, true);
+    if contains_secret_canary_plain(&soft_body_preserved) {
         return true;
     }
     let controls_stripped = strip_controls_and_invisibles(text);
     contains_secret_canary_plain(&controls_stripped)
 }
 
-fn push_plain(out: &mut String, chunk: &str, strip_plain: bool) {
+fn push_plain(out: &mut String, chunk: &str, strip_plain: bool, preserve_bare_esc_tail: bool) {
     if strip_plain {
-        out.push_str(&normalize_for_canary_scan(chunk));
+        out.push_str(&normalize_for_canary_scan_inner(
+            chunk,
+            preserve_bare_esc_tail,
+        ));
     } else {
         out.push_str(chunk);
     }
@@ -796,6 +818,58 @@ fn is_token_delimiter(c: char) -> bool {
 
 fn skip_ansi_escape_prefix(s: &str) -> Option<usize> {
     let bytes = s.as_bytes();
+    if bytes.first().copied() == Some(0xC2) {
+        match bytes.get(1).copied() {
+            Some(0x9B) => {
+                let mut i = 2usize;
+                while i < bytes.len() && (b'0'..=b'?').contains(&bytes[i]) {
+                    i += 1;
+                }
+                while i < bytes.len() && (b' '..=b'/').contains(&bytes[i]) {
+                    i += 1;
+                }
+                if i < bytes.len() && (b'@'..=b'~').contains(&bytes[i]) {
+                    i += 1;
+                }
+                return Some(i);
+            }
+            Some(0x9D) => {
+                let mut i = 2usize;
+                while i < bytes.len() {
+                    if bytes[i] == 0x07 {
+                        i += 1;
+                        break;
+                    }
+                    if bytes[i] == 0xC2 && bytes.get(i + 1) == Some(&0x9C) {
+                        i += 2;
+                        break;
+                    }
+                    if bytes[i] == 0x1B && bytes.get(i + 1) == Some(&b'\\') {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+                return Some(i);
+            }
+            Some(0x90 | 0x98 | 0x9E | 0x9F) => {
+                let mut i = 2usize;
+                while i < bytes.len() {
+                    if bytes[i] == 0xC2 && bytes.get(i + 1) == Some(&0x9C) {
+                        i += 2;
+                        break;
+                    }
+                    if bytes[i] == 0x1B && bytes.get(i + 1) == Some(&b'\\') {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+                return Some(i);
+            }
+            _ => return None,
+        }
+    }
     if bytes.first().copied() != Some(0x1B) {
         return None;
     }
@@ -880,7 +954,7 @@ fn find_secret_token_end(after_prefix: &str) -> usize {
     after_prefix.len()
 }
 
-fn scrub_telemetry_pass(raw: &str, strip_plain: bool) -> String {
+fn scrub_telemetry_pass(raw: &str, strip_plain: bool, preserve_bare_esc_tail: bool) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut plain_start = 0usize;
     let mut cursor = 0usize;
@@ -889,7 +963,12 @@ fn scrub_telemetry_pass(raw: &str, strip_plain: bool) -> String {
         if is_bearer_word_boundary(raw, cursor)
             && let Some(bearer_prefix_len) = match_bearer_prefix(rest)
         {
-            push_plain(&mut out, &raw[plain_start..cursor], strip_plain);
+            push_plain(
+                &mut out,
+                &raw[plain_start..cursor],
+                strip_plain,
+                preserve_bare_esc_tail,
+            );
             let after_prefix = &rest[bearer_prefix_len..];
             let end_rel = if match_bearer_prefix(after_prefix).is_some()
                 || starts_with_ignore_ascii_case(after_prefix, "-----BEGIN ")
@@ -911,7 +990,12 @@ fn scrub_telemetry_pass(raw: &str, strip_plain: bool) -> String {
             }
         }
         if let Some(prefix) = matched {
-            push_plain(&mut out, &raw[plain_start..cursor], strip_plain);
+            push_plain(
+                &mut out,
+                &raw[plain_start..cursor],
+                strip_plain,
+                preserve_bare_esc_tail,
+            );
             let after_prefix = &rest[prefix.len()..];
             let skip = if prefix == "-----BEGIN " {
                 if let Some(end_idx) = find_ignore_ascii_case(after_prefix, "-----END ") {
@@ -936,15 +1020,31 @@ fn scrub_telemetry_pass(raw: &str, strip_plain: bool) -> String {
             break;
         }
     }
-    push_plain(&mut out, &raw[plain_start..], strip_plain);
+    push_plain(
+        &mut out,
+        &raw[plain_start..],
+        strip_plain,
+        preserve_bare_esc_tail,
+    );
     out
 }
 
 /// Scrubs `K-INV-12` canary prefixes and PEM blocks from telemetry strings.
 pub fn scrub_telemetry_record(raw: &str) -> String {
     let normalized = strip_non_escape_invisibles(raw);
-    let first = scrub_telemetry_pass(&normalized, true);
-    scrub_telemetry_pass(&first, false)
+    let std_first = scrub_telemetry_pass(&normalized, true, false);
+    let std_scrubbed = scrub_telemetry_pass(&std_first, false, false);
+
+    let soft_first = scrub_telemetry_pass(&normalized, true, true);
+    let soft_scrubbed = scrub_telemetry_pass(&soft_first, false, true);
+
+    if soft_scrubbed.matches(TELEMETRY_REDACTED_TAG).count()
+        > std_scrubbed.matches(TELEMETRY_REDACTED_TAG).count()
+    {
+        soft_scrubbed
+    } else {
+        std_scrubbed
+    }
 }
 
 #[cfg(test)]
@@ -1630,5 +1730,70 @@ mod pqc_mtu_hardening_tests {
         }
         assert!(!contains_secret_canary("\x1b]0;Window Title\x07ok"));
         assert_eq!(scrub_telemetry_record("\x1b]0;Window Title\x07ok"), "ok");
+    }
+
+    #[test]
+    fn closes_bare_esc_csi_split_and_c1_csi_semicolon_k_inv_12_bypasses() {
+        let cases = [
+            (
+                "bare ESC split ghp",
+                "err: gh\x1bp_topsecret123",
+                "topsecret123",
+            ),
+            (
+                "bare CSI split ghp",
+                "err: gh\x1b[p_barecsi456",
+                "barecsi456",
+            ),
+            (
+                "C1 CSI split ghp",
+                "err: gh\u{009B}p_c1split789",
+                "c1split789",
+            ),
+            (
+                "bare ESC split SRX",
+                "err: SRX-SEC\x1bRET:srxleak001",
+                "srxleak001",
+            ),
+            (
+                "C1 CSI semicolon inside secret",
+                "err: ghp_abc\u{009B}31;1mdef999",
+                "def999",
+            ),
+            (
+                "C1 CSI semicolon inside Bearer",
+                "err: Bearer \u{009B}31;1mtok_xyz888",
+                "tok_xyz888",
+            ),
+        ];
+        for (label, raw, tail) in cases {
+            assert!(
+                contains_secret_canary(raw),
+                "{label}: missed canary for {raw:?}"
+            );
+            let scrubbed = scrub_telemetry_record(raw);
+            assert!(
+                !contains_secret_canary(&scrubbed)
+                    && !scrubbed.contains(tail)
+                    && !scrubbed.contains('\x1b')
+                    && !scrubbed.contains('\u{009B}'),
+                "{label}: leaked secret or escape in {scrubbed:?}"
+            );
+            assert_eq!(
+                scrubbed,
+                format!("err: {TELEMETRY_REDACTED_TAG}"),
+                "{label}: unexpected scrubbed output"
+            );
+        }
+
+        let mixed = "\x1b[31merr: ghp_plain111 and gh\x1bp_split222\x1b[0m";
+        assert_eq!(
+            scrub_telemetry_record(mixed),
+            format!("err: {TELEMETRY_REDACTED_TAG} and {TELEMETRY_REDACTED_TAG}")
+        );
+        assert_eq!(
+            scrub_telemetry_record("plain \x1b(Btext\x1b[31m ok\x1b[0m"),
+            "plain text ok"
+        );
     }
 }
