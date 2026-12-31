@@ -903,7 +903,7 @@ pub fn definition_json(doc: &DocumentState, line0: usize, col0: usize) -> Json {
                 {
                     let (sl, sc, el, ec) =
                         span_to_lsp_range(&sibling_src, span, doc.position_encoding);
-                    let target_uri = format!("file://{}", mod_file.display());
+                    let target_uri = crate::workspace::path_to_file_uri(&mod_file);
                     return Json::obj([
                         ("uri", Json::s(target_uri)),
                         ("range", lsp_range_json(sl, sc, el, ec)),
