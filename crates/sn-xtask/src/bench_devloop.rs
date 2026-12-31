@@ -335,39 +335,14 @@ fn truncate_and_sanitize(raw: &str) -> String {
     out
 }
 
-fn is_system_root_symlink(path: &Path) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = path;
-        false
-    }
-}
-
 fn validate_ftlc_bin(path: &Path) -> Result<PathBuf, String> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        for ancestor in parent.ancestors() {
-            if ancestor.as_os_str().is_empty()
-                || ancestor.parent().is_none()
-                || is_system_root_symlink(ancestor)
-            {
-                continue;
-            }
-            if let Ok(meta) = fs::symlink_metadata(ancestor)
-                && (crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_dir())
-            {
-                return Err(format!(
-                    "ftlc binary ancestor '{}' must be a regular non-symlink directory",
-                    ancestor.display()
-                ));
-            }
-        }
+        crate::reject_symlink_ancestors(parent)?;
     }
     reject_symlink_or_nonfile(path)?;
-    if !path.is_file() {
+    if !fs::symlink_metadata(path)
+        .is_ok_and(|m| !crate::is_symlink_or_reparse(&m) && m.file_type().is_file())
+    {
         return Err(format!(
             "ftlc binary '{}' does not exist or is not a regular file",
             path.display()
