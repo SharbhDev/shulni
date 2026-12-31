@@ -12,6 +12,7 @@ const MAX_LOCK_MODULES: usize = 4096;
 const MAX_LOCK_MODULE_IMPORTS: usize = 1_024;
 const MAX_MANIFEST_DEPS: usize = 512;
 const MAX_TOML_STR_BYTES: usize = 4_096;
+const MAX_PKG_NAME_BYTES: usize = 128;
 
 /// Parsed `[dependencies]` entry from `sn.toml`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,6 +83,12 @@ fn parse_toml_unicode4(chars: &mut std::str::Chars<'_>) -> Result<char, String> 
             .ok_or_else(|| "Truncated \\u escape in TOML string.".to_owned())?;
         hex.push(ch);
     }
+    if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!(
+            "Invalid \\u escape '\\u{}' in TOML string.",
+            crate::scrub::sanitize_error_output(&hex, 16)
+        ));
+    }
     let val = u32::from_str_radix(&hex, 16)
         .map_err(|e| format!("Invalid \\u escape '\\u{hex}' in TOML string: {e}"))?;
     if (0xD800..=0xDFFF).contains(&val) {
@@ -96,7 +103,10 @@ fn parse_toml_unicode4(chars: &mut std::str::Chars<'_>) -> Result<char, String> 
 fn unquote_toml_str(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if !trimmed.starts_with('"') {
-        return Err(format!("Expected quoted string value, found '{trimmed}'."));
+        return Err(format!(
+            "Expected quoted string value, found '{}'.",
+            crate::scrub::sanitize_error_output(trimmed, 128)
+        ));
     }
     let mut out = String::with_capacity(trimmed.len());
     let mut chars = trimmed[1..].chars();
@@ -132,11 +142,15 @@ fn unquote_toml_str(raw: &str) -> Result<String, String> {
         }
     }
     if !closed {
-        return Err(format!("Unterminated TOML string '{trimmed}'."));
+        return Err(format!(
+            "Unterminated TOML string '{}'.",
+            crate::scrub::sanitize_error_output(trimmed, 128)
+        ));
     }
     if !chars.as_str().trim().is_empty() {
         return Err(format!(
-            "Unexpected trailing characters after TOML string '{trimmed}'."
+            "Unexpected trailing characters after TOML string '{}'.",
+            crate::scrub::sanitize_error_output(trimmed, 128)
         ));
     }
     if out.len() > MAX_TOML_STR_BYTES {
@@ -149,6 +163,9 @@ fn unquote_toml_str(raw: &str) -> Result<String, String> {
 
 fn is_valid_pkg_name(name: &str) -> bool {
     !name.is_empty()
+        && name.len() <= MAX_PKG_NAME_BYTES
+        && !name.starts_with('-')
+        && !crate::bundle::is_windows_reserved_device_name(name)
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
@@ -934,5 +951,30 @@ mod tests {
             "schema_version = 1\npackage_name = \"a\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{h}\"\n[[module]]\nname = \"m1\"\npath = \"src/lib.sn\"\nsha256 = \"{h}\"\nimports = [{many_imports}]\n"
         );
         assert!(parse_lockfile(&l_over).is_err());
+
+        assert!(unquote_toml_str("\"\\u+041\"").is_err());
+        let bad_unquoted = unquote_toml_str("\x1b[31mSRX-SECRET:toml_canary")
+            .err()
+            .unwrap_or_default();
+        assert!(!bad_unquoted.contains('\x1b'));
+        assert!(!bad_unquoted.contains("toml_canary"));
+        assert!(bad_unquoted.contains("[REDACTED:K-INV-12]"));
+
+        let long_name = "a".repeat(MAX_PKG_NAME_BYTES + 1);
+        for bad_name in [
+            "-flag",
+            "--evil",
+            "CON",
+            "nul",
+            "COM1",
+            "lpt9",
+            long_name.as_str(),
+        ] {
+            assert!(
+                !is_valid_pkg_name(bad_name),
+                "expected invalid pkg name {bad_name:?}"
+            );
+        }
+        assert!(is_valid_pkg_name("my_pkg-1"));
     }
 }
