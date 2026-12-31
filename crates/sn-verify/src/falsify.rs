@@ -1698,7 +1698,8 @@ fn apply_assign_bin(
     match op {
         BinOp::Add | BinOp::Sub | BinOp::Mul => {
             let (op_lo, op_hi) = int_ty_bounds(op_ty).ok_or(Flow::Abort)?;
-            let (lo, hi) = int_ty_bounds(target_ty).ok_or(Flow::Abort)?;
+            let place = crate::analyzer::unwrap_ref_ty(target_ty);
+            let (lo, hi) = int_ty_bounds(place).ok_or(Flow::Abort)?;
             let exact = match op {
                 BinOp::Add => li.checked_add(ri),
                 BinOp::Sub => li.checked_sub(ri),

@@ -321,6 +321,13 @@ impl<'a> Analyzer<'a> {
                         .iter()
                         .any(|a| self.expr_has_definite_oob_index(env, a))
             }
+            Expr::ArrayLit(items, _) => items
+                .iter()
+                .any(|it| self.expr_has_definite_oob_index(env, it)),
+            Expr::ArrayRepeat { value, .. } => self.expr_has_definite_oob_index(env, value),
+            Expr::StructLit { fields, .. } => fields
+                .iter()
+                .any(|(_, fe)| self.expr_has_definite_oob_index(env, fe)),
             _ => false,
         }
     }

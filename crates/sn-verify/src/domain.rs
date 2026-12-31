@@ -970,6 +970,22 @@ impl RelEnv {
                 let a_traps = args.iter().any(|a| self.eval_interval_checked(a, consts).2);
                 (Interval::top(), None, r_traps || a_traps)
             }
+            Expr::ArrayLit(items, _) => {
+                let traps = items
+                    .iter()
+                    .any(|it| self.eval_interval_checked(it, consts).2);
+                (Interval::top(), None, traps)
+            }
+            Expr::ArrayRepeat { value, .. } => {
+                let traps = self.eval_interval_checked(value, consts).2;
+                (Interval::top(), None, traps)
+            }
+            Expr::StructLit { fields, .. } => {
+                let traps = fields
+                    .iter()
+                    .any(|(_, fe)| self.eval_interval_checked(fe, consts).2);
+                (Interval::top(), None, traps)
+            }
             Expr::Unary {
                 op, expr: inner, ..
             } => {
@@ -1309,8 +1325,15 @@ impl RelEnv {
                             wrap_interval_to_ty(raw, &w_ty).map_or_else(Interval::top, |(w, _)| w);
                         (wrapped, None, false)
                     }
-                    IntBuiltin::Try(_) | IntBuiltin::AsFloat(_) => (Interval::top(), None, false),
+                    IntBuiltin::Try(_) | IntBuiltin::AsFloat(_) => {
+                        let traps = args.iter().any(|a| self.eval_interval_checked(a, consts).2);
+                        (Interval::top(), None, traps)
+                    }
                 }
+            }
+            Expr::Call { args, .. } => {
+                let traps = args.iter().any(|a| self.eval_interval_checked(a, consts).2);
+                (Interval::top(), None, traps)
             }
             _ => (Interval::top(), None, false),
         }
@@ -2045,22 +2068,49 @@ impl RelEnv {
                 }
             },
             Expr::Call { callee, args, .. } => {
-                if !self.shadowed_builtins.contains(callee)
-                    && parse_int_builtin(callee).is_some_and(|b| args.len() == b.arity())
-                {
-                    return args
-                        .iter()
-                        .any(|a| self.expr_may_trap_inner(a, consts, allow_checked_index));
-                }
-                false
-            }
-            Expr::MethodCall { receiver, args, .. } => {
-                self.expr_may_trap_inner(receiver, consts, allow_checked_index)
-                    || args
-                        .iter()
+                let is_safe_builtin = !self.shadowed_builtins.contains(callee)
+                    && (matches!(
+                        parse_int_builtin(callee),
+                        Some(b @ (IntBuiltin::AsWrap(_) | IntBuiltin::Wrap(_))) if args.len() == b.arity()
+                    ) || callee == "Ok"
+                        || callee.ends_with("::Ok")
+                        || callee == "Err"
+                        || callee.ends_with("::Err")
+                        || callee == "Some"
+                        || callee.ends_with("::Some")
+                        || callee == "Handle::new"
+                        || callee.ends_with("::Handle::new")
+                        || callee == "ct_eq");
+                if is_safe_builtin {
+                    args.iter()
                         .any(|a| self.expr_may_trap_inner(a, consts, allow_checked_index))
+                } else {
+                    true
+                }
             }
-            _ => false,
+            Expr::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } => {
+                if args.is_empty() && matches!(method.as_str(), "index" | "generation" | "is_valid")
+                {
+                    self.expr_may_trap_inner(receiver, consts, allow_checked_index)
+                } else {
+                    true
+                }
+            }
+            Expr::ArrayLit(items, _) => items
+                .iter()
+                .any(|it| self.expr_may_trap_inner(it, consts, allow_checked_index)),
+            Expr::ArrayRepeat { value, .. } => {
+                self.expr_may_trap_inner(value, consts, allow_checked_index)
+            }
+            Expr::StructLit { fields, .. } => fields
+                .iter()
+                .any(|(_, fe)| self.expr_may_trap_inner(fe, consts, allow_checked_index)),
+            _ => true,
         }
     }
 

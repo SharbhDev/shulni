@@ -89,8 +89,8 @@ The falsifier skips inputs that fail `requires`. It skips unconstrained synthesi
 
 * **`SN-INV-01` opacity:** Functions marked `@crypto_leaf` or touching `Secret<T>` return `unsupported` without symbolic or concrete evaluation.
 * **`K-INV-12` hygiene:** Counterexamples pass `srx_sn::inspect::scrub_secret_text` so secrets, host paths, and 64-character hex hashes never leak.
-* **Opt-in cache:** Passing `--cache-dir <dir>` stores verdicts under SHA-256 `(VERIFIER_VERSION, source_hash, sig_hash, contract_hash, body_hash, dep_env_hash, no_trap)`. Cache version `sn-verify-v1.50` isolates entries after soundness and precision updates. Writes use temporary files plus atomic rename.
-* **Short-circuit and shift-assign trap checks:** `eval_interval_checked`, `expr_has_definite_oob_index`, and `eval_expr` propagate definite traps from `&&` and `||` right operands when the left operand forces evaluation. `Stmt::Assign` propagates definite traps for `<<=` and `>>=`.
+* **Opt-in cache:** Passing `--cache-dir <dir>` stores verdicts under SHA-256 `(VERIFIER_VERSION, source_hash, sig_hash, contract_hash, body_hash, dep_env_hash, no_trap)`. Cache version `sn-verify-v1.51` isolates entries after soundness and precision updates. Writes use temporary files plus atomic rename.
+* **Short-circuit, shift-assign, and fail-closed trap checks:** `eval_interval_checked`, `expr_has_definite_oob_index`, and `eval_expr` propagate definite traps from `&&` and `||` right operands and composite literals (`ArrayLit`, `ArrayRepeat`, `StructLit`). `Stmt::Assign` propagates definite traps for `<<=` and `>>=`. `expr_may_trap_inner` fails closed on unknown calls, methods, and control-flow expressions. `apply_assign_bin` unwraps `&mut` scalar target types before bounds checks.
 
 ---
 

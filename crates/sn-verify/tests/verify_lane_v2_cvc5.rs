@@ -4918,3 +4918,66 @@ pub fn ok_v2_bitwise_req_safe_body(x: U8) -> U8 ! {} requires (x & 255) == 254 e
     }
     Ok(())
 }
+
+#[test]
+fn v2_live_expr_may_trap_fail_closed_and_mut_ref_add_assign() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let src = "\
+fn check_req(a: U8) -> U8 ! {} requires (a == 0) || true ensures result == 1 {
+    1
+}
+
+fn boom(x: U8) -> U8 ! {} {
+    x + 1
+}
+
+pub fn caller_if_arg_trap(c: Bool, x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    let r: U8 = check_req(if c { x + 1 } else { 0 })
+    r
+}
+
+pub fn caller_boom_arg_trap(x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    let r: U8 = check_req(boom(x))
+    r
+}
+
+pub fn ok_caller_safe_wrap_arg(x: U8) -> U8 ! {} ensures result == 1 {
+    let r: U8 = check_req(wrap_add(x, 1))
+    r
+}
+
+pub fn buggy_mut_ref_u8_add_assign_div(x: &mut U8) -> U64 ! {} requires x < 10 {
+    x += 1
+    100 / (x - 1)
+}
+";
+    let rep =
+        verify_source("v2_fail_closed_mut_ref.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+
+    for name in ["caller_if_arg_trap", "caller_boom_arg_trap"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Unknown,
+            "expected V2 Unknown for {name}, got {f:#?}"
+        );
+    }
+
+    let ok = rep
+        .find_fn("ok_caller_safe_wrap_arg")
+        .ok_or("missing ok_caller_safe_wrap_arg")?;
+    assert_eq!(ok.verdict, VerifyVerdict::Proved, "{ok:#?}");
+
+    let buggy_mut = rep
+        .find_fn("buggy_mut_ref_u8_add_assign_div")
+        .ok_or("missing buggy_mut_ref_u8_add_assign_div")?;
+    assert_eq!(buggy_mut.verdict, VerifyVerdict::Refuted, "{buggy_mut:#?}");
+    Ok(())
+}

@@ -2283,8 +2283,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.50");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.47");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.51");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.48");
 
     let src = "\
 @trusted_extern
@@ -7061,5 +7061,84 @@ pub fn literal_shadowed(a: U8) -> U64 ! {} requires a > 0 && a <= 100 {
         VerifyVerdict::Proved,
         "expected 'literal_shadowed' proved, got {shadowed:#?}"
     );
+    Ok(())
+}
+
+#[test]
+fn v1_expr_may_trap_fail_closed_and_mut_ref_add_assign_falsify() -> Result<(), String> {
+    let src = "\
+pub struct BoxU8 {
+    x: U8,
+}
+
+fn check_req(a: U8) -> U8 ! {} requires (a == 0) || true ensures result == 1 {
+    1
+}
+
+fn boom(x: U8) -> U8 ! {} {
+    x + 1
+}
+
+pub fn caller_if_arg_trap(c: Bool, x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    let r: U8 = check_req(if c { x + 1 } else { 0 })
+    r
+}
+
+pub fn caller_boom_arg_trap(x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    let r: U8 = check_req(boom(x))
+    r
+}
+
+pub fn caller_struct_lit_arg_trap(x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    let r: U8 = check_req(BoxU8 { x: x + 1 }.x)
+    r
+}
+
+pub fn caller_arr_lit_arg_trap(x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    let r: U8 = check_req([x + 1, 0][0])
+    r
+}
+
+pub fn ok_caller_safe_wrap_arg(x: U8) -> U8 ! {} ensures result == 1 {
+    let r: U8 = check_req(wrap_add(x, 1))
+    r
+}
+
+pub fn buggy_mut_ref_u8_add_assign_div(x: &mut U8) -> U64 ! {} requires x < 10 {
+    x += 1
+    100 / (x - 1)
+}
+
+pub fn ok_mut_ref_u8_add_assign_safe(x: &mut U8) -> U64 ! {} requires x >= 1 && x < 10 {
+    x += 1
+    100 / (x - 1)
+}
+";
+    let rep = verify_source("v1_fail_closed_traps.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "caller_if_arg_trap",
+        "caller_boom_arg_trap",
+        "caller_struct_lit_arg_trap",
+        "caller_arr_lit_arg_trap",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(f.verdict, VerifyVerdict::Unknown, "{name}: {f:#?}");
+    }
+
+    let buggy_mut = rep
+        .find_fn("buggy_mut_ref_u8_add_assign_div")
+        .ok_or("missing buggy_mut_ref_u8_add_assign_div")?;
+    assert_eq!(buggy_mut.verdict, VerifyVerdict::Refuted, "{buggy_mut:#?}");
+    assert!(
+        buggy_mut.cex.contains("x=0"),
+        "expected x=0 counterexample, got {buggy_mut:#?}"
+    );
+
+    for name in ["ok_caller_safe_wrap_arg", "ok_mut_ref_u8_add_assign_safe"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(f.verdict, VerifyVerdict::Proved, "{name}: {f:#?}");
+    }
     Ok(())
 }
