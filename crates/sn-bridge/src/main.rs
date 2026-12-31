@@ -134,10 +134,12 @@ fn set_out_dir_arg(out_dir: &mut Option<PathBuf>, val: &str) -> Result<(), Strin
     for comp in path.components() {
         if let std::path::Component::Normal(os) = comp
             && let Some(seg) = os.to_str()
-            && (seg.contains(':')
-                || seg.ends_with('.')
-                || seg.ends_with(' ')
-                || is_windows_reserved_device_name(seg))
+            && seg.split(['/', '\\']).any(|sub| {
+                sub.contains(':')
+                    || sub.ends_with('.')
+                    || sub.ends_with(' ')
+                    || is_windows_reserved_device_name(sub)
+            })
         {
             return Err(
                 "--out-dir contains an unsafe Windows device name, ADS colon, or trailing dot/space."
@@ -505,6 +507,10 @@ mod tests {
             "dir/out:ads",
             "dir/out.",
             "dir/sub /leaf",
+            r"dir\CON",
+            r"dir\out.\leaf",
+            r"dir\sub \leaf",
+            r"dir\out:ads",
         ] {
             assert!(
                 parse_cli_args(&args(&["emit", "--out-dir", bad])).is_err(),
@@ -550,6 +556,9 @@ mod tests {
             "\u{009B}SRX-PQC-SK1:csi_canary",
             "\x1b[AKIA1234567890ABCDEF",
             "\x1bSRX-PQC-SK1:esc_canary",
+            "gh\x1bp_bare_esc_cli",
+            "gh\x1b[p_bare_csi_cli",
+            "ghp_abc\u{009B}31;1mdef_c1_cli",
         ] {
             assert_eq!(
                 sanitize_terminal_text(sample),
