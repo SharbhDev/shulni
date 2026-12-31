@@ -8,7 +8,9 @@
 use crate::analyzer::eval_module_consts;
 #[cfg(feature = "in-process-oracle")]
 use crate::falsify;
-use crate::scrub::{is_disallowed_invisible, scrub_and_strip_terminal_escapes, scrub_secret_text};
+#[cfg(feature = "in-process-oracle")]
+use crate::scrub::scrub_secret_text;
+use crate::scrub::{is_disallowed_invisible, scrub_and_strip_terminal_escapes};
 #[cfg(feature = "in-process-oracle")]
 use crate::smt2::{emit_function_smt2, emit_requires_sat_smt2};
 #[cfg(feature = "in-process-oracle")]
@@ -34,13 +36,14 @@ const MAX_VERSION_BYTES: u64 = 4 * 1024;
 const MAX_VERSION_LINE_BYTES: usize = 256;
 const MAX_SOLVER_PATH_BYTES: usize = 4_096;
 const MAX_MODEL_EXPR_DEPTH: usize = 32;
+const MAX_MODEL_ENTRIES: usize = 1_024;
 
 fn validate_solver_bin_path(bin: &Path) -> Result<(), String> {
     let raw = bin
         .to_str()
         .ok_or_else(|| "solver binary path must be valid UTF-8".to_owned())?;
-    if raw.trim().is_empty() {
-        return Err("solver binary path must not be empty".to_owned());
+    if raw.trim().is_empty() || raw != raw.trim() {
+        return Err("solver binary path must not be empty or whitespace-padded".to_owned());
     }
     if raw.len() > MAX_SOLVER_PATH_BYTES {
         return Err(format!(
@@ -52,6 +55,12 @@ fn validate_solver_bin_path(bin: &Path) -> Result<(), String> {
         .any(|c| c.is_control() || is_disallowed_invisible(c))
     {
         return Err("solver binary path contains control or invisible characters".to_owned());
+    }
+    if crate::worker_bridge::has_unsafe_path_segment(bin) {
+        return Err(
+            "solver binary path contains an unsafe Windows device name, wildcard, ADS colon, or trailing dot/space"
+                .to_owned(),
+        );
     }
     Ok(())
 }
@@ -216,7 +225,9 @@ pub fn run_smt2_query(cvc5_bin: &Path, script: &str, rlimit: u64, timeout_ms: u6
         .spawn()
     {
         Ok(c) => c,
-        Err(e) => return SolverAnswer::Unavailable(scrub_secret_text(&e.to_string())),
+        Err(e) => {
+            return SolverAnswer::Unavailable(scrub_and_strip_terminal_escapes(&e.to_string()));
+        }
     };
 
     let Ok((status, bytes)) = wait_with_bounded_stdout(
@@ -272,7 +283,7 @@ pub fn parse_smt2_model(output: &str) -> BTreeMap<String, i128> {
     let tokens = tokenize_sexp(output);
     let mut out = BTreeMap::new();
     let mut i = 0usize;
-    while i + 5 < tokens.len() {
+    while i + 5 < tokens.len() && out.len() < MAX_MODEL_ENTRIES {
         if tokens[i] == "(" && tokens[i + 1] == "define-fun" {
             let raw_name = tokens[i + 2].as_str();
             if raw_name.starts_with('|') && (raw_name.len() < 2 || !raw_name.ends_with('|')) {
@@ -854,10 +865,17 @@ mod tests {
         for bad in [
             "",
             "   ",
+            " cvc5",
+            "cvc5 ",
             "cvc5\nbad",
             "cvc5\0bad",
             "cvc5\u{202E}",
             "cvc5\u{3164}",
+            "dir/CON",
+            "dir/NUL.exe",
+            "dir/cvc5*",
+            "dir/cvc5.",
+            "dir/ads:cvc5",
             huge.as_str(),
         ] {
             let p = Path::new(bad);
@@ -915,5 +933,12 @@ mod tests {
         assert!(!parsed.contains_key("bad_sub"));
         assert!(!parsed.contains_key("bad_bv"));
         assert!(!parsed.contains_key("bad_extra"));
+
+        let mut many = String::from("(\n");
+        for idx in 0..(MAX_MODEL_ENTRIES + 32) {
+            many.push_str(&format!("  (define-fun x{idx} () Int {idx})\n"));
+        }
+        many.push_str(")\n");
+        assert_eq!(parse_smt2_model(&many).len(), MAX_MODEL_ENTRIES);
     }
 }
