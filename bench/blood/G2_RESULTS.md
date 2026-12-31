@@ -731,7 +731,7 @@ Run 30 evaluated ONLY tuning tasks (`T-01`–`T-30`) and `edit-xyz` (`E-01`–`E
 
 ## 38. Run 31: Wildcard, `Handle`, `yield_io`, and Arity Repair Hints
 
-Run 31 measured commit `abedcb23` on `llama-server 1.2.0` (`build 13368`) with `--grammar-sn` and `max_repair_turns = 1`.
+Run 31 measured commit `5aba3d40` on `llama-server 1.2.0` (`build 13368`) with `--grammar-sn` and `max_repair_turns = 1`.
 The run evaluated only tuning tasks (`T-01`–`T-30`) and `edit-xyz` (`E-01`–`E-10`).
 It did not run held-out tasks (`H-01`–`H-10`).
 
