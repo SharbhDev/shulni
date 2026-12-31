@@ -2295,6 +2295,22 @@ trinity:
             "expected symlinked crate error, got {sov_errs:?}"
         );
 
+        let mut ver_errs = Vec::new();
+        assert!(
+            fs::write(
+                dir.join("Cargo.toml"),
+                "[workspace.package]\nversion = \"0.1.0\"\n"
+            )
+            .is_ok()
+        );
+        assert!(check_crate_versions(&dir, "0.1.0", &mut ver_errs).is_ok());
+        assert!(
+            ver_errs
+                .iter()
+                .any(|e| e.contains("crates/sn-pkg: symlinked crate directory")),
+            "expected symlinked crate version error, got {ver_errs:?}"
+        );
+
         let mut sh_errs = Vec::new();
         assert!(check_no_shell_scripts(&dir, &mut sh_errs).is_ok());
         assert!(

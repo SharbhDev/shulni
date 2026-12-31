@@ -36,6 +36,7 @@ const DEFAULT_RECEIPT: &str = "bench/llguidance/RESULTS.md";
 const MAX_WARMUP: usize = 20;
 const MAX_CORPUS_FILES: usize = 4_096;
 const MAX_CORPUS_DEPTH: usize = 32;
+const MAX_CORPUS_ENTRIES: usize = 65_536;
 const MAX_TOKENIZER_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_TASKS_YAML_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_ERR_TOKEN_BYTES: usize = 64;
@@ -326,10 +327,16 @@ fn print_usage() {
 
 fn collect_sn(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     crate::reject_symlink_ancestors(dir)?;
-    collect_sn_depth(dir, out, 0)
+    let mut visited = 0usize;
+    collect_sn_depth(dir, out, 0, &mut visited)
 }
 
-fn collect_sn_depth(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) -> Result<(), String> {
+fn collect_sn_depth(
+    dir: &Path,
+    out: &mut Vec<PathBuf>,
+    depth: usize,
+    visited: &mut usize,
+) -> Result<(), String> {
     if depth > MAX_CORPUS_DEPTH {
         return Err(format!("corpus nesting exceeds {MAX_CORPUS_DEPTH} levels"));
     }
@@ -339,14 +346,23 @@ fn collect_sn_depth(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) -> Result<
     if crate::is_symlink_or_reparse(&meta) {
         return Ok(());
     }
-    if meta.is_file() {
+    if meta.file_type().is_file() {
         if dir.extension().is_some_and(|e| e == "sn") {
             out.push(dir.to_path_buf());
         }
         return Ok(());
     }
+    if !meta.file_type().is_dir() {
+        return Ok(());
+    }
     let mut entries: Vec<PathBuf> = Vec::new();
     for entry in fs::read_dir(dir).map_err(|e| format!("read_dir '{}': {e}", dir.display()))? {
+        if *visited >= MAX_CORPUS_ENTRIES {
+            return Err(format!(
+                "corpus directory scan exceeds {MAX_CORPUS_ENTRIES} entries"
+            ));
+        }
+        *visited += 1;
         let entry = entry.map_err(|e| format!("read_dir entry '{}': {e}", dir.display()))?;
         entries.push(entry.path());
     }
@@ -355,7 +371,7 @@ fn collect_sn_depth(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) -> Result<
         if p.file_name().is_some_and(|n| n == "target") {
             continue;
         }
-        collect_sn_depth(&p, out, depth + 1)?;
+        collect_sn_depth(&p, out, depth + 1, visited)?;
         if out.len() > MAX_CORPUS_FILES {
             return Err(format!("corpus exceeds {MAX_CORPUS_FILES} files"));
         }
@@ -710,14 +726,24 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn collect_sn_rejects_symlink_ancestor() -> Result<(), String> {
+    fn collect_sn_rejects_symlink_ancestor_and_skips_symlink_entries() -> Result<(), String> {
         let tmp = crate::bench::TempDirGuard::create("llg-sym-anc")?;
         let real = tmp.path().join("real");
         let link = tmp.path().join("link");
+        let outside = tmp.path().join("outside");
         fs::create_dir_all(real.join("sub")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&outside).map_err(|e| e.to_string())?;
+        fs::write(real.join("ok.sn"), "fn main() -> i32 { 0 }\n").map_err(|e| e.to_string())?;
+        fs::write(outside.join("escape.sn"), "fn main() -> i32 { 1 }\n")
+            .map_err(|e| e.to_string())?;
         std::os::unix::fs::symlink(&real, &link).map_err(|e| e.to_string())?;
+        std::os::unix::fs::symlink(outside.join("escape.sn"), real.join("sym.sn"))
+            .map_err(|e| e.to_string())?;
+        std::os::unix::fs::symlink(&outside, real.join("sym_dir")).map_err(|e| e.to_string())?;
         let mut files = Vec::new();
         assert!(collect_sn(&link.join("sub"), &mut files).is_err());
+        collect_sn(&real, &mut files)?;
+        assert_eq!(files, vec![real.join("ok.sn")]);
         Ok(())
     }
 }

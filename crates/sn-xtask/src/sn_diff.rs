@@ -953,6 +953,9 @@ fn validate_srx_sn_bin(raw: &std::ffi::OsStr, label: &str) -> Result<PathBuf, St
         ));
     }
     let p = PathBuf::from(s);
+    if let Some(parent) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+        crate::reject_symlink_ancestors(parent)?;
+    }
     if !is_regular_non_symlink(&p) {
         return Err(format!(
             "{label} path '{}' is not a regular non-symlink file.",
@@ -3601,6 +3604,27 @@ pub fn guarded_pair(x: U32) -> Pair ! {} requires x > 0 else (Pair { a: 0, b: 0 
             guard.path.clone()
         };
         assert!(!path.exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_srx_sn_bin_rejects_symlink_and_symlink_ancestor() -> Result<(), String> {
+        use std::os::unix::fs::symlink;
+
+        let guard = super::TempDirGuard::create()?;
+        let real_dir = guard.path.join("real");
+        fs::create_dir_all(&real_dir).map_err(|e| e.to_string())?;
+        let bin = real_dir.join("srx-sn");
+        fs::write(&bin, b"#!/bin/sh\n").map_err(|e| e.to_string())?;
+        let link_bin = guard.path.join("link-srx-sn");
+        let link_dir = guard.path.join("link-dir");
+        symlink(&bin, &link_bin).map_err(|e| e.to_string())?;
+        symlink(&real_dir, &link_dir).map_err(|e| e.to_string())?;
+
+        assert!(super::validate_srx_sn_bin(bin.as_os_str(), "srx-sn").is_ok());
+        assert!(super::validate_srx_sn_bin(link_bin.as_os_str(), "srx-sn").is_err());
+        assert!(super::validate_srx_sn_bin(link_dir.join("srx-sn").as_os_str(), "srx-sn").is_err());
         Ok(())
     }
 }
