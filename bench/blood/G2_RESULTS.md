@@ -734,7 +734,7 @@ Run 30 evaluated ONLY tuning tasks (`T-01`–`T-30`) and `edit-xyz` (`E-01`–`E
 Run 31 measured commit `7657521d` on `llama-server 1.2.0` (`build 13368`) with `--grammar-sn` and `max_repair_turns = 1`.
 The run evaluated only tuning tasks (`T-01`–`T-30`) and `edit-xyz` (`E-01`–`E-10`).
 It did not run held-out tasks (`H-01`–`H-10`).
-The remesure used the rebased tree after origin closed silent narrowing-check escapes.
+The remeasure used the rebased tree after origin closed silent narrowing-check escapes.
 
 * The compiler hints cover `_` reads, `Handle` values, `yield_io` declarations, Bool-to-int repairs, `slab_acquire` arity, and `*` dereference.
 * Local Ollama has `qwen2.5-coder:14b` only. The `7B` model is absent, so this run leaves `7B` unmeasured.
