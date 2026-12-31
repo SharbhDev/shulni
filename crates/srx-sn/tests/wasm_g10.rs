@@ -2829,3 +2829,127 @@ pub fn dense_idx_reads(i: U32) -> U64 ! {} {
     }
     Ok(())
 }
+
+#[test]
+fn g10_mem_and_shift_helpers_preserve_semantics_and_traps() -> Result<(), String> {
+    let src = "\
+struct S20 {
+    a: U32,
+    b: U32,
+    c: U32,
+    d: U32,
+    e: U32,
+}
+struct S28 {
+    x: [U32; 7],
+}
+struct Big {
+    x: [U64; 32],
+}
+pub fn mem_structs(seed: U64) -> U64 ! {} {
+    let z = S20 { a: 0, b: 0, c: 0, d: 0, e: 0 }
+    let s20 = S20 { a: 1, b: 2, c: 3, d: 4, e: 5 }
+    let s20_copy = s20
+    let s28 = S28 { x: [10; 7] }
+    let s28_copy = s28
+    let b = Big { x: [seed; 32] }
+    let b_copy = b
+    z.a + z.e + s20_copy.a + s20_copy.e + s28_copy.x[0] + s28_copy.x[6] + b_copy.x[0] + b_copy.x[31]
+}
+pub fn arr_fill_i32() -> I64 ! {} {
+    let u: [U32; 64] = [255; 64]
+    let s: [I32; 16] = [-7; 16]
+    let r: I64 = 0
+    r += u[0]
+    r += u[63]
+    r += s[0]
+    r += s[15]
+    r
+}
+pub fn const_shifts(x: U64) -> U64 ! {} {
+    (x << 3) + (x >> 2)
+}
+pub fn signed_const_shifts(x: I64) -> I64 ! {} {
+    (x >> 1) + (x >> 2)
+}
+pub fn dyn_shift_u32(x: U32, cnt: U32) -> U32 ! {} {
+    x << cnt
+}
+pub fn dyn_shift_i64(x: I64, cnt: I64) -> I64 ! {} {
+    x >> cnt
+}
+pub fn dyn_shift_i8(x: I8, cnt: U32) -> I8 ! {} {
+    x >> cnt
+}
+pub fn compound_shift_u32(x: U32, cnt: U32) -> U32 ! {} {
+    let v: U32 = x
+    v <<= cnt
+    v >>= 1
+    v
+}
+";
+    let ir = check_source("mem_shift_helpers.sn", src).map_err(|e| format!("{e:?}"))?;
+    let w_art = wasm::emit_wasm(&ir, "mem_shift_helpers").map_err(|e| format!("{e:?}"))?;
+    validate_wasm_framing(&w_art.wasm_bytes)?;
+    if !has_node() {
+        return Ok(());
+    }
+    assert_c11_wasm_results(
+        "mem_shift_helpers_ok",
+        src,
+        &[
+            ("mem_structs", "11ull", "11n", 48, true),
+            ("arr_fill_i32", "", "", 496, true),
+            ("const_shifts", "16ull", "16n", 132, true),
+            ("signed_const_shifts", "-16ll", "-16n", -12i64 as u64, true),
+            ("dyn_shift_u32", "3u, 4u", "3, 4", 48, true),
+            (
+                "dyn_shift_i64",
+                "-16ll, 2ll",
+                "-16n, 2n",
+                -4i64 as u64,
+                true,
+            ),
+            ("dyn_shift_i8", "-16, 2u", "-16, 2", -4i64 as u64, true),
+            ("compound_shift_u32", "5u, 3u", "5, 3", 20, true),
+        ],
+    )?;
+
+    let tmp = TempDir::new("mem_shift_helpers_trap")?;
+    let abi_dir = tmp.path.join("abi");
+    let out_dir = tmp.path.join("out");
+    let c_art = c11::emit_c11(&ir, "mem_shift_helpers").map_err(|e| format!("{e:?}"))?;
+    c11::write_artifacts(&c_art, &out_dir, &abi_dir, "mem_shift_helpers")?;
+    wasm::write_wasm_artifacts(&w_art, &out_dir, "mem_shift_helpers")?;
+    let wasm_path = out_dir.join("mem_shift_helpers.wasm");
+    let c_path = out_dir.join("mem_shift_helpers.c");
+
+    let trap_cases: &[(&str, &str, &str, &str)] = &[
+        ("u32_shl_eq", "dyn_shift_u32", "1u, 32u", "1, 32"),
+        ("u32_shl_gt", "dyn_shift_u32", "1u, 33u", "1, 33"),
+        ("i64_shr_eq", "dyn_shift_i64", "-1ll, 64ll", "-1n, 64n"),
+        ("i64_shr_neg", "dyn_shift_i64", "-1ll, -1ll", "-1n, -1n"),
+        ("i8_shr_eq", "dyn_shift_i8", "-16, 8u", "-16, 8"),
+        ("cmpd_shl_eq", "compound_shift_u32", "1u, 32u", "1, 32"),
+    ];
+    for (label, f, c_args, js_args) in trap_cases {
+        let drv_c = format!(
+            "#include \"mem_shift_helpers.h\"\nint main(void) {{ (void)sn_{f}({c_args}); return 0; }}\n"
+        );
+        let drv_path = out_dir.join(format!("drv_{label}.c"));
+        fs::write(&drv_path, drv_c).map_err(|e| e.to_string())?;
+        let c_res = compile_and_run_c11(&out_dir, &abi_dir, &[&c_path, &drv_path], label)?;
+        assert!(!c_res.status.success(), "{label}: expected C11 trap");
+        let js = format!(
+            "const fs = require('fs');\n\
+             const e = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync('{}'))).exports;\n\
+             let trapped = false;\n\
+             try {{ e.{f}({js_args}); }} catch (err) {{ trapped = err instanceof WebAssembly.RuntimeError; }}\n\
+             console.log(trapped ? 'TRAP' : 'NO_TRAP');\n",
+            js_path(&wasm_path)
+        );
+        let w_out = run_node_bounded(&js)?;
+        assert_eq!(w_out, "TRAP", "{label}: expected WASM trap");
+    }
+    Ok(())
+}

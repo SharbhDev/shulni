@@ -141,6 +141,14 @@ enum WasmHelper {
     IdxAddrI32Stride,
     /// Checked array address with runtime stride: `(base: i32, idx: i64, len: i64, stride: i32) -> i32`.
     IdxAddrI64Stride,
+    /// Zero `len` bytes starting at `dst`: `(dst: i32, len: i32) -> ()`.
+    MemZero,
+    /// Copy `len` bytes from `src` to `dst`: `(dst: i32, src: i32, len: i32) -> ()`.
+    MemCpy,
+    /// Fill `bytes` (multiple of 4) starting at `dst` with `val: i32`: `(dst: i32, val: i32, bytes: i32) -> ()`.
+    MemFillI32,
+    /// Checked 64-bit shift `(a: i64, b: i64) -> i64`; traps when `(u64)b >= bits`.
+    Shift(BinOp, bool, u8),
 }
 
 struct ModuleCtx<'a> {
@@ -1213,6 +1221,18 @@ fn wasm_helper_sig(helper: &WasmHelper) -> FuncSig {
             params: vec![ValType::I32, ValType::I64, ValType::I64, ValType::I32],
             results: vec![ValType::I32],
         },
+        WasmHelper::MemZero => FuncSig {
+            params: vec![ValType::I32, ValType::I32],
+            results: Vec::new(),
+        },
+        WasmHelper::MemCpy | WasmHelper::MemFillI32 => FuncSig {
+            params: vec![ValType::I32, ValType::I32, ValType::I32],
+            results: Vec::new(),
+        },
+        WasmHelper::Shift(_, _, _) => FuncSig {
+            params: vec![ValType::I64, ValType::I64],
+            results: vec![ValType::I64],
+        },
     }
 }
 
@@ -1223,7 +1243,82 @@ fn synthesize_wasm_helper_body(helper: &WasmHelper) -> Vec<u8> {
         WasmHelper::IdxAddrI64(shift) => synthesize_idx_addr_body(true, Some(*shift)),
         WasmHelper::IdxAddrI32Stride => synthesize_idx_addr_body(false, None),
         WasmHelper::IdxAddrI64Stride => synthesize_idx_addr_body(true, None),
+        WasmHelper::MemZero => synthesize_memzero_body(),
+        WasmHelper::MemCpy => synthesize_memcpy_body(),
+        WasmHelper::MemFillI32 => synthesize_memfill_i32_body(),
+        WasmHelper::Shift(op, signed, bits) => synthesize_shift_body(*op, *signed, *bits),
     }
+}
+
+fn synthesize_memzero_body() -> Vec<u8> {
+    let mut b = Vec::with_capacity(48);
+    // 1 local declaration group: 2 x i32 (2=off, 3=words_end).
+    write_uleb128(&mut b, 1);
+    write_uleb128(&mut b, 2);
+    b.push(ValType::I32.byte());
+    // words_end = len & -8; if words_end != 0 { loop i64.store 0 }
+    b.extend_from_slice(&[0x20, 1, 0x41, 0x78, 0x71, 0x22, 3, 0x04, 0x40, 0x03, 0x40]);
+    b.extend_from_slice(&[0x20, 0, 0x20, 2, 0x6A, 0x42, 0x00, 0x37, 0x00, 0x00]);
+    b.extend_from_slice(&[0x20, 2, 0x41, 0x08, 0x6A, 0x22, 2, 0x20, 3, 0x49]);
+    b.extend_from_slice(&[0x0D, 0x00, 0x0B, 0x0B]);
+    // if off < len { loop i32.store8 0 }
+    b.extend_from_slice(&[0x20, 2, 0x20, 1, 0x49, 0x04, 0x40, 0x03, 0x40]);
+    b.extend_from_slice(&[0x20, 0, 0x20, 2, 0x6A, 0x41, 0x00, 0x3A, 0x00, 0x00]);
+    b.extend_from_slice(&[0x20, 2, 0x41, 0x01, 0x6A, 0x22, 2, 0x20, 1, 0x49]);
+    b.extend_from_slice(&[0x0D, 0x00, 0x0B, 0x0B, 0x0B]);
+    b
+}
+
+fn synthesize_memcpy_body() -> Vec<u8> {
+    let mut b = Vec::with_capacity(56);
+    // 1 local declaration group: 2 x i32 (3=off, 4=words_end).
+    write_uleb128(&mut b, 1);
+    write_uleb128(&mut b, 2);
+    b.push(ValType::I32.byte());
+    // words_end = len & -8; if words_end != 0 { loop i64 copy }
+    b.extend_from_slice(&[0x20, 2, 0x41, 0x78, 0x71, 0x22, 4, 0x04, 0x40, 0x03, 0x40]);
+    b.extend_from_slice(&[0x20, 0, 0x20, 3, 0x6A, 0x20, 1, 0x20, 3, 0x6A]);
+    b.extend_from_slice(&[0x29, 0x00, 0x00, 0x37, 0x00, 0x00]);
+    b.extend_from_slice(&[0x20, 3, 0x41, 0x08, 0x6A, 0x22, 3, 0x20, 4, 0x49]);
+    b.extend_from_slice(&[0x0D, 0x00, 0x0B, 0x0B]);
+    // if off < len { loop byte copy }
+    b.extend_from_slice(&[0x20, 3, 0x20, 2, 0x49, 0x04, 0x40, 0x03, 0x40]);
+    b.extend_from_slice(&[0x20, 0, 0x20, 3, 0x6A, 0x20, 1, 0x20, 3, 0x6A]);
+    b.extend_from_slice(&[0x2D, 0x00, 0x00, 0x3A, 0x00, 0x00]);
+    b.extend_from_slice(&[0x20, 3, 0x41, 0x01, 0x6A, 0x22, 3, 0x20, 2, 0x49]);
+    b.extend_from_slice(&[0x0D, 0x00, 0x0B, 0x0B, 0x0B]);
+    b
+}
+
+fn synthesize_memfill_i32_body() -> Vec<u8> {
+    let mut b = Vec::with_capacity(32);
+    // 1 local declaration group: 1 x i32 (3=off).
+    write_uleb128(&mut b, 1);
+    write_uleb128(&mut b, 1);
+    b.push(ValType::I32.byte());
+    // if bytes != 0 { loop i32.store val }
+    b.extend_from_slice(&[0x20, 2, 0x04, 0x40, 0x03, 0x40]);
+    b.extend_from_slice(&[0x20, 0, 0x20, 3, 0x6A, 0x20, 1, 0x36, 0x00, 0x00]);
+    b.extend_from_slice(&[0x20, 3, 0x41, 0x04, 0x6A, 0x22, 3, 0x20, 2, 0x49]);
+    b.extend_from_slice(&[0x0D, 0x00, 0x0B, 0x0B, 0x0B]);
+    b
+}
+
+fn synthesize_shift_body(op: BinOp, signed: bool, bits: u8) -> Vec<u8> {
+    let mut b = Vec::with_capacity(20);
+    write_uleb128(&mut b, 0); // 0 local declaration groups
+    // if (u64)b >= bits { unreachable }
+    b.extend_from_slice(&[0x20, 1, 0x42]);
+    write_sleb128_i64(&mut b, i64::from(bits));
+    b.extend_from_slice(&[0x5A, 0x04, 0x40, 0x00, 0x0B]);
+    b.extend_from_slice(&[0x20, 0, 0x20, 1]);
+    b.push(match (op, signed) {
+        (BinOp::Shl, _) => 0x86,
+        (_, true) => 0x87,
+        _ => 0x88,
+    });
+    b.push(0x0B); // end
+    b
 }
 
 /// Body of a checked array-address helper `(base, idx, len[, stride]) -> base + offset`.
@@ -2051,38 +2146,17 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
     }
 
     fn emit_memcpy(&mut self, dst_local: u32, src_local: u32, bytes: usize) {
-        let mut off = 0usize;
-        if bytes >= 64 {
-            let words_end = (bytes / 8) * 8;
-            let idx_l = self.alloc_temp(ValType::I32);
-            self.emit_i32_const(0);
-            self.emit_local_set(idx_l);
-            self.code.push(0x03); // loop
-            self.code.push(0x40); // void
+        if bytes >= 16
+            && let Ok(len_i32) = i32::try_from(bytes)
+        {
             self.emit_local_get(dst_local);
-            self.emit_local_get(idx_l);
-            self.code.push(0x6A); // i32.add
             self.emit_local_get(src_local);
-            self.emit_local_get(idx_l);
-            self.code.push(0x6A); // i32.add
-            self.code.push(0x29); // i64.load
-            write_uleb128(&mut self.code, 0);
-            write_uleb128(&mut self.code, 0);
-            self.code.push(0x37); // i64.store
-            write_uleb128(&mut self.code, 0);
-            write_uleb128(&mut self.code, 0);
-            self.emit_local_get(idx_l);
-            self.emit_i32_const(8);
-            self.code.push(0x6A); // i32.add
-            self.emit_local_tee(idx_l);
-            self.emit_i32_const(i32::try_from(words_end).unwrap_or(0));
-            self.code.push(0x49); // i32.lt_u
-            self.code.push(0x0D); // br_if
-            self.code.push(0x00); // depth 0
-            self.code.push(0x0B); // end
-            self.free_temp(ValType::I32, idx_l);
-            off = words_end;
+            self.emit_i32_const(len_i32);
+            let h = self.mod_ctx.register_helper(WasmHelper::MemCpy);
+            self.emit_call(h);
+            return;
         }
+        let mut off = 0usize;
         while off + 8 <= bytes {
             self.emit_local_get(dst_local);
             self.emit_local_get(src_local);
@@ -2119,33 +2193,16 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
     }
 
     fn emit_memzero(&mut self, dst_local: u32, bytes: usize) {
-        let mut off = 0usize;
-        if bytes >= 64 {
-            let words_end = (bytes / 8) * 8;
-            let idx_l = self.alloc_temp(ValType::I32);
-            self.emit_i32_const(0);
-            self.emit_local_set(idx_l);
-            self.code.push(0x03); // loop
-            self.code.push(0x40); // void
+        if bytes >= 16
+            && let Ok(len_i32) = i32::try_from(bytes)
+        {
             self.emit_local_get(dst_local);
-            self.emit_local_get(idx_l);
-            self.code.push(0x6A); // i32.add
-            self.emit_i64_const(0);
-            self.code.push(0x37); // i64.store
-            write_uleb128(&mut self.code, 0);
-            write_uleb128(&mut self.code, 0);
-            self.emit_local_get(idx_l);
-            self.emit_i32_const(8);
-            self.code.push(0x6A); // i32.add
-            self.emit_local_tee(idx_l);
-            self.emit_i32_const(i32::try_from(words_end).unwrap_or(0));
-            self.code.push(0x49); // i32.lt_u
-            self.code.push(0x0D); // br_if
-            self.code.push(0x00); // depth 0
-            self.code.push(0x0B); // end
-            self.free_temp(ValType::I32, idx_l);
-            off = words_end;
+            self.emit_i32_const(len_i32);
+            let h = self.mod_ctx.register_helper(WasmHelper::MemZero);
+            self.emit_call(h);
+            return;
         }
+        let mut off = 0usize;
         while off + 8 <= bytes {
             self.emit_local_get(dst_local);
             self.emit_i64_const(0);
@@ -3615,6 +3672,25 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 return self.emit_binop_values(op, &lty, &rty);
             }
         }
+        if matches!(op, BinOp::Shl | BinOp::Shr) && !is_float_ty(&lty) {
+            let signed = is_signed_int_ty(&lty);
+            let bits = shift_bit_width(&lty);
+            self.emit_widen_to_i64(&lty);
+            if let Expr::Int(cnt, _) = rhs
+                && *cnt < u64::from(bits)
+            {
+                self.emit_i64_const(*cnt as i64);
+                self.code.push(shift_opcode(op, &lty));
+                return IrTy::U64;
+            }
+            let rty = self.lower_expr(rhs);
+            self.emit_widen_to_i64(&rty);
+            let h = self
+                .mod_ctx
+                .register_helper(WasmHelper::Shift(op, signed, bits));
+            self.emit_call(h);
+            return IrTy::U64;
+        }
         if !matches!(op, BinOp::Shl | BinOp::Shr)
             && !is_float_ty(&lty)
             && !is_float_ty(&self.infer_expr_ty(rhs))
@@ -3769,18 +3845,12 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 }
                 BinOp::Shl | BinOp::Shr => {
                     self.emit_widen_to_i64(rhs_ty);
-                    let r64 = self.alloc_temp(ValType::I64);
-                    self.emit_local_tee(r64);
-                    // Trap on shift count >= lhs bit width matching C11 srx_sn_shl_u64/srx_sn_shr_u64.
-                    self.emit_i64_const(i64::from(shift_bit_width(lhs_ty)));
-                    self.code.push(0x5A); // i64.ge_u
-                    self.code.push(0x04); // if void
-                    self.code.push(0x40);
-                    self.code.push(0x00); // unreachable
-                    self.code.push(0x0B); // end
-                    self.emit_local_get(r64);
-                    self.free_temp(ValType::I64, r64);
-                    self.code.push(shift_opcode(op, lhs_ty));
+                    let h = self.mod_ctx.register_helper(WasmHelper::Shift(
+                        op,
+                        is_signed_int_ty(lhs_ty),
+                        shift_bit_width(lhs_ty),
+                    ));
+                    self.emit_call(h);
                     return IrTy::U64;
                 }
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
@@ -3892,22 +3962,16 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                 IrTy::U64
             }
             BinOp::Shl | BinOp::Shr => {
-                let r64 = self.alloc_temp(ValType::I64);
-                self.emit_local_get(rhs_l);
-                self.emit_widen_to_i64(rhs_ty);
-                self.emit_local_tee(r64);
-                // Trap on shift count >= lhs bit width matching C11 srx_sn_shl_u64/srx_sn_shr_u64.
-                self.emit_i64_const(i64::from(shift_bit_width(lhs_ty)));
-                self.code.push(0x5A); // i64.ge_u
-                self.code.push(0x04); // if void
-                self.code.push(0x40);
-                self.code.push(0x00); // unreachable
-                self.code.push(0x0B); // end
                 self.emit_local_get(lhs_l);
                 self.emit_widen_to_i64(lhs_ty);
-                self.emit_local_get(r64);
-                self.free_temp(ValType::I64, r64);
-                self.code.push(shift_opcode(op, lhs_ty));
+                self.emit_local_get(rhs_l);
+                self.emit_widen_to_i64(rhs_ty);
+                let h = self.mod_ctx.register_helper(WasmHelper::Shift(
+                    op,
+                    is_signed_int_ty(lhs_ty),
+                    shift_bit_width(lhs_ty),
+                ));
+                self.emit_call(h);
                 IrTy::U64
             }
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
@@ -4451,6 +4515,21 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     return arr_ty;
                 };
                 let addr = self.alloc_stack_addr(&arr_ty);
+                if !matches!(value.as_ref(), Expr::Int(0, _) | Expr::Bool(false, _))
+                    && !self.mod_ctx.is_composite(&elem_ty)
+                    && self.mod_ctx.val_type(&elem_ty) == Some(ValType::I32)
+                    && elem_sz == 4
+                    && *len >= 4
+                {
+                    self.emit_local_get(addr);
+                    let vty = self.lower_expr_expected(value, Some(&elem_ty));
+                    self.emit_coerce(&vty, &elem_ty);
+                    self.emit_i32_const(arr_sz_i32);
+                    let h = self.mod_ctx.register_helper(WasmHelper::MemFillI32);
+                    self.emit_call(h);
+                    self.emit_local_get(addr);
+                    return arr_ty;
+                }
                 self.emit_memzero(addr, arr_sz);
                 if !matches!(value.as_ref(), Expr::Int(0, _) | Expr::Bool(false, _)) {
                     let vty = self.lower_expr_expected(value, Some(&elem_ty));
