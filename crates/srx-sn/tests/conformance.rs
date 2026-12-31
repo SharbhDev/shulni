@@ -11014,3 +11014,176 @@ int main(void) {
     }
     Ok(())
 }
+
+/// Structs containing tagged enums/interfaces, forward-declared structs,
+/// private tagged enums, and self-referential `Handle<Self>` fields must get
+/// exact topological layouts in `ir.rs` and dependency-ordered C11 typedefs in
+/// `c11.rs` (no fallback `(8, 8)` layout or `unknown type name` errors).
+#[test]
+fn struct_with_tagged_enum_and_forward_types_has_exact_layout_in_c11_and_wasm() -> Result<(), String>
+{
+    let sn_src = "\
+pub struct Holder {
+    slot: Slot,
+    tail: U32,
+}
+
+pub struct Outer {
+    inner: Inner,
+    tag: U32,
+}
+
+pub struct Inner {
+    x: U32,
+    y: U32,
+    z: U32,
+}
+
+pub struct Cell {
+    v: U32,
+}
+
+pub struct Pair {
+    a: U32,
+    b: U32,
+}
+
+pub interface Slot {
+    fn get(self: &Self) -> U32 ! {}
+    fn set(self: &mut Self, v: U32) -> Unit ! {}
+}
+
+impl Slot for Cell {
+    fn get(self: &Cell) -> U32 ! {} {
+        self.v
+    }
+    fn set(self: &mut Cell, v: U32) -> Unit ! {} {
+        self.v = v
+    }
+}
+
+impl Slot for Pair {
+    fn get(self: &Pair) -> U32 ! {} {
+        self.a + self.b
+    }
+    fn set(self: &mut Pair, v: U32) -> Unit ! {} {
+        self.a = v
+        self.b = 1
+    }
+}
+
+enum PrivMsg {
+    Small(U32),
+    Big(Inner),
+}
+
+struct Envelope {
+    msg: PrivMsg,
+    tail: U32,
+}
+
+pub struct Node {
+    val: U32,
+    next: Handle<Node>,
+}
+
+pub fn run() -> U32 ! {} {
+    let h: Holder = Holder { slot: Slot::Pair(Pair { a: 3, b: 4 }), tail: 9 }
+    h.slot.set(10)
+    let o: Outer = Outer { inner: Inner { x: 1, y: 2, z: 3 }, tag: 7 }
+    let e: Envelope = Envelope { msg: PrivMsg::Big(Inner { x: 4, y: 5, z: 6 }), tail: 8 }
+    let ev: U32 = match e.msg {
+        Big(ins) => ins.x + ins.y + ins.z,
+        Small(v) => v,
+    }
+    let n: Node = Node { val: 2, next: Handle::<Node>::new(0, 0) }
+    h.slot.get() * 100000 + h.tail * 10000 + (o.inner.x + o.inner.y + o.inner.z) * 1000 + o.tag * 100 + ev * 10 + e.tail + n.val
+}
+";
+    let ir = check_source("topo_layout.sn", sn_src).map_err(|e| format!("{e:?}"))?;
+    let slot = ir
+        .enums
+        .iter()
+        .find(|e| e.name == "Slot")
+        .ok_or_else(|| "missing Slot enum".to_owned())?;
+    assert_eq!(slot.size, 12);
+    assert_eq!(slot.align, 4);
+    let holder = ir
+        .structs
+        .iter()
+        .find(|s| s.name == "Holder")
+        .ok_or_else(|| "missing Holder struct".to_owned())?;
+    assert_eq!(holder.size, 16);
+    assert_eq!(holder.fields[1].offset, 12);
+    let outer = ir
+        .structs
+        .iter()
+        .find(|s| s.name == "Outer")
+        .ok_or_else(|| "missing Outer struct".to_owned())?;
+    assert_eq!(outer.size, 16);
+    assert_eq!(outer.fields[1].offset, 12);
+    let env = ir
+        .structs
+        .iter()
+        .find(|s| s.name == "Envelope")
+        .ok_or_else(|| "missing Envelope struct".to_owned())?;
+    assert_eq!(env.size, 20);
+    assert_eq!(env.fields[1].offset, 16);
+    let node = ir
+        .structs
+        .iter()
+        .find(|s| s.name == "Node")
+        .ok_or_else(|| "missing Node struct".to_owned())?;
+    assert_eq!(node.size, 16);
+    assert_eq!(node.fields[1].offset, 8);
+
+    // h.slot.get()=11, h.tail=9, o.inner sum=6, o.tag=7, ev=15, e.tail=8, n.val=2
+    // 11*100000 + 9*10000 + 6*1000 + 7*100 + 15*10 + 8 + 2 = 1196860
+    let driver_c = r#"
+#include <stdio.h>
+#include "topo_layout.h"
+
+int main(void) {
+    printf("%u\n", (unsigned)sn_run());
+    return 0;
+}
+"#;
+    let run = compile_link_and_run_c11("topo_layout", sn_src, driver_c)?;
+    assert!(
+        run.status.success(),
+        "topo_layout failed ({:?}): {}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "1196860");
+
+    if Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let w_art = srx_sn::wasm::emit_wasm(&ir, "topo_layout").map_err(|e| format!("{e:?}"))?;
+        let dir = temp_dir("topo_layout_wasm");
+        let wasm_path = dir.join("topo_layout.wasm");
+        fs::write(&wasm_path, &w_art.wasm_bytes).map_err(|e| e.to_string())?;
+        let js = format!(
+            "const fs = require('fs');\n\
+             const bytes = fs.readFileSync('{}');\n\
+             const inst = new WebAssembly.Instance(new WebAssembly.Module(bytes));\n\
+             const r = inst.exports.run();\n\
+             if (r !== 1196860) throw new Error('expected 1196860, got ' + r);\n",
+            wasm_path.to_string_lossy().replace('\\', "/")
+        );
+        let nr = Command::new("node")
+            .args(["-e", &js])
+            .output()
+            .map_err(|e| e.to_string())?;
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            nr.status.success(),
+            "WASM run failed: {}",
+            String::from_utf8_lossy(&nr.stderr)
+        );
+    }
+    Ok(())
+}

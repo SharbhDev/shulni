@@ -801,21 +801,21 @@ pub fn emit_c11_with_options(
         }
     }
     for s in &module.structs {
-        for field in &s.fields {
-            ensure_composite_typedef(&field.ty, &mod_ctx, &mut emitted_types, &mut header);
-        }
-        emit_struct_header(s, &mod_ctx, &mut header);
-        emitted_types.insert(format!("srx_{}_t", s.name));
+        ensure_composite_typedef(
+            &IrTy::Named(s.name.clone()),
+            &mod_ctx,
+            &mut emitted_types,
+            &mut header,
+        );
     }
     for en in &module.enums {
         if en.is_pub && en.has_payloads {
-            for v in &en.variants {
-                if let Some(pty) = &v.payload {
-                    ensure_composite_typedef(pty, &mod_ctx, &mut emitted_types, &mut header);
-                }
-            }
-            emit_tagged_enum_def(en, &mod_ctx, &mut header);
-            emitted_types.insert(format!("srx_{}_t", en.name));
+            ensure_composite_typedef(
+                &IrTy::Named(en.name.clone()),
+                &mod_ctx,
+                &mut emitted_types,
+                &mut header,
+            );
         }
     }
     for ex in &module.externs {
@@ -881,13 +881,12 @@ pub fn emit_c11_with_options(
     let mut c_typedefs = String::new();
     for en in &module.enums {
         if !en.is_pub && en.has_payloads {
-            for v in &en.variants {
-                if let Some(pty) = &v.payload {
-                    ensure_composite_typedef(pty, &mod_ctx, &mut emitted_types, &mut c_typedefs);
-                }
-            }
-            emit_tagged_enum_def(en, &mod_ctx, &mut c_typedefs);
-            emitted_types.insert(format!("srx_{}_t", en.name));
+            ensure_composite_typedef(
+                &IrTy::Named(en.name.clone()),
+                &mod_ctx,
+                &mut emitted_types,
+                &mut c_typedefs,
+            );
         }
     }
     for ex in &module.externs {
@@ -1742,12 +1741,53 @@ fn ensure_composite_typedef(
     emitted: &mut BTreeSet<String>,
     out: &mut String,
 ) {
+    let mut visiting = BTreeSet::new();
+    ensure_composite_typedef_inner(ty, mod_ctx, emitted, &mut visiting, out);
+}
+
+fn ensure_composite_typedef_inner(
+    ty: &IrTy,
+    mod_ctx: &ModuleCtx<'_>,
+    emitted: &mut BTreeSet<String>,
+    visiting: &mut BTreeSet<String>,
+    out: &mut String,
+) {
     match ty {
-        IrTy::Ref { inner, .. } | IrTy::Handle(inner) => {
-            ensure_composite_typedef(inner, mod_ctx, emitted, out);
+        IrTy::Handle(_) => {}
+        IrTy::Ref { inner, .. } => {
+            ensure_composite_typedef_inner(inner, mod_ctx, emitted, visiting, out);
+        }
+        IrTy::Named(n) => {
+            if !mod_ctx.structs.contains_key(n.as_str())
+                && !mod_ctx.tagged_enums.contains_key(n.as_str())
+            {
+                return;
+            }
+            let cname = format!("srx_{n}_t");
+            if emitted.contains(&cname) || !visiting.insert(n.clone()) {
+                return;
+            }
+            if let Some(s) = mod_ctx.structs.get(n.as_str()) {
+                for field in &s.fields {
+                    ensure_composite_typedef_inner(&field.ty, mod_ctx, emitted, visiting, out);
+                }
+                if emitted.insert(cname) {
+                    emit_struct_header(s, mod_ctx, out);
+                }
+            } else if let Some(en) = mod_ctx.tagged_enums.get(n.as_str()) {
+                for v in &en.variants {
+                    if let Some(pty) = &v.payload {
+                        ensure_composite_typedef_inner(pty, mod_ctx, emitted, visiting, out);
+                    }
+                }
+                if emitted.insert(cname) {
+                    emit_tagged_enum_def(en, mod_ctx, out);
+                }
+            }
+            visiting.remove(n.as_str());
         }
         IrTy::Array(inner, len) => {
-            ensure_composite_typedef(inner, mod_ctx, emitted, out);
+            ensure_composite_typedef_inner(inner, mod_ctx, emitted, visiting, out);
             let cname = c_type_name(ty, mod_ctx);
             if !emitted.insert(cname.clone()) {
                 return;
@@ -1769,7 +1809,7 @@ fn ensure_composite_typedef(
             let _ = writeln!(out);
         }
         IrTy::Option(inner) => {
-            ensure_composite_typedef(inner, mod_ctx, emitted, out);
+            ensure_composite_typedef_inner(inner, mod_ctx, emitted, visiting, out);
             let cname = c_type_name(ty, mod_ctx);
             if !emitted.insert(cname.clone()) {
                 return;
@@ -1790,8 +1830,8 @@ fn ensure_composite_typedef(
             let _ = writeln!(out);
         }
         IrTy::Result(ok, err) => {
-            ensure_composite_typedef(ok, mod_ctx, emitted, out);
-            ensure_composite_typedef(err, mod_ctx, emitted, out);
+            ensure_composite_typedef_inner(ok, mod_ctx, emitted, visiting, out);
+            ensure_composite_typedef_inner(err, mod_ctx, emitted, visiting, out);
             let cname = c_type_name(ty, mod_ctx);
             if !emitted.insert(cname.clone()) {
                 return;

@@ -1262,11 +1262,29 @@ pub(crate) fn lower_and_check_cow(
         })
         .collect();
 
-    let mut structs = Vec::new();
+    fn collect_value_type_deps(ty: &IrTy, out: &mut Vec<String>) {
+        match ty {
+            IrTy::Named(n) => out.push(n.clone()),
+            IrTy::Array(inner, _) | IrTy::Option(inner) => collect_value_type_deps(inner, out),
+            IrTy::Result(ok, err) => {
+                collect_value_type_deps(ok, out);
+                collect_value_type_deps(err, out);
+            }
+            IrTy::Handle(_) | IrTy::Ref { .. } => {}
+            _ => {}
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum CompositeDecl {
+        Struct(usize),
+        TaggedEnum(usize),
+    }
+
+    // Pass 1: validate and convert struct fields and tagged-enum payloads in declaration order.
+    let mut struct_fields_ir: Vec<Vec<(String, IrTy)>> = Vec::with_capacity(module.structs.len());
     for s in &module.structs {
-        let mut offset = 0usize;
-        let mut max_align = 1usize;
-        let mut fields = Vec::new();
+        let mut fields_ir = Vec::with_capacity(s.fields.len());
         for f in &s.fields {
             check_ty_known(
                 &f.ty,
@@ -1313,69 +1331,19 @@ pub(crate) fn lower_and_check_cow(
                     FixKind::Mechanical,
                 ));
             }
-            let ir_ty = IrTy::from_surface(&f.ty);
-            let (size, align) = ir_ty.layout_of(&type_layouts);
-            max_align = max_align.max(align);
-            offset = align_up(offset, align);
-            fields.push(StructFieldIr {
-                name: f.name.clone(),
-                ty: ir_ty,
-                offset,
-            });
-            offset += size;
+            fields_ir.push((f.name.clone(), IrTy::from_surface(&f.ty)));
         }
-        offset = align_up(offset, max_align);
-        let final_size = offset.max(1);
-        if profile.is_mcu() && is_monomorphized_inline_container_name(&s.name) {
-            let payload_bytes = fields
-                .iter()
-                .find(|f| f.name == "data" && matches!(f.ty, IrTy::Array(_, _)))
-                .map(|f| f.ty.layout_of(&type_layouts).0)
-                .unwrap_or(final_size);
-            if payload_bytes > MCU_INLINE_MAX_BYTES {
-                errs.push(make_diag(
-                    crate::catalog::DIAG_MCU_INLINE_CAP,
-                    &module.file,
-                    s.span,
-                    &s.name,
-                    format!(
-                        "Inline container '{}' payload is {payload_bytes} B > RP2350 max {MCU_INLINE_MAX_BYTES} B.",
-                        s.name
-                    ),
-                    FixKind::SplitRequired,
-                ));
-            } else if payload_bytes > MCU_INLINE_WARN_BYTES {
-                warnings.push(make_diag(
-                    crate::catalog::DIAG_MCU_INLINE_WARN,
-                    &module.file,
-                    s.span,
-                    &s.name,
-                    format!(
-                        "Inline container '{}' payload is {payload_bytes} B (> {MCU_INLINE_WARN_BYTES} B RP2350 advisory threshold).",
-                        s.name
-                    ),
-                    FixKind::SplitRequired,
-                ));
-            }
-        }
-        type_layouts.insert(s.name.clone(), (final_size, max_align));
-        structs.push(StructIr {
-            is_pub: s.is_pub,
-            name: s.name.clone(),
-            fields,
-            size: final_size,
-            align: max_align,
-        });
+        struct_fields_ir.push(fields_ir);
     }
 
-    // Lower tagged enums (enums carrying at least one payload variant) after structs so struct payloads resolve cleanly.
+    let mut tagged_enum_variants_ir: Vec<Option<Vec<EnumVariantIr>>> =
+        Vec::with_capacity(module.enums.len());
     for en in &module.enums {
         if en.variants.iter().all(|v| v.payload.is_none()) {
+            tagged_enum_variants_ir.push(None);
             continue;
         }
-        let mut variants = Vec::new();
-        let mut u_size = 0usize;
-        let mut u_align = 1usize;
+        let mut variants = Vec::with_capacity(en.variants.len());
         for v in &en.variants {
             let payload_ir = v.payload.as_ref().map(|pty| {
                 check_ty_known(
@@ -1423,36 +1391,221 @@ pub(crate) fn lower_and_check_cow(
                         FixKind::Mechanical,
                     ));
                 }
-                let ir_ty = IrTy::from_surface(pty);
-                if !matches!(ir_ty, IrTy::Unit) {
-                    let (sz, al) = ir_ty.layout_of(&type_layouts);
-                    u_size = u_size.max(sz);
-                    u_align = u_align.max(al);
-                }
-                ir_ty
+                IrTy::from_surface(pty)
             });
             variants.push(EnumVariantIr {
                 name: v.name.clone(),
                 payload: payload_ir,
             });
         }
-        let struct_align = u_align.max(4);
-        let data_offset = align_up(4, u_align);
-        let size = if u_size == 0 {
-            4
-        } else {
-            align_up(data_offset.saturating_add(u_size), struct_align)
+        tagged_enum_variants_ir.push(Some(variants));
+    }
+
+    // Pass 2: deterministic DFS post-order topological sort across structs and tagged enums.
+    let mut decl_by_name: BTreeMap<&str, CompositeDecl> = BTreeMap::new();
+    for (idx, s) in module.structs.iter().enumerate() {
+        decl_by_name
+            .entry(s.name.as_str())
+            .or_insert(CompositeDecl::Struct(idx));
+    }
+    for (idx, en) in module.enums.iter().enumerate() {
+        if tagged_enum_variants_ir[idx].is_some() {
+            decl_by_name
+                .entry(en.name.as_str())
+                .or_insert(CompositeDecl::TaggedEnum(idx));
+        }
+    }
+
+    fn topo_visit<'a>(
+        name: &'a str,
+        decl_by_name: &BTreeMap<&'a str, CompositeDecl>,
+        struct_fields_ir: &[Vec<(String, IrTy)>],
+        tagged_enum_variants_ir: &[Option<Vec<EnumVariantIr>>],
+        visited: &mut BTreeSet<&'a str>,
+        visiting: &mut BTreeSet<&'a str>,
+        order: &mut Vec<CompositeDecl>,
+    ) {
+        let Some(&decl) = decl_by_name.get(name) else {
+            return;
         };
-        type_layouts.insert(en.name.clone(), (size, struct_align));
-        enums.push(EnumIr {
-            is_pub: en.is_pub,
-            name: en.name.clone(),
-            variants,
-            has_payloads: true,
-            size,
-            align: struct_align,
-            data_offset,
-        });
+        if visited.contains(name) || !visiting.insert(name) {
+            return;
+        }
+        let mut deps = Vec::new();
+        match decl {
+            CompositeDecl::Struct(idx) => {
+                for (_, ir_ty) in &struct_fields_ir[idx] {
+                    collect_value_type_deps(ir_ty, &mut deps);
+                }
+            }
+            CompositeDecl::TaggedEnum(idx) => {
+                if let Some(variants) = &tagged_enum_variants_ir[idx] {
+                    for v in variants {
+                        if let Some(ir_ty) = &v.payload {
+                            collect_value_type_deps(ir_ty, &mut deps);
+                        }
+                    }
+                }
+            }
+        }
+        for dep in deps {
+            if let Some((&key, _)) = decl_by_name.get_key_value(dep.as_str()) {
+                topo_visit(
+                    key,
+                    decl_by_name,
+                    struct_fields_ir,
+                    tagged_enum_variants_ir,
+                    visited,
+                    visiting,
+                    order,
+                );
+            }
+        }
+        visiting.remove(name);
+        visited.insert(name);
+        order.push(decl);
+    }
+
+    let mut visited: BTreeSet<&str> = BTreeSet::new();
+    let mut visiting: BTreeSet<&str> = BTreeSet::new();
+    let mut topo_order: Vec<CompositeDecl> = Vec::new();
+    for s in &module.structs {
+        topo_visit(
+            s.name.as_str(),
+            &decl_by_name,
+            &struct_fields_ir,
+            &tagged_enum_variants_ir,
+            &mut visited,
+            &mut visiting,
+            &mut topo_order,
+        );
+    }
+    for (idx, en) in module.enums.iter().enumerate() {
+        if tagged_enum_variants_ir[idx].is_some() {
+            topo_visit(
+                en.name.as_str(),
+                &decl_by_name,
+                &struct_fields_ir,
+                &tagged_enum_variants_ir,
+                &mut visited,
+                &mut visiting,
+                &mut topo_order,
+            );
+        }
+    }
+
+    // Pass 3: compute layouts in dependency order, then collect in original declaration order.
+    let mut struct_slots: Vec<Option<StructIr>> = vec![None; module.structs.len()];
+    let mut tagged_enum_slots: Vec<Option<EnumIr>> = vec![None; module.enums.len()];
+    for decl in topo_order {
+        match decl {
+            CompositeDecl::Struct(idx) => {
+                let s = &module.structs[idx];
+                let mut offset = 0usize;
+                let mut max_align = 1usize;
+                let mut fields = Vec::with_capacity(struct_fields_ir[idx].len());
+                for (fname, ir_ty) in &struct_fields_ir[idx] {
+                    let (size, align) = ir_ty.layout_of(&type_layouts);
+                    max_align = max_align.max(align);
+                    offset = align_up(offset, align);
+                    fields.push(StructFieldIr {
+                        name: fname.clone(),
+                        ty: ir_ty.clone(),
+                        offset,
+                    });
+                    offset += size;
+                }
+                offset = align_up(offset, max_align);
+                let final_size = offset.max(1);
+                type_layouts.insert(s.name.clone(), (final_size, max_align));
+                struct_slots[idx] = Some(StructIr {
+                    is_pub: s.is_pub,
+                    name: s.name.clone(),
+                    fields,
+                    size: final_size,
+                    align: max_align,
+                });
+            }
+            CompositeDecl::TaggedEnum(idx) => {
+                let en = &module.enums[idx];
+                let Some(variants) = tagged_enum_variants_ir[idx].take() else {
+                    continue;
+                };
+                let mut u_size = 0usize;
+                let mut u_align = 1usize;
+                for v in &variants {
+                    if let Some(ir_ty) = &v.payload
+                        && !matches!(ir_ty, IrTy::Unit)
+                    {
+                        let (sz, al) = ir_ty.layout_of(&type_layouts);
+                        u_size = u_size.max(sz);
+                        u_align = u_align.max(al);
+                    }
+                }
+                let struct_align = u_align.max(4);
+                let data_offset = align_up(4, u_align);
+                let size = if u_size == 0 {
+                    4
+                } else {
+                    align_up(data_offset.saturating_add(u_size), struct_align)
+                };
+                type_layouts.insert(en.name.clone(), (size, struct_align));
+                tagged_enum_slots[idx] = Some(EnumIr {
+                    is_pub: en.is_pub,
+                    name: en.name.clone(),
+                    variants,
+                    has_payloads: true,
+                    size,
+                    align: struct_align,
+                    data_offset,
+                });
+            }
+        }
+    }
+
+    let mut structs = Vec::with_capacity(module.structs.len());
+    for (idx, s) in module.structs.iter().enumerate() {
+        let Some(st_ir) = struct_slots[idx].take() else {
+            continue;
+        };
+        if profile.is_mcu() && is_monomorphized_inline_container_name(&s.name) {
+            let payload_bytes = st_ir
+                .fields
+                .iter()
+                .find(|f| f.name == "data" && matches!(f.ty, IrTy::Array(_, _)))
+                .map(|f| f.ty.layout_of(&type_layouts).0)
+                .unwrap_or(st_ir.size);
+            if payload_bytes > MCU_INLINE_MAX_BYTES {
+                errs.push(make_diag(
+                    crate::catalog::DIAG_MCU_INLINE_CAP,
+                    &module.file,
+                    s.span,
+                    &s.name,
+                    format!(
+                        "Inline container '{}' payload is {payload_bytes} B > RP2350 max {MCU_INLINE_MAX_BYTES} B.",
+                        s.name
+                    ),
+                    FixKind::SplitRequired,
+                ));
+            } else if payload_bytes > MCU_INLINE_WARN_BYTES {
+                warnings.push(make_diag(
+                    crate::catalog::DIAG_MCU_INLINE_WARN,
+                    &module.file,
+                    s.span,
+                    &s.name,
+                    format!(
+                        "Inline container '{}' payload is {payload_bytes} B (> {MCU_INLINE_WARN_BYTES} B RP2350 advisory threshold).",
+                        s.name
+                    ),
+                    FixKind::SplitRequired,
+                ));
+            }
+        }
+        structs.push(st_ir);
+    }
+
+    for en_ir in tagged_enum_slots.into_iter().flatten() {
+        enums.push(en_ir);
     }
 
     let mut declared_map = BTreeMap::new();
