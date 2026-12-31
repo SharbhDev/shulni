@@ -1,0 +1,1 @@
+OK: bootstrap parity check passed (4 OS(es): linux,macos,windows, stage2b=94fe205424f67553d2a696072fe6a79c3b5630cb8ebcddc7be5f51534e96c02e, unscaled=bffa5dcfff625c70a008312d995d9562d3e05c366649dcc6a05ba7b8ae5a11f4).

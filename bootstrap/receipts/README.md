@@ -7,6 +7,7 @@
 
 The archive keeps verified G8 receipts by tested commit. The receipts do not close G8.
 
+* [ec748a88](./ec748a88e3adbe4e44e3849f7c98381efcf841f2/) — [CI run 52971503708](https://github.com/Tantrh/shulni/actions/runs/52971503708) on Linux x64, Intel macOS, and Windows x64.
 * [914a0715](./914a0715e0481488c98477502983a81caa47d076/) — [CI run 52559545766](https://github.com/Tantrh/shulni/actions/runs/52559545766) on Linux, macOS ARM64, and Windows.
 
 Required CI now uses Linux x64, Intel macOS, and Windows x64.
