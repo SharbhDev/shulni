@@ -160,10 +160,12 @@ fn validate_cli_path(label: &str, value: &str) -> Result<PathBuf, String> {
     for comp in path.components() {
         if let Component::Normal(os) = comp
             && let Some(seg) = os.to_str()
-            && (seg.contains(':')
-                || seg.ends_with('.')
-                || seg.ends_with(' ')
-                || is_windows_reserved_device_name(seg))
+            && seg.split(['/', '\\']).any(|sub| {
+                sub.contains(':')
+                    || sub.ends_with('.')
+                    || sub.ends_with(' ')
+                    || is_windows_reserved_device_name(sub)
+            })
         {
             return Err(format!(
                 "{label} contains an unsafe Windows device name, ADS colon, or trailing dot/space."
@@ -954,6 +956,11 @@ mod tests {
             "dir/out.",
             "dir/sub /leaf",
             " reg ",
+            r"dir\CON",
+            r"dir\COM0",
+            r"dir\out.\leaf",
+            r"dir\sub \leaf",
+            r"dir\out:ads",
         ] {
             assert!(parse_cli_args(&args(&["list", "--registry", bad])).is_err());
             assert!(

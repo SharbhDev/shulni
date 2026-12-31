@@ -174,10 +174,12 @@ fn validate_cli_path(raw: &str, label: &str) -> Result<PathBuf, String> {
     for comp in path.components() {
         if let std::path::Component::Normal(os) = comp
             && let Some(seg) = os.to_str()
-            && (seg.contains(':')
-                || seg.ends_with('.')
-                || seg.ends_with(' ')
-                || is_windows_reserved_device_name(seg))
+            && seg.split(['/', '\\']).any(|sub| {
+                sub.contains(':')
+                    || sub.ends_with('.')
+                    || sub.ends_with(' ')
+                    || is_windows_reserved_device_name(sub)
+            })
         {
             return Err(format!(
                 "{label} contains an unsafe Windows device name, ADS colon, or trailing dot/space"
@@ -1501,5 +1503,21 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn validate_cli_path_rejects_mixed_separator_reserved_and_ads_segments() {
+        for bad in [
+            r"dir\CON",
+            r"dir\COM0",
+            r"dir\out.\leaf",
+            r"dir\sub \leaf",
+            r"dir\out:ads",
+        ] {
+            assert!(
+                validate_cli_path(bad, "input").is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
     }
 }

@@ -121,10 +121,12 @@ fn validate_depot_arg(val: &str, flag: &str) -> Result<PathBuf, String> {
     for comp in path.components() {
         if let Component::Normal(os) = comp
             && let Some(seg) = os.to_str()
-            && (seg.contains(':')
-                || seg.ends_with('.')
-                || seg.ends_with(' ')
-                || is_windows_reserved_device_name(seg))
+            && seg.split(['/', '\\']).any(|sub| {
+                sub.contains(':')
+                    || sub.ends_with('.')
+                    || sub.ends_with(' ')
+                    || is_windows_reserved_device_name(sub)
+            })
         {
             return Err(format!(
                 "{flag} path contains an unsafe Windows device name, ADS colon, or trailing dot/space."
@@ -518,5 +520,21 @@ mod tests {
             validate_srx_sn_backend_env(Err(VarError::NotUnicode("x".into())), false),
             Err((2, _))
         ));
+    }
+
+    #[test]
+    fn validate_depot_arg_rejects_mixed_separator_reserved_and_ads_segments() {
+        for bad in [
+            r"dir\CON",
+            r"dir\COM0",
+            r"dir\out.\leaf",
+            r"dir\sub \leaf",
+            r"dir\out:ads",
+        ] {
+            assert!(
+                validate_depot_arg(bad, "--depot").is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
     }
 }

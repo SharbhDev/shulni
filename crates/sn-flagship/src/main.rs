@@ -562,9 +562,12 @@ fn is_windows_reserved_segment(seg: &str) -> bool {
             || stem.eq_ignore_ascii_case("AUX")
             || stem.eq_ignore_ascii_case("NUL");
     }
+    if stem.eq_ignore_ascii_case("CONIN$") || stem.eq_ignore_ascii_case("CONOUT$") {
+        return true;
+    }
     if bytes.len() == 4
         && let Some(&last) = bytes.get(3)
-        && (b'1'..=b'9').contains(&last)
+        && last.is_ascii_digit()
     {
         let prefix = &stem[..3];
         return prefix.eq_ignore_ascii_case("COM") || prefix.eq_ignore_ascii_case("LPT");
@@ -587,6 +590,7 @@ fn has_windows_reserved_component(path: &Path) -> bool {
 fn validate_out_path_arg(raw: &str) -> io::Result<()> {
     let path = Path::new(raw);
     if raw.trim().is_empty()
+        || raw != raw.trim()
         || raw.len() > MAX_CLI_ARG_BYTES
         || raw.starts_with('-')
         || raw.ends_with('/')
@@ -1260,6 +1264,28 @@ mod tests {
             assert!(
                 out.contains("[REDACTED:K-INV-12]") && !out.contains(leak),
                 "leaked {leak:?} in {out:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_out_path_arg_rejects_untrimmed_zero_ports_conin_and_mixed_separators() {
+        for bad in [
+            " out.c",
+            "out.c ",
+            "COM0",
+            "lpt0.txt",
+            "CONIN$",
+            "CONOUT$",
+            r"dir\COM0",
+            r"dir\CONIN$",
+            r"dir\out.\leaf",
+            r"dir\sub \leaf",
+            r"dir\out:ads",
+        ] {
+            assert!(
+                validate_out_path_arg(bad).is_err(),
+                "expected rejection for {bad:?}"
             );
         }
     }

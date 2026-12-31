@@ -520,6 +520,7 @@ pub fn validate_cli_path(label: &str, path: &Path) -> Result<(), SiteError> {
         )));
     }
     if s.trim().is_empty()
+        || s != s.trim()
         || s.chars()
             .any(|c| c == '\0' || c.is_control() || crate::is_bidi_or_invisible(c))
     {
@@ -529,10 +530,13 @@ pub fn validate_cli_path(label: &str, path: &Path) -> Result<(), SiteError> {
     }
     for comp in path.components() {
         if let std::path::Component::Normal(part) = comp
-            && part.to_str().is_some_and(is_windows_reserved_component)
+            && part.to_str().is_some_and(|seg| {
+                seg.split(['/', '\\'])
+                    .any(|sub| sub.contains(':') || is_windows_reserved_component(sub))
+            })
         {
             return Err(SiteError::CliUsage(format!(
-                "Invalid path for '{label}': contains reserved Windows device name or trailing dot/space."
+                "Invalid path for '{label}': contains reserved Windows device name, ADS colon, or trailing dot/space."
             )));
         }
     }
@@ -573,22 +577,28 @@ pub fn validate_origin(origin: &str) -> Result<(), SiteError> {
         .strip_prefix("https://")
         .or_else(|| origin.strip_prefix("http://"))
         .ok_or_else(|| {
-            SiteError::CliUsage(format!("Origin must use http:// or https://: '{origin}'."))
+            SiteError::CliUsage(format!(
+                "Origin must use http:// or https://: '{}'.",
+                sanitize_terminal_text(origin)
+            ))
         })?;
     if rest.is_empty() || rest.contains(['/', '?', '#', '@']) {
         return Err(SiteError::CliUsage(format!(
-            "Origin must contain only scheme and host authority: '{origin}'."
+            "Origin must contain only scheme and host authority: '{}'.",
+            sanitize_terminal_text(origin)
         )));
     }
     let (host, port_opt) = if let Some(after_open) = rest.strip_prefix('[') {
         let Some((ipv6, tail)) = after_open.split_once(']') else {
             return Err(SiteError::CliUsage(format!(
-                "Origin has unclosed IPv6 literal: '{origin}'."
+                "Origin has unclosed IPv6 literal: '{}'.",
+                sanitize_terminal_text(origin)
             )));
         };
         if ipv6.is_empty() || ipv6.parse::<std::net::Ipv6Addr>().is_err() {
             return Err(SiteError::CliUsage(format!(
-                "Origin has invalid IPv6 host: '{origin}'."
+                "Origin has invalid IPv6 host: '{}'.",
+                sanitize_terminal_text(origin)
             )));
         }
         let port = if tail.is_empty() {
@@ -597,7 +607,8 @@ pub fn validate_origin(origin: &str) -> Result<(), SiteError> {
             Some(p)
         } else {
             return Err(SiteError::CliUsage(format!(
-                "Origin has invalid authority suffix: '{origin}'."
+                "Origin has invalid authority suffix: '{}'.",
+                sanitize_terminal_text(origin)
             )));
         };
         (ipv6, port)
@@ -619,7 +630,8 @@ pub fn validate_origin(origin: &str) -> Result<(), SiteError> {
             }))
     {
         return Err(SiteError::CliUsage(format!(
-            "Origin has invalid hostname: '{origin}'."
+            "Origin has invalid hostname: '{}'.",
+            sanitize_terminal_text(origin)
         )));
     }
     if let Some(port_str) = port_opt {
@@ -628,17 +640,22 @@ pub fn validate_origin(origin: &str) -> Result<(), SiteError> {
             || !port_str.bytes().all(|b| b.is_ascii_digit())
         {
             return Err(SiteError::CliUsage(format!(
-                "Origin has invalid port '{port_str}': '{origin}'."
+                "Origin has invalid port '{}': '{}'.",
+                sanitize_terminal_text(port_str),
+                sanitize_terminal_text(origin)
             )));
         }
         let Ok(port) = port_str.parse::<u16>() else {
             return Err(SiteError::CliUsage(format!(
-                "Origin has invalid port '{port_str}': '{origin}'."
+                "Origin has invalid port '{}': '{}'.",
+                sanitize_terminal_text(port_str),
+                sanitize_terminal_text(origin)
             )));
         };
         if port == 0 {
             return Err(SiteError::CliUsage(format!(
-                "Origin port must be 1..=65535: '{origin}'."
+                "Origin port must be 1..=65535: '{}'.",
+                sanitize_terminal_text(origin)
             )));
         }
     }
@@ -1491,6 +1508,42 @@ mod tests {
             assert!(
                 out.contains("[REDACTED:K-INV-12]") && !out.contains(leak),
                 "leaked {leak:?} in {out:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_cli_path_mixed_separators_and_validate_origin_secret_scrubbing() {
+        for bad in [
+            " repo",
+            "repo ",
+            "dir/out:ads",
+            r"dir\CON",
+            r"dir\COM0",
+            r"dir\out.\leaf",
+            r"dir\sub \leaf",
+            r"dir\out:ads",
+        ] {
+            assert!(
+                validate_cli_path("--repo", Path::new(bad)).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+        assert!(validate_cli_path("--repo", Path::new(".")).is_ok());
+        assert!(validate_cli_path("--repo", Path::new("../repo")).is_ok());
+
+        for (bad_origin, leak) in [
+            ("https://user:ghp_secret123@example.com", "ghp_secret123"),
+            ("ftp://SRX-SECRET:leak999", "leak999"),
+            ("https://example.com:ghp_port123", "ghp_port123"),
+        ] {
+            let err = validate_origin(bad_origin)
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_default();
+            assert!(
+                err.contains("[REDACTED:K-INV-12]") && !err.contains(leak),
+                "validate_origin leaked {leak:?} in {err:?}"
             );
         }
     }

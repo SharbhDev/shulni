@@ -799,6 +799,7 @@ fn is_windows_reserved_device_name(seg: &str) -> bool {
 
 fn validate_out_path(val: &str) -> Result<PathBuf, String> {
     if val.trim().is_empty()
+        || val != val.trim()
         || val.len() > MAX_CLI_ARG_BYTES
         || val.starts_with('-')
         || val.ends_with('/')
@@ -816,10 +817,12 @@ fn validate_out_path(val: &str) -> Result<PathBuf, String> {
     for comp in path.components() {
         if let std::path::Component::Normal(os) = comp
             && let Some(seg) = os.to_str()
-            && (seg.contains(':')
-                || seg.ends_with('.')
-                || seg.ends_with(' ')
-                || is_windows_reserved_device_name(seg))
+            && seg.split(['/', '\\']).any(|sub| {
+                sub.contains(':')
+                    || sub.ends_with('.')
+                    || sub.ends_with(' ')
+                    || is_windows_reserved_device_name(sub)
+            })
         {
             return Err(
                 "--out path contains an unsafe Windows device name, ADS colon, or trailing dot/space."
@@ -1303,6 +1306,24 @@ mod tests {
             assert!(
                 out.contains("[REDACTED:K-INV-12]") && !out.contains(leak),
                 "leaked {leak:?} in {out:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_out_path_rejects_untrimmed_mixed_separator_reserved_and_ads() {
+        for bad in [
+            " out.c",
+            "out.c ",
+            r"dir\CON",
+            r"dir\COM0",
+            r"dir\out.\leaf",
+            r"dir\sub \leaf",
+            r"dir\out:ads",
+        ] {
+            assert!(
+                validate_out_path(bad).is_err(),
+                "expected rejection for {bad:?}"
             );
         }
     }
