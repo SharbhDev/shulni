@@ -2669,3 +2669,163 @@ pub fn check_composite_arr_zero(x: U64) -> U64 ! {} {
         ],
     )
 }
+
+#[test]
+fn g10_checked_index_helpers_preserve_traps_and_shrink_code() -> Result<(), String> {
+    let src = "\
+struct Item {
+    a: U64,
+    b: U64,
+    c: U64,
+}
+struct BoxArr {
+    b1: [U8; 8],
+    b2: [U16; 8],
+    b4: [U32; 8],
+    b8: [U64; 8],
+    items: [Item; 4],
+}
+pub fn rw_u32_idx(i: U32) -> U64 ! {} {
+    let box_a = BoxArr {
+        b1: [0; 8],
+        b2: [0; 8],
+        b4: [0; 8],
+        b8: [0; 8],
+        items: [Item { a: 10, b: 20, c: 30 }; 4],
+    }
+    box_a.b1[i] = 3
+    box_a.b2[i] = 500
+    box_a.b4[i] = 70000
+    box_a.b8[i] = 900000
+    box_a.b8[i] += 7
+    let k: U32 = i & 3
+    box_a.items[k] = Item { a: 11, b: 22, c: 33 }
+    let s: U64 = 0
+    s += box_a.b1[i]
+    s += box_a.b2[i]
+    s += box_a.b4[i]
+    s += box_a.b8[i]
+    s += box_a.items[k].c
+    let m: U32 = i & 7
+    s += box_a.b4[m]
+    s
+}
+pub fn rw_i64_idx(i: I64) -> U64 ! {} {
+    let b1: [U8; 8] = [1, 2, 3, 4, 5, 6, 7, 8]
+    let b2: [U16; 8] = [10, 20, 30, 40, 50, 60, 70, 80]
+    let b4: [U32; 8] = [100, 200, 300, 400, 500, 600, 700, 800]
+    let b8: [U64; 8] = [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000]
+    let items: [Item; 4] = [
+        Item { a: 1, b: 2, c: 3 },
+        Item { a: 4, b: 5, c: 6 },
+        Item { a: 7, b: 8, c: 9 },
+        Item { a: 10, b: 11, c: 12 },
+    ]
+    let s: U64 = 0
+    s += b1[i]
+    s += b2[i]
+    s += b4[i]
+    s += b8[i]
+    if i >= 0 && i < 4 {
+        s += items[i].b
+    }
+    s
+}
+pub fn item_u32_idx(i: U32) -> U64 ! {} {
+    let items: [Item; 4] = [
+        Item { a: 1, b: 2, c: 3 },
+        Item { a: 4, b: 5, c: 6 },
+        Item { a: 7, b: 8, c: 9 },
+        Item { a: 10, b: 11, c: 12 },
+    ]
+    items[i].a + items[i].c
+}
+pub fn item_i64_idx(i: I64) -> U64 ! {} {
+    let items: [Item; 4] = [
+        Item { a: 1, b: 2, c: 3 },
+        Item { a: 4, b: 5, c: 6 },
+        Item { a: 7, b: 8, c: 9 },
+        Item { a: 10, b: 11, c: 12 },
+    ]
+    items[i].b
+}
+pub fn dense_idx_reads(i: U32) -> U64 ! {} {
+    let xs: [U64; 16] = [1; 16]
+    let s: U64 = 0
+    s += xs[i]
+    s += xs[i]
+    s += xs[i]
+    s += xs[i]
+    s += xs[i]
+    s += xs[i]
+    s += xs[i]
+    s += xs[i]
+    s += xs[i]
+    s += xs[i]
+    s += xs[i]
+    s += xs[i]
+    s
+}
+";
+    let ir = check_source("idx_helpers.sn", src).map_err(|e| format!("{e:?}"))?;
+    let w_art = wasm::emit_wasm(&ir, "idx_helpers").map_err(|e| format!("{e:?}"))?;
+    validate_wasm_framing(&w_art.wasm_bytes)?;
+    assert!(
+        w_art.wasm_bytes.len() < 3600,
+        "expected compact shared-helper wasm (< 3600 B), got {} B",
+        w_art.wasm_bytes.len()
+    );
+    if !has_node() {
+        return Ok(());
+    }
+    assert_c11_wasm_results(
+        "idx_helpers_ok",
+        src,
+        &[
+            ("rw_u32_idx", "5u", "5", 1_040_543, true),
+            ("rw_i64_idx", "2ll", "2n", 3341, true),
+            ("item_u32_idx", "3u", "3", 22, true),
+            ("item_i64_idx", "1ll", "1n", 5, true),
+            ("dense_idx_reads", "7u", "7", 12, true),
+        ],
+    )?;
+
+    let tmp = TempDir::new("idx_helpers_trap")?;
+    let abi_dir = tmp.path.join("abi");
+    let out_dir = tmp.path.join("out");
+    let c_art = c11::emit_c11(&ir, "idx_helpers").map_err(|e| format!("{e:?}"))?;
+    c11::write_artifacts(&c_art, &out_dir, &abi_dir, "idx_helpers")?;
+    wasm::write_wasm_artifacts(&w_art, &out_dir, "idx_helpers")?;
+    let wasm_path = out_dir.join("idx_helpers.wasm");
+    let c_path = out_dir.join("idx_helpers.c");
+
+    let trap_cases: &[(&str, &str, &str, &str)] = &[
+        ("u32_eq_len", "rw_u32_idx", "8u", "8"),
+        ("u32_gt_len", "rw_u32_idx", "99u", "99"),
+        ("i64_eq_len", "rw_i64_idx", "8ll", "8n"),
+        ("i64_neg", "rw_i64_idx", "-1ll", "-1n"),
+        ("item_u32_oob", "item_u32_idx", "4u", "4"),
+        ("item_i64_oob", "item_i64_idx", "4ll", "4n"),
+        ("item_i64_neg", "item_i64_idx", "-1ll", "-1n"),
+    ];
+    for (label, f, c_args, js_args) in trap_cases {
+        let drv_c = format!(
+            "#include \"idx_helpers.h\"\nint main(void) {{ (void)sn_{f}({c_args}); return 0; }}\n"
+        );
+        let drv_path = out_dir.join(format!("drv_{label}.c"));
+        fs::write(&drv_path, drv_c).map_err(|e| e.to_string())?;
+        let c_res = compile_and_run_c11(&out_dir, &abi_dir, &[&c_path, &drv_path], label)?;
+        assert!(!c_res.status.success(), "{label}: expected C11 trap");
+        let js = format!(
+            "const fs = require('fs');\n\
+             const e = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync('{}'))).exports;\n\
+             let trapped = false;\n\
+             try {{ e.{f}({js_args}); }} catch (err) {{ trapped = err instanceof WebAssembly.RuntimeError; }}\n\
+             console.log(trapped ? 'TRAP' : 'NO_TRAP');\n",
+            js_path(&wasm_path)
+        );
+        let w_out = run_node_bounded(&js)?;
+        assert_eq!(w_out, "TRAP", "{label}: expected WASM trap");
+    }
+    Ok(())
+}

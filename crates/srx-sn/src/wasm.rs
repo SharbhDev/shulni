@@ -127,6 +127,22 @@ struct FuncSig {
     results: Vec<ValType>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum WasmHelper {
+    /// Checked integer `+`, `-`, `*` at width `IrTy`; `i32_abi` uses `i32` params/result.
+    IntArith(BinOp, IrTy, bool),
+    /// Checked array address: `(base: i32, idx: i32, len: i32) -> i32`.
+    /// Traps if `(u32)idx >= (u32)len`, returns `base + (idx << shift)` for `shift in 0..=3`.
+    IdxAddrI32(u8),
+    /// Checked array address: `(base: i32, idx: i64, len: i64) -> i32`.
+    /// Traps if `(u64)idx >= (u64)len`, returns `base + ((i32)idx << shift)` for `shift in 0..=3`.
+    IdxAddrI64(u8),
+    /// Checked array address with runtime stride: `(base: i32, idx: i32, len: i32, stride: i32) -> i32`.
+    IdxAddrI32Stride,
+    /// Checked array address with runtime stride: `(base: i32, idx: i64, len: i64, stride: i32) -> i32`.
+    IdxAddrI64Stride,
+}
+
 struct ModuleCtx<'a> {
     structs: BTreeMap<&'a str, &'a StructIr>,
     enums: BTreeMap<&'a str, &'a EnumIr>,
@@ -143,25 +159,30 @@ struct ModuleCtx<'a> {
     rodata_offsets: BTreeMap<Vec<u8>, u32>,
     data_bytes: Vec<u8>,
     contract_mode: ContractMode,
-    /// Function index of the first checked-arithmetic helper.
-    int_arith_base: u32,
-    /// Checked-arithmetic helpers in index order: `(op, width, i32_abi)`. An `i32_abi` helper takes and returns `i32` values.
-    int_arith_helpers: Vec<(BinOp, IrTy, bool)>,
+    /// Function index of the first synthesized helper.
+    helper_base: u32,
+    /// Synthesized on-demand helpers in function index order.
+    helpers: Vec<WasmHelper>,
 }
 
 impl<'a> ModuleCtx<'a> {
+    /// Function index of `helper`; registers it on first use.
+    fn register_helper(&mut self, helper: WasmHelper) -> u32 {
+        let pos = self
+            .helpers
+            .iter()
+            .position(|h| h == &helper)
+            .unwrap_or_else(|| {
+                self.helpers.push(helper);
+                self.helpers.len() - 1
+            });
+        self.helper_base
+            .saturating_add(u32::try_from(pos).unwrap_or(0))
+    }
+
     /// Function index of the checked-arithmetic helper for `(op, w, i32_abi)`; registers it on first use.
     fn int_arith_helper(&mut self, op: BinOp, w: &IrTy, i32_abi: bool) -> u32 {
-        let pos = self
-            .int_arith_helpers
-            .iter()
-            .position(|(o, t, n)| *o == op && t == w && *n == i32_abi)
-            .unwrap_or_else(|| {
-                self.int_arith_helpers.push((op, w.clone(), i32_abi));
-                self.int_arith_helpers.len() - 1
-            });
-        self.int_arith_base
-            .saturating_add(u32::try_from(pos).unwrap_or(0))
+        self.register_helper(WasmHelper::IntArith(op, w.clone(), i32_abi))
     }
 
     fn is_composite(&self, ty: &IrTy) -> bool {
@@ -405,8 +426,8 @@ pub fn emit_wasm_with_export_prefix(
         rodata_offsets: BTreeMap::new(),
         data_bytes: Vec::new(),
         contract_mode: options.contract_mode,
-        int_arith_base: 0,
-        int_arith_helpers: Vec::new(),
+        helper_base: 0,
+        helpers: Vec::new(),
     };
 
     // Assign function index space: imports first, then defined functions.
@@ -543,14 +564,14 @@ pub fn emit_wasm_with_export_prefix(
         None
     };
 
-    // Checked-arithmetic helpers follow every defined function and synthesized shim in the index space.
+    // Synthesized helpers follow every defined function and shim in the index space.
     let extra_synth = usize::from(options.emit_eval_v1)
         + if options.emit_studio_v1 {
             crate::wasm_studio::STUDIO_SHIM_FN_COUNT
         } else {
             0
         };
-    ctx.int_arith_base =
+    ctx.helper_base =
         u32::try_from(imports.len() + module.functions.len() + extra_synth).unwrap_or(0);
 
     // Lower every defined function body.
@@ -639,16 +660,12 @@ pub fn emit_wasm_with_export_prefix(
         Vec::new()
     };
 
-    // Append the checked-arithmetic helpers that the lowered bodies call.
-    let helper_list = std::mem::take(&mut ctx.int_arith_helpers);
-    for (op, w, i32_abi) in &helper_list {
-        let vt = if *i32_abi { ValType::I32 } else { ValType::I64 };
-        let sig = FuncSig {
-            params: vec![vt, vt],
-            results: vec![vt],
-        };
+    // Append the synthesized helpers that the lowered bodies call.
+    let helper_list = std::mem::take(&mut ctx.helpers);
+    for helper in &helper_list {
+        let sig = wasm_helper_sig(helper);
         def_type_indices.push(intern_sig(&sig));
-        code_bodies.push(synthesize_int_arith_body(*op, w, *i32_abi));
+        code_bodies.push(synthesize_wasm_helper_body(helper));
     }
 
     if !errs.is_empty() {
@@ -1169,6 +1186,72 @@ fn int_arith_opcode(op: BinOp) -> u8 {
         BinOp::Sub => 0x7D,
         _ => 0x7E,
     }
+}
+
+fn wasm_helper_sig(helper: &WasmHelper) -> FuncSig {
+    match helper {
+        WasmHelper::IntArith(_, _, i32_abi) => {
+            let vt = if *i32_abi { ValType::I32 } else { ValType::I64 };
+            FuncSig {
+                params: vec![vt, vt],
+                results: vec![vt],
+            }
+        }
+        WasmHelper::IdxAddrI32(_) => FuncSig {
+            params: vec![ValType::I32, ValType::I32, ValType::I32],
+            results: vec![ValType::I32],
+        },
+        WasmHelper::IdxAddrI64(_) => FuncSig {
+            params: vec![ValType::I32, ValType::I64, ValType::I64],
+            results: vec![ValType::I32],
+        },
+        WasmHelper::IdxAddrI32Stride => FuncSig {
+            params: vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+            results: vec![ValType::I32],
+        },
+        WasmHelper::IdxAddrI64Stride => FuncSig {
+            params: vec![ValType::I32, ValType::I64, ValType::I64, ValType::I32],
+            results: vec![ValType::I32],
+        },
+    }
+}
+
+fn synthesize_wasm_helper_body(helper: &WasmHelper) -> Vec<u8> {
+    match helper {
+        WasmHelper::IntArith(op, w, i32_abi) => synthesize_int_arith_body(*op, w, *i32_abi),
+        WasmHelper::IdxAddrI32(shift) => synthesize_idx_addr_body(false, Some(*shift)),
+        WasmHelper::IdxAddrI64(shift) => synthesize_idx_addr_body(true, Some(*shift)),
+        WasmHelper::IdxAddrI32Stride => synthesize_idx_addr_body(false, None),
+        WasmHelper::IdxAddrI64Stride => synthesize_idx_addr_body(true, None),
+    }
+}
+
+/// Body of a checked array-address helper `(base, idx, len[, stride]) -> base + offset`.
+/// Traps with `unreachable` when `(unsigned)idx >= (unsigned)len`.
+fn synthesize_idx_addr_body(is_i64: bool, shift: Option<u8>) -> Vec<u8> {
+    let mut b = Vec::with_capacity(24);
+    write_uleb128(&mut b, 0); // 0 local declaration groups
+    // if (unsigned)idx >= (unsigned)len { unreachable }
+    b.extend_from_slice(&[0x20, 1, 0x20, 2]); // local.get idx; local.get len
+    b.push(if is_i64 { 0x5A } else { 0x4F }); // i64.ge_u / i32.ge_u
+    b.extend_from_slice(&[0x04, 0x40, 0x00, 0x0B]); // if void; unreachable; end
+    b.extend_from_slice(&[0x20, 0, 0x20, 1]); // local.get base; local.get idx
+    if is_i64 {
+        b.push(0xA7); // i32.wrap_i64
+    }
+    match shift {
+        Some(0) => {}
+        Some(s) => {
+            b.push(0x41); // i32.const
+            write_sleb128_i32(&mut b, i32::from(s));
+            b.push(0x74); // i32.shl
+        }
+        None => {
+            b.extend_from_slice(&[0x20, 3, 0x6C]); // local.get stride; i32.mul
+        }
+    }
+    b.extend_from_slice(&[0x6A, 0x0B]); // i32.add; end
+    b
 }
 
 /// Body of the checked-arithmetic helper `(a, b) -> r` for `(op, w)` (`BinOpTrap`). The values
@@ -2392,56 +2475,51 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         self.scopes.pop();
     }
 
-    fn emit_checked_index_i32(&mut self, index: &Expr, arr_len: usize) {
-        if let Expr::Ident(vname, _) = index
-            && let Some(b) = self.lookup(vname)
-            && !matches!(b.ty, IrTy::Ref { .. })
-            && Self::is_unsigned_i32_ty(&b.ty)
-            && let Ok(len32) = u32::try_from(arr_len)
-        {
-            self.emit_local_get(b.local_idx);
-            self.emit_i32_const(len32 as i32);
-            self.code.push(0x4F); // i32.ge_u
-            self.code.push(0x04); // if void
-            self.code.push(0x40);
-            self.code.push(0x00); // unreachable
-            self.code.push(0x0B); // end
-            self.emit_local_get(b.local_idx);
-            return;
-        }
+    /// Consumes a `base_ptr: i32` already on the stack and pushes `base_ptr + idx * elem_sz`,
+    /// trapping if `(unsigned)idx >= arr_len` unless bounds are statically proved.
+    fn emit_checked_index_addr_i32(&mut self, index: &Expr, arr_len: usize, elem_sz: usize) {
         let idx_ty = self.lower_expr(index);
         if self.is_expr_in_bounds(index, &idx_ty, arr_len) {
             if !Self::is_unsigned_i32_ty(&idx_ty) {
                 self.emit_widen_to_i64(&idx_ty);
                 self.code.push(0xA7); // i32.wrap_i64
             }
-        } else if Self::is_unsigned_i32_ty(&idx_ty)
+            if elem_sz != 1 {
+                self.emit_i32_const(elem_sz as i32);
+                self.code.push(0x6C); // i32.mul
+            }
+            self.code.push(0x6A); // i32.add
+            return;
+        }
+        let shift = match elem_sz {
+            1 => Some(0u8),
+            2 => Some(1u8),
+            4 => Some(2u8),
+            8 => Some(3u8),
+            _ => None,
+        };
+        let helper = if Self::is_unsigned_i32_ty(&idx_ty)
             && let Ok(len32) = u32::try_from(arr_len)
         {
-            let idx_l = self.alloc_temp(ValType::I32);
-            self.emit_local_tee(idx_l);
             self.emit_i32_const(len32 as i32);
-            self.code.push(0x4F); // i32.ge_u
-            self.code.push(0x04); // if void
-            self.code.push(0x40);
-            self.code.push(0x00); // unreachable
-            self.code.push(0x0B); // end
-            self.emit_local_get(idx_l);
-            self.free_temp(ValType::I32, idx_l);
+            if let Some(s) = shift {
+                WasmHelper::IdxAddrI32(s)
+            } else {
+                self.emit_i32_const(elem_sz as i32);
+                WasmHelper::IdxAddrI32Stride
+            }
         } else {
             self.emit_widen_to_i64(&idx_ty);
-            let idx_l = self.alloc_temp(ValType::I64);
-            self.emit_local_tee(idx_l);
             self.emit_i64_const(i64::try_from(arr_len).unwrap_or(0));
-            self.code.push(0x5A); // i64.ge_u
-            self.code.push(0x04); // if void
-            self.code.push(0x40);
-            self.code.push(0x00); // unreachable
-            self.code.push(0x0B); // end
-            self.emit_local_get(idx_l);
-            self.code.push(0xA7); // i32.wrap_i64
-            self.free_temp(ValType::I64, idx_l);
-        }
+            if let Some(s) = shift {
+                WasmHelper::IdxAddrI64(s)
+            } else {
+                self.emit_i32_const(elem_sz as i32);
+                WasmHelper::IdxAddrI64Stride
+            }
+        };
+        let h_idx = self.mod_ctx.register_helper(helper);
+        self.emit_call(h_idx);
     }
 
     fn const_index_in_bounds(&self, index: &Expr, arr_len: usize) -> Option<usize> {
@@ -2922,12 +3000,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     }
                     if *op == AssignOp::Assign && !self.mod_ctx.is_composite(&elem_ty) {
                         self.emit_local_get(binding.local_idx);
-                        self.emit_checked_index_i32(index, arr_len);
-                        if elem_sz != 1 {
-                            self.emit_i32_const(elem_sz as i32);
-                            self.code.push(0x6C); // i32.mul
-                        }
-                        self.code.push(0x6A); // i32.add
+                        self.emit_checked_index_addr_i32(index, arr_len, elem_sz);
                         let vty = self.lower_expr_expected(value, Some(&elem_ty));
                         self.emit_coerce(&vty, &elem_ty);
                         self.emit_store(&elem_ty, field_off);
@@ -2939,12 +3012,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                         self.emit_i32_const(field_off as i32);
                         self.code.push(0x6A);
                     }
-                    self.emit_checked_index_i32(index, arr_len);
-                    if elem_sz != 1 {
-                        self.emit_i32_const(elem_sz as i32);
-                        self.code.push(0x6C); // i32.mul
-                    }
-                    self.code.push(0x6A); // i32.add
+                    self.emit_checked_index_addr_i32(index, arr_len, elem_sz);
                     self.emit_local_set(addr_l);
 
                     if *op == AssignOp::Assign {
@@ -4481,12 +4549,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                             return *inner;
                         }
                         self.emit_local_get(b.local_idx);
-                        self.emit_checked_index_i32(index, arr_len);
-                        if elem_sz != 1 {
-                            self.emit_i32_const(elem_sz as i32);
-                            self.code.push(0x6C); // i32.mul
-                        }
-                        self.code.push(0x6A); // i32.add
+                        self.emit_checked_index_addr_i32(index, arr_len, elem_sz);
                         self.emit_load(&inner, field_off);
                         return *inner;
                     }
@@ -4505,12 +4568,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     self.emit_load(&elem_ty, off);
                     return elem_ty;
                 }
-                self.emit_checked_index_i32(index, arr_len);
-                if elem_sz != 1 {
-                    self.emit_i32_const(elem_sz as i32);
-                    self.code.push(0x6C); // i32.mul
-                }
-                self.code.push(0x6A); // i32.add
+                self.emit_checked_index_addr_i32(index, arr_len, elem_sz);
                 self.emit_load(&elem_ty, 0);
                 elem_ty
             }
