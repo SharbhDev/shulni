@@ -7772,6 +7772,63 @@ int main(void) {
         }
     }
 
+    // #399: a literal value that does not fit its declared type is rejected (ERR_INT_RANGE).
+    for (label, src, ok) in [
+        ("ret", "pub fn f() -> U8 ! {} { 300 }\n", false),
+        ("sum", "pub fn f() -> U8 ! {} { 200 + 100 }\n", false),
+        ("diff", "pub fn f() -> U8 ! {} { 5 - 6 }\n", false),
+        ("prod", "pub fn f() -> U16 ! {} { 256 * 256 }\n", false),
+        ("neg", "pub fn f() -> I8 ! {} { -129 }\n", false),
+        (
+            "wide",
+            "pub fn f() -> U32 ! {} { return 4294967295 + 1 }\n",
+            false,
+        ),
+        (
+            "ann",
+            "pub fn f() -> U8 ! {} { let x: U8 = 300  x }\n",
+            false,
+        ),
+        (
+            "arg",
+            "fn g(x: U8) -> U8 ! {} { x }\npub fn f() -> U8 ! {} { g(300) }\n",
+            false,
+        ),
+        (
+            "fits",
+            "fn g(x: I8) -> I8 ! {} { x }\npub fn f() -> U8 ! {} { let a: I8 = g(-128)  let b: U8 = 1000 - 800  b + 2 * 3 }\n",
+            true,
+        ),
+        (
+            "u64",
+            "pub fn f(x: U64) -> U64 ! {} { let y: U8 = 255  x + 18446744073709551615 }\n",
+            true,
+        ),
+    ] {
+        let lit_sn = out_dir.join(format!("lit_{label}.sn"));
+        fs::write(&lit_sn, src).map_err(|e| e.to_string())?;
+        assert_eq!(
+            srx_sn::check_source("lit.sn", src).is_ok(),
+            ok,
+            "srx-sn verdict for {label}"
+        );
+        let r = Command::new(&host_bin)
+            .arg(&lit_sn)
+            .arg(out_dir.join(format!("lit_{label}.c")))
+            .output()
+            .map_err(|e| format!("run host stage2 on lit_{label}: {e}"))?;
+        let stderr = String::from_utf8_lossy(&r.stderr);
+        assert!(
+            if ok {
+                r.status.success()
+            } else {
+                stderr.contains("rc=52 ovf=0")
+            },
+            "literal range {label}: status={:?} stderr={stderr}",
+            r.status.code()
+        );
+    }
+
     // #378: `+ - *`, unary `-`, and compound forms trap at the declared width, as `srx-sn` does.
     assert_width_traps_match_stage1(&cc, is_msvc, &host_bin, &out_dir)?;
 

@@ -153,6 +153,12 @@ pub const ERR_CONTRACT_INVALID: U32 = 50
 
 pub const ERR_RESERVED_NAME: U32 = 51
 
+pub const ERR_INT_RANGE: U32 = 52
+
+const LIT_NONE: U64 = 9223372036854775808
+
+const LIT_BIG: U64 = 4294967296
+
 fn var_ref_kind(ln_arr: &[U32; 64], h_arr: &[U64; 64], ref_arr: &[U32; 64], cnt: U32, ln: U32, h: U64) -> U32 {
     let lim: U32 = if cnt > 64 {
         64
@@ -1397,6 +1403,75 @@ fn check_contract_expr(a: &AstBuf, fi: U32, root: U32, is_ens: Bool, vln: &[U32;
     0
 }
 
+fn lit_val(a: &AstBuf, ex: U32) -> U64 ! {} {
+    let root: U32 = ex % EXPR_CAP
+    let i: U32 = root
+    while (a.ex_kind[i] == EX_BIN || a.ex_kind[i] == EX_UNARY) && a.ex_lhs[i] < i {
+        i = a.ex_lhs[i]
+    }
+    if root - i >= 64 {
+        return LIT_NONE
+    }
+    let vals: [U64; 64] = [9223372036854775808; 64]
+    while i <= root {
+        let k = a.ex_kind[i]
+        let op = a.ex_op[i]
+        let l: U64 = 0
+        let r: U64 = LIT_NONE
+        if k == EX_BIN {
+            l = vals[a.ex_lhs[i] & 63]
+            r = vals[a.ex_rhs[i] & 63]
+        }
+        if k == EX_UNARY && op == TK_MINUS {
+            r = vals[a.ex_lhs[i] & 63]
+        }
+        let v: U64 = LIT_NONE
+        if l != LIT_NONE && r != LIT_NONE {
+            if op == TK_PLUS {
+                v = wrap_add(l, r)
+            }
+            if op == TK_MINUS {
+                v = wrap_sub(l, r)
+            }
+            if op == TK_STAR {
+                v = wrap_mul(l, r)
+            }
+        }
+        if k == EX_INT {
+            v = a.ex_val[i]
+            if v > LIT_BIG {
+                v = LIT_BIG
+            }
+        }
+        vals[i & 63] = v
+        i += 1
+    }
+    vals[root & 63]
+}
+
+fn lit_over(a: &AstBuf, ex: U32, ty_ln: U32, ty_h: U64) -> Bool ! {} {
+    let sc = scalar_ty_code(ty_ln, ty_h)
+    if sc == 0 || sc > 6 {
+        return false
+    }
+    let v = lit_val(a, ex)
+    let limit: U64 = if sc % 3 == 1 {
+        255
+    } else {
+        if sc % 3 == 2 {
+            65535
+        } else {
+            4294967295
+        }
+    }
+    let bias: U64 = if sc > 3 {
+        limit / 2 + 1
+    } else {
+        0
+    }
+    v != LIT_NONE && wrap_add(v, bias) > limit
+}
+
 fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64], vsty: &[U32; 64], vety: &[U32; 64], varr: &[U32; 64], vref: &[U32; 64], vwrap: &[U32; 64], vgs: &[U32; 64], vcnt: U32, slice_mask: U64, float_mask: U64, lock_mask: &mut [U64; 1], reach: &mut [U64; 1024]) -> U32 {
     let stack: [U32; 256] = [0; 256]
     let stk_bln: [U32; 256] = [0; 256]
@@ -2178,6 +2253,14 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
             if a.fn_p_cnt[callee] != a.ex_argc[idx] {
                 return ERR_ARITY
             }
+            let ap: U32 = 0
+            while ap < a.ex_argc[idx] {
+                let gp: U32 = (a.fn_p_st[callee % FN_CAP] + ap) % PARAM_CAP
+                if a.p_arr_len[gp] == 0 && a.p_wrap[gp] == WRAP_NONE && lit_over(a, a.ca_expr[(a.ex_lhs[idx] + ap) % CALL_ARG_CAP], a.p_ty_ln[gp], a.p_ty_h[gp]) {
+                    return ERR_INT_RANGE
+                }
+                ap += 1
+            }
             let c_eff = a.fn_eff_mask[callee]
             let f_eff = a.fn_eff_mask[fi]
             if c_eff & ~f_eff != 0 {
@@ -2893,6 +2976,9 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                     if a.fn_ret_wrap[fi] != WRAP_SECRET && expr_uses_secret(a, cur_mod, a.st_expr[gs], &vln, &vh, &vwrap, vcnt, true) {
                         return ERR_SECRET_LEAK
                     }
+                    if a.fn_ret_wrap[fi] == WRAP_NONE && lit_over(a, a.st_expr[gs], a.fn_ret_ty_ln[fi], a.fn_ret_ty_h[fi]) {
+                        return ERR_INT_RANGE
+                    }
                     let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, slice_mask, float_mask, &mut lock_mask, &mut reach)
                     if err != 0 {
                         return err
@@ -2905,6 +2991,9 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                 let let_e: U32 = a.st_expr[gs] % EXPR_CAP
                 if is_borrow_expr(a, fi, let_e, &vln, &vh, &vref, vcnt) {
                     return ERR_BORROW_STORED
+                }
+                if a.st_arr_len[gs] == 0 && a.st_wrap[gs] == WRAP_NONE && lit_over(a, a.st_expr[gs], a.st_ty_ln[gs], a.st_ty_h[gs]) {
+                    return ERR_INT_RANGE
                 }
                 let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, slice_mask, float_mask, &mut lock_mask, &mut reach)
                 if err != 0 {
