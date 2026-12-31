@@ -78,3 +78,5 @@ kata: 38-crater-span-check|developer|beginner|rustc_test|main.rs|computes_clampe
 hint: 38-crater-span-check|Use saturating_sub, saturating_mul, saturating_add, roughness.min(18), and clamp(20, 56).
 kata: 39-landing-speed-check|developer|beginner|rustc_test|main.rs|checks_safe_heli_touchdown_velocity|Check Safe Heli Touchdown Velocity|Return true when altitude <= 0, max_vx >= 0, max_vy >= 0, and saturating absolute velocities stay within limits.
 hint: 39-landing-speed-check|Return false early for altitude > 0 or negative limits, then compare vx.saturating_abs() and vy.saturating_abs().
+kata: 40-intel-door-quota|developer|beginner|rustc_test|main.rs|checks_red_door_intel_extraction_ready|Check Intel Door Extraction Quota|Return true when floor == 0, required > 0, and collected >= required.
+hint: 40-intel-door-quota|Combine floor == 0 && required > 0 && collected >= required.

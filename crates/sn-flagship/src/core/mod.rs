@@ -19,6 +19,7 @@ pub mod hop;
 pub mod invade;
 pub mod joust;
 pub mod lander;
+pub mod lift;
 pub mod lode;
 pub mod match3;
 pub mod math;

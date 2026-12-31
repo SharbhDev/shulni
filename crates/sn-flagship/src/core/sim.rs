@@ -432,6 +432,17 @@ pub enum HeliMutator {
     PrismLift,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Elevator Action spy heist game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiftMutator {
+    /// Sharbh `lift`: `B` cuts tower power, clearing enemy fire and stunning guards (3.5s).
+    CedarBlackout,
+    /// Shulni `slaglift`: `B` drops elevator counterweight clearing guards on current floor (3.0s).
+    SlagDrop,
+    /// Prangri `prismlift`: `B` enables stealth cloak and auto-collects nearby intel doors (3.0s).
+    PrismCloak,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -473,6 +484,7 @@ pub trait WorldPack: Copy {
     fn lode_title(self) -> &'static str;
     fn rover_title(self) -> &'static str;
     fn heli_title(self) -> &'static str;
+    fn lift_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -512,6 +524,7 @@ pub trait WorldPack: Copy {
     fn lode_mutator(self) -> LodeMutator;
     fn rover_mutator(self) -> RoverMutator;
     fn heli_mutator(self) -> HeliMutator;
+    fn lift_mutator(self) -> LiftMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -564,6 +577,7 @@ pub trait WorldPack: Copy {
     fn lode_caption_start(self) -> &'static str;
     fn rover_caption_start(self) -> &'static str;
     fn heli_caption_start(self) -> &'static str;
+    fn lift_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 
     /// Per-world cinema optics palette (`Sharbh` Legacy cyan, `Shulni` Ares crimson, `Prangri` ISO silver).
