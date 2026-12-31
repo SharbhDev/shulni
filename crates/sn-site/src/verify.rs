@@ -235,7 +235,7 @@ pub const PAGE_GZIP_HARD_CAP: usize = 153_600;
 pub const SITE_CSS_GZIP_HARD_CAP: usize = 20_480;
 pub const NX_CSS_GZIP_HARD_CAP: usize = 10_240;
 pub const EXPECTED_NX_CSS_SHA256: &str =
-    "341095fba1f2b8b85c35266bb3ace7ca048c5381bbb30c7b749f445f879df3ec";
+    "aa513e8a40e37b284da2c1f066db0352e49ad332b9244db097719f343c0de74e";
 pub const GH_PAGES_MAX_BYTES: u64 = 25 * 1024 * 1024;
 pub const LLMS_FULL_MAX_BYTES: usize = 512 * 1024;
 pub const ARCADE_WASM_GZIP_HARD_CAP: usize = 512_000;

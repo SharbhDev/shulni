@@ -344,8 +344,6 @@ summary { cursor: pointer; font-weight: 600; color: var(--sn-ink); }
 @media (max-width: 767px) {
   .nav-primary { display: none; }
   .mobile-menu-btn { display: inline-flex; }
-  .home-band { padding: 44px 0; }
-  .hero-band { padding: 32px 0 44px; }
   .hairline-grid--3, .hairline-grid--4, .receipt-strip, .grid-2, .grid-3 { grid-template-columns: 1fr; }
   .footer-cols { grid-template-columns: 1fr; gap: 24px; }
   .btn-row .btn { min-height: 44px; }
