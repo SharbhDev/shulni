@@ -319,6 +319,23 @@ fn redact_secrets_impl(input: &str, strip_plain: bool, max_bytes: Option<usize>)
     (out, truncated)
 }
 
+fn strip_non_escape_invisibles(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if is_invisible_or_bidi(ch) {
+            continue;
+        }
+        if ch.is_control()
+            && !matches!(ch, '\n' | '\t' | '\x1b' | '\x07')
+            && !('\u{0080}'..='\u{009F}').contains(&ch)
+        {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// Strips terminal escapes first (blocking escape/C1/CR/invisible-split secrets), redacts
 /// `K-INV-12` secret spans without clipping CSI/ESC-prefixed secrets, and truncates safely
 /// at a UTF-8 boundary to `max_bytes`.
@@ -329,7 +346,8 @@ pub fn scrub_terminal_text(raw: &str, max_bytes: usize, append_ellipsis: bool) -
         scan_end -= 1;
     }
     let scan_truncated = raw.len() > scan_end;
-    let (pass1, _) = redact_secrets_impl(&raw[..scan_end], true, None);
+    let normalized = strip_non_escape_invisibles(&raw[..scan_end]);
+    let (pass1, _) = redact_secrets_impl(&normalized, true, None);
     let (mut out, cap_truncated) = redact_secrets_impl(&pass1, false, Some(max_bytes));
     if append_ellipsis && (scan_truncated || cap_truncated) {
         out.push_str(" ... [truncated]");
@@ -1312,5 +1330,47 @@ mod lib_hardening_tests {
             &fs::symlink_metadata(&link).map_err(|e| e.to_string())?
         ));
         Ok(())
+    }
+
+    #[test]
+    fn scrub_terminal_text_closes_esc_osc_dcs_apc_invisible_secret_bypasses() {
+        assert_eq!(
+            scrub_terminal_text(
+                "\x1b[31merr \x1bSRX-PQC-\u{200B}SK1:esc_inv_canary",
+                256,
+                false
+            ),
+            "err [REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_terminal_text(
+                "\x1b[31merr \x1b(BSRX-PQC-\u{200B}SK1:nf_inv_canary",
+                256,
+                false
+            ),
+            "err [REDACTED:K-INV-12]"
+        );
+        for sample in [
+            "SRX-PQC-\x1b]0;SK1:unterminated_osc_canary",
+            "\x1b_SRX-PQC-\x1b[31mSK1:apc_canary\x1b\\",
+            "gh\x1bPp_dcs_canary",
+        ] {
+            let out = scrub_terminal_text(sample, 256, false);
+            assert!(
+                !out.contains("canary"),
+                "leaked canary for {sample:?}: {out:?}"
+            );
+        }
+        for sample in [
+            "\x1b]0;sk_\u{200B}live_osc_canary\x07",
+            "\u{009D}0;Bearer\u{200B} c1_osc_bearer_canary\u{009C}",
+            "\u{009F}sk_\u{3164}live_c1_apc_canary\u{009C}",
+        ] {
+            let out = scrub_terminal_text(sample, 256, false);
+            assert!(
+                !out.contains("canary") && out.contains("[REDACTED:K-INV-12]"),
+                "failed to redact {sample:?}: {out:?}"
+            );
+        }
     }
 }

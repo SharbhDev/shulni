@@ -327,8 +327,26 @@ fn redact_secrets_impl(input: &str, strip_plain: bool) -> String {
     out
 }
 
+fn strip_non_escape_invisibles(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if crate::is_bidi_or_invisible(ch) {
+            continue;
+        }
+        if ch.is_control()
+            && !matches!(ch, '\n' | '\t' | '\x1b' | '\x07')
+            && !('\u{0080}'..='\u{009F}').contains(&ch)
+        {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 pub(crate) fn scrub_terminal_text(raw: &str) -> String {
-    let pass1 = redact_secrets_impl(raw, true);
+    let normalized = strip_non_escape_invisibles(raw);
+    let pass1 = redact_secrets_impl(&normalized, true);
     redact_secrets_impl(&pass1, false)
 }
 
@@ -1261,5 +1279,39 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    #[test]
+    fn scrub_terminal_text_closes_esc_osc_dcs_apc_invisible_secret_bypasses() {
+        assert_eq!(
+            scrub_terminal_text("\x1b[31merr \x1bSRX-PQC-\u{200B}SK1:esc_inv_canary"),
+            "err [REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_terminal_text("\x1b[31merr \x1b(BSRX-PQC-\u{200B}SK1:nf_inv_canary"),
+            "err [REDACTED:K-INV-12]"
+        );
+        for sample in [
+            "SRX-PQC-\x1b]0;SK1:unterminated_osc_canary",
+            "\x1b_SRX-PQC-\x1b[31mSK1:apc_canary\x1b\\",
+            "gh\x1bPp_dcs_canary",
+        ] {
+            let out = scrub_terminal_text(sample);
+            assert!(
+                !out.contains("canary"),
+                "leaked canary for {sample:?}: {out:?}"
+            );
+        }
+        for sample in [
+            "\x1b]0;sk_\u{200B}live_osc_canary\x07",
+            "\u{009D}0;Bearer\u{200B} c1_osc_bearer_canary\u{009C}",
+            "\u{009F}sk_\u{3164}live_c1_apc_canary\u{009C}",
+        ] {
+            let out = scrub_terminal_text(sample);
+            assert!(
+                !out.contains("canary") && out.contains("[REDACTED:K-INV-12]"),
+                "failed to redact {sample:?}: {out:?}"
+            );
+        }
     }
 }
