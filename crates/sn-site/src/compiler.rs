@@ -80,7 +80,7 @@ fn validate_env_bin(raw: &OsStr) -> Result<PathBuf, SiteError> {
         crate::reject_symlink_ancestors(parent)?;
     }
     if !fs::symlink_metadata(&candidate)
-        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+        .is_ok_and(|m| !crate::is_symlink_or_reparse(&m) && m.file_type().is_file())
     {
         return Err(SiteError::CompilerError(format!(
             "SRX_SN_BIN path '{}' is not an existing regular file.",
@@ -183,7 +183,7 @@ fn find_bootstrap_srx_sn(repo_root: &Path, exe_name: &str) -> Result<Option<Path
         crate::reject_symlink_ancestors(parent)?;
     }
     if !fs::symlink_metadata(&candidate)
-        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+        .is_ok_and(|m| !crate::is_symlink_or_reparse(&m) && m.file_type().is_file())
     {
         return Err(SiteError::CompilerError(format!(
             "Bootstrap srx-sn path '{}' is not a regular non-symlink file.",
@@ -198,7 +198,7 @@ fn verify_local_srx_sn_candidate(candidate: &Path) -> Result<Option<PathBuf>, Si
         crate::reject_symlink_ancestors(parent)?;
     }
     match fs::symlink_metadata(candidate) {
-        Ok(meta) if !meta.file_type().is_symlink() && meta.file_type().is_file() => {
+        Ok(meta) if !crate::is_symlink_or_reparse(&meta) && meta.file_type().is_file() => {
             Ok(Some(candidate.to_path_buf()))
         }
         Ok(_) => Err(SiteError::CompilerError(format!(

@@ -172,10 +172,24 @@ fn is_system_root_symlink(path: &Path) -> bool {
     }
 }
 
+pub(crate) fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
 pub(crate) fn reject_symlink_dir(dir: &Path) -> Result<(), SiteError> {
     match fs::symlink_metadata(dir) {
         Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            if is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
                 return Err(SiteError::SecurityViolation(format!(
                     "directory '{}' must be a regular non-symlink directory",
                     dir.display()
@@ -237,7 +251,7 @@ pub(crate) fn reject_symlink_ancestors(dir: &Path) -> Result<(), SiteError> {
 pub(crate) fn reject_symlink_or_nonfile(path: &Path) -> Result<(), SiteError> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            if is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
                 return Err(SiteError::SecurityViolation(format!(
                     "path '{}' must be a regular non-symlink file",
                     path.display()
@@ -255,7 +269,7 @@ pub(crate) fn read_regular_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>
         reject_symlink_ancestors(parent)?;
     }
     let meta = fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+    if is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
         return Err(SiteError::SecurityViolation(format!(
             "file '{}' must be a regular non-symlink file",
             path.display()
@@ -270,7 +284,7 @@ pub(crate) fn read_regular_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>
     }
     let file = opts.open(path)?;
     let fmeta = file.metadata()?;
-    if !fmeta.file_type().is_file() {
+    if is_symlink_or_reparse(&fmeta) || !fmeta.file_type().is_file() {
         return Err(SiteError::SecurityViolation(format!(
             "file '{}' is not a regular file",
             path.display()
@@ -330,7 +344,7 @@ pub(crate) fn write_regular_atomic(path: &Path, bytes: &[u8]) -> Result<(), Site
             return Err(SiteError::Io(e));
         }
     };
-    if !fmeta.file_type().is_file() {
+    if is_symlink_or_reparse(&fmeta) || !fmeta.file_type().is_file() {
         drop(file);
         let _ = fs::remove_file(&tmp);
         return Err(SiteError::SecurityViolation(format!(
@@ -371,7 +385,7 @@ fn verify_existing_real_dir(dir: &Path) -> Result<(), SiteError> {
         return Ok(());
     }
     let meta = fs::symlink_metadata(dir)?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+    if is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
         return Err(SiteError::SecurityViolation(format!(
             "directory '{}' must be a regular non-symlink directory",
             dir.display()
@@ -464,7 +478,7 @@ fn stage_arcade_assets(arcade_dir: &Path, out_dir: &Path) -> Result<ArcadeAssets
     let wasm_src = arcade_dir.join("sn_arcade.wasm");
     let boot_src = arcade_dir.join("boot.js");
     if !fs::symlink_metadata(&wasm_src)
-        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+        .is_ok_and(|m| !is_symlink_or_reparse(&m) && m.file_type().is_file())
     {
         return Err(SiteError::InvalidManifest(format!(
             "Missing staged arcade WASM '{}'.",
@@ -472,7 +486,7 @@ fn stage_arcade_assets(arcade_dir: &Path, out_dir: &Path) -> Result<ArcadeAssets
         )));
     }
     if !fs::symlink_metadata(&boot_src)
-        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+        .is_ok_and(|m| !is_symlink_or_reparse(&m) && m.file_type().is_file())
     {
         return Err(SiteError::InvalidManifest(format!(
             "Missing staged arcade boot.js '{}'.",
@@ -505,7 +519,7 @@ fn stage_island_assets(island_dir: &Path, out_dir: &Path) -> Result<IslandAssets
     let wasm_src = island_dir.join("sn_island.wasm");
     let boot_src = island_dir.join("boot.js");
     if !fs::symlink_metadata(&wasm_src)
-        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+        .is_ok_and(|m| !is_symlink_or_reparse(&m) && m.file_type().is_file())
     {
         return Err(SiteError::InvalidManifest(format!(
             "Missing staged island WASM '{}'.",
@@ -513,7 +527,7 @@ fn stage_island_assets(island_dir: &Path, out_dir: &Path) -> Result<IslandAssets
         )));
     }
     if !fs::symlink_metadata(&boot_src)
-        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+        .is_ok_and(|m| !is_symlink_or_reparse(&m) && m.file_type().is_file())
     {
         return Err(SiteError::InvalidManifest(format!(
             "Missing staged island boot.js '{}'.",
@@ -543,7 +557,7 @@ fn stage_flagship_assets(flagship_dir: &Path, out_dir: &Path) -> Result<Flagship
     let wasm_src = flagship_dir.join("sn_flagship.wasm");
     let boot_src = flagship_dir.join("boot.js");
     if !fs::symlink_metadata(&wasm_src)
-        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+        .is_ok_and(|m| !is_symlink_or_reparse(&m) && m.file_type().is_file())
     {
         return Err(SiteError::InvalidManifest(format!(
             "Missing staged flagship WASM '{}'.",
@@ -551,7 +565,7 @@ fn stage_flagship_assets(flagship_dir: &Path, out_dir: &Path) -> Result<Flagship
         )));
     }
     if !fs::symlink_metadata(&boot_src)
-        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+        .is_ok_and(|m| !is_symlink_or_reparse(&m) && m.file_type().is_file())
     {
         return Err(SiteError::InvalidManifest(format!(
             "Missing staged flagship boot.js '{}'.",
@@ -599,7 +613,7 @@ fn prepare_clean_output_dir(out_dir: &Path) -> Result<(), SiteError> {
     reject_symlink_ancestors(out_dir)?;
     match fs::symlink_metadata(out_dir) {
         Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            if is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
                 return Err(SiteError::SecurityViolation(format!(
                     "output directory '{}' must be a regular non-symlink directory",
                     out_dir.display()
@@ -794,7 +808,7 @@ fn compute_css_assets_and_names(
         }
         Err(e) => return Err(SiteError::Io(e)),
     };
-    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+    if is_symlink_or_reparse(&dir_meta) || !dir_meta.file_type().is_dir() {
         return Err(SiteError::SecurityViolation(format!(
             "asset directory '{}' must be a regular non-symlink directory",
             assets_dir.display()
@@ -814,7 +828,7 @@ fn compute_css_assets_and_names(
     for entry in dir_entries {
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)?;
-        if meta.file_type().is_symlink() {
+        if is_symlink_or_reparse(&meta) {
             return Err(SiteError::SecurityViolation(format!(
                 "asset entry '{}' must not be a symlink",
                 path.display()
@@ -891,7 +905,7 @@ fn collect_asset_hashes(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(SiteError::Io(e)),
     };
-    if dir_meta.file_type().is_symlink() {
+    if is_symlink_or_reparse(&dir_meta) {
         return Err(SiteError::SecurityViolation(format!(
             "asset directory '{}' must not be a symlink",
             dir.display()
@@ -915,7 +929,7 @@ fn collect_asset_hashes(
     for entry in entries {
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)?;
-        if meta.file_type().is_symlink() {
+        if is_symlink_or_reparse(&meta) {
             return Err(SiteError::SecurityViolation(format!(
                 "asset entry '{}' must not be a symlink",
                 path.display()
@@ -1010,6 +1024,26 @@ mod hardening_tests {
         assert!(stage_arcade_assets(&dir_link.join("existing_sub"), &dir).is_err());
         assert!(stage_island_assets(&dir_link.join("existing_sub"), &dir).is_err());
         assert!(stage_flagship_assets(&dir_link.join("existing_sub"), &dir).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn is_symlink_or_reparse_distinguishes_regular_entries_and_links() {
+        let dir = unique_temp_dir("reparse-helper");
+        let _ = fs::create_dir_all(&dir);
+        let file_path = dir.join("plain.txt");
+        let _ = fs::write(&file_path, b"ok");
+        let dir_meta = fs::symlink_metadata(&dir);
+        let file_meta = fs::symlink_metadata(&file_path);
+        assert!(dir_meta.is_ok_and(|m| !is_symlink_or_reparse(&m)));
+        assert!(file_meta.is_ok_and(|m| !is_symlink_or_reparse(&m)));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link_path = dir.join("plain.link");
+            assert!(symlink(&file_path, &link_path).is_ok());
+            assert!(fs::symlink_metadata(&link_path).is_ok_and(|m| is_symlink_or_reparse(&m)));
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

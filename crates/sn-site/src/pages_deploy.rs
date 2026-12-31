@@ -398,7 +398,7 @@ fn walk_bundle_files(
     for entry in entries {
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)?;
-        if meta.file_type().is_symlink() {
+        if crate::is_symlink_or_reparse(&meta) {
             return Err(SiteError::SecurityViolation(format!(
                 "Deploy bundle entry '{}' must not be a symlink.",
                 path.display()
@@ -437,7 +437,7 @@ pub fn collect_deploy_bundle(dir: &Path) -> Result<DeployBundle, SiteError> {
             dir.display()
         ))
     })?;
-    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+    if crate::is_symlink_or_reparse(&dir_meta) || !dir_meta.file_type().is_dir() {
         return Err(SiteError::SecurityViolation(format!(
             "Deploy directory '{}' must be a regular non-symlink directory.",
             dir.display()

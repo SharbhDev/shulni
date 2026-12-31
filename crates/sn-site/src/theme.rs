@@ -13,7 +13,7 @@ const MAX_SCAN_TEXT_BYTES: u64 = 8 * 1024 * 1024;
 fn is_real_dir(dir: &Path) -> Result<bool, SiteError> {
     match fs::symlink_metadata(dir) {
         Ok(meta) => {
-            if meta.file_type().is_symlink() {
+            if crate::is_symlink_or_reparse(&meta) {
                 return Err(SiteError::SecurityViolation(format!(
                     "directory '{}' must not be a symlink",
                     dir.display()
@@ -645,7 +645,7 @@ pub fn write_theme_and_assets(
         for entry in read_dir_bounded(&brand_src)? {
             let path = entry.path();
             let meta = fs::symlink_metadata(&path)?;
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
                 continue;
             }
             let ext_ok = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
@@ -665,13 +665,13 @@ pub fn write_theme_and_assets(
         let print_dst = assets_dir.join("print");
         ensure_real_dir(&print_dst)?;
         for entry in read_dir_bounded(&print_src)? {
-            let Ok(ft) = entry.file_type() else {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
                 continue;
             };
-            if ft.is_symlink() || !ft.is_file() {
+            if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
                 continue;
             }
-            let path = entry.path();
             let is_svg = path
                 .extension()
                 .and_then(|e| e.to_str())
@@ -688,13 +688,13 @@ pub fn write_theme_and_assets(
             let wall_dst = assets_dir.join("wallpapers");
             ensure_real_dir(&wall_dst)?;
             for entry in read_dir_bounded(&wall_src)? {
-                let Ok(ft) = entry.file_type() else {
+                let path = entry.path();
+                let Ok(meta) = fs::symlink_metadata(&path) else {
                     continue;
                 };
-                if ft.is_symlink() || !ft.is_file() {
+                if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
                     continue;
                 }
-                let path = entry.path();
                 let ext_ok = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
                     matches!(
                         e.to_ascii_lowercase().as_str(),
@@ -724,7 +724,7 @@ pub fn prune_unreferenced_brand_assets(out_dir: &Path) -> Result<(), SiteError> 
     for entry in read_dir_bounded(&brand_dir)? {
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)?;
-        if !meta.file_type().is_symlink()
+        if !crate::is_symlink_or_reparse(&meta)
             && meta.file_type().is_file()
             && let Some(name) = entry.file_name().to_str()
         {
@@ -746,7 +746,7 @@ pub fn prune_unreferenced_brand_assets(out_dir: &Path) -> Result<(), SiteError> 
         for entry in read_dir_bounded(&assets_dir)? {
             let path = entry.path();
             let meta = fs::symlink_metadata(&path)?;
-            if !meta.file_type().is_symlink()
+            if !crate::is_symlink_or_reparse(&meta)
                 && meta.file_type().is_file()
                 && path
                     .extension()
@@ -820,7 +820,7 @@ fn collect_html_files(
         let entry = entry?;
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)?;
-        if meta.file_type().is_symlink() {
+        if crate::is_symlink_or_reparse(&meta) {
             continue;
         }
         if meta.file_type().is_dir() {
@@ -980,7 +980,7 @@ pub fn load_brand_asset_dims(repo_root: &Path) -> BTreeMap<String, (u32, u32)> {
     for entry in entries.take(MAX_THEME_DIR_ENTRIES).filter_map(Result::ok) {
         let path = entry.path();
         if fs::symlink_metadata(&path)
-            .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+            .is_ok_and(|m| !crate::is_symlink_or_reparse(&m) && m.file_type().is_file())
             && let Some(name) = entry.file_name().to_str()
             && let Some(dims) = read_image_dimensions(&path)
         {

@@ -16,11 +16,13 @@ const MAX_WALK_DEPTH: usize = 32;
 const MAX_WALK_ENTRIES: usize = 16_384;
 
 fn is_real_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+    fs::symlink_metadata(path)
+        .is_ok_and(|m| !crate::is_symlink_or_reparse(&m) && m.file_type().is_dir())
 }
 
 fn is_real_file(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+    fs::symlink_metadata(path)
+        .is_ok_and(|m| !crate::is_symlink_or_reparse(&m) && m.file_type().is_file())
 }
 
 fn is_extended_invisible(ch: char) -> bool {
@@ -1207,7 +1209,7 @@ fn verify_webfonts_and_css_urls(out_dir: &Path, css: &str) -> Result<(), SiteErr
     }
     match fs::symlink_metadata(&fonts_dir) {
         Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
                 return Err(SiteError::SecurityViolation(format!(
                     "Webfont directory '{}' must be a regular non-symlink directory.",
                     fonts_dir.display()
@@ -1224,7 +1226,7 @@ fn verify_webfonts_and_css_urls(out_dir: &Path, css: &str) -> Result<(), SiteErr
                 let entry = entry?;
                 let path = entry.path();
                 let entry_meta = fs::symlink_metadata(&path)?;
-                if entry_meta.file_type().is_symlink() {
+                if crate::is_symlink_or_reparse(&entry_meta) {
                     return Err(SiteError::SecurityViolation(format!(
                         "Symlink '{}' is forbidden under assets/fonts/.",
                         path.display()
@@ -1621,7 +1623,7 @@ fn walk_out(root: &Path, dir: &Path, depth: usize, acc: &mut WalkAcc) -> Result<
         )));
     }
     let dir_meta = fs::symlink_metadata(dir)?;
-    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+    if crate::is_symlink_or_reparse(&dir_meta) || !dir_meta.file_type().is_dir() {
         return Err(SiteError::SecurityViolation(format!(
             "Output directory '{}' must be a regular non-symlink directory.",
             dir.display()
@@ -1647,7 +1649,7 @@ fn walk_out(root: &Path, dir: &Path, depth: usize, acc: &mut WalkAcc) -> Result<
         acc.entries_seen += 1;
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)?;
-        if meta.file_type().is_symlink() {
+        if crate::is_symlink_or_reparse(&meta) {
             return Err(SiteError::SecurityViolation(format!(
                 "Symlink '{}' is forbidden inside static site output.",
                 path.display()
@@ -2009,7 +2011,7 @@ fn verify_top_level_css_assets(
     let mut nx_css_count = 0usize;
     match fs::symlink_metadata(&assets_dir) {
         Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
                 return Err(SiteError::SecurityViolation(format!(
                     "Assets directory '{}' must be a regular non-symlink directory.",
                     assets_dir.display()
@@ -2029,7 +2031,7 @@ fn verify_top_level_css_assets(
             for entry in entries {
                 let path = entry.path();
                 let meta = fs::symlink_metadata(&path)?;
-                if meta.file_type().is_symlink() {
+                if crate::is_symlink_or_reparse(&meta) {
                     return Err(SiteError::SecurityViolation(format!(
                         "Asset entry '{}' must not be a symlink.",
                         path.display()

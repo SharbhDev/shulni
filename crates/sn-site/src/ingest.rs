@@ -10,11 +10,13 @@ const MAX_INGEST_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_DIR_ENTRIES: usize = 4096;
 
 fn is_real_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+    fs::symlink_metadata(path)
+        .is_ok_and(|m| !crate::is_symlink_or_reparse(&m) && m.file_type().is_dir())
 }
 
 fn is_real_file(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+    fs::symlink_metadata(path)
+        .is_ok_and(|m| !crate::is_symlink_or_reparse(&m) && m.file_type().is_file())
 }
 
 fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, SiteError> {
@@ -1554,13 +1556,13 @@ fn discover_wallpapers(repo_root: &Path) -> Vec<WallpaperEntry> {
     };
     let mut entries = Vec::new();
     for entry in rd.take(MAX_DIR_ENTRIES).filter_map(Result::ok) {
-        let Ok(ft) = entry.file_type() else {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
-        if ft.is_symlink() || !ft.is_file() {
+        if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
             continue;
         }
-        let path = entry.path();
         let ext_ok = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
             matches!(
                 e.to_ascii_lowercase().as_str(),
