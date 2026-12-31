@@ -410,6 +410,17 @@ pub enum LodeMutator {
     PrismMagnet,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Lunar Patrol buggy game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoverMutator {
+    /// Sharbh `rover`: `B` activates shield dome and clears ahead boulders (3.5s).
+    CedarShield,
+    /// Shulni `slagrover`: `B` activates turbo surge and shockwave (3.0s).
+    SlagTurbo,
+    /// Prangri `prismrover`: `B` fires sweeping dual laser clearing boulders and saucers.
+    PrismBeam,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -449,6 +460,7 @@ pub trait WorldPack: Copy {
     fn vial_title(self) -> &'static str;
     fn raid_title(self) -> &'static str;
     fn lode_title(self) -> &'static str;
+    fn rover_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -486,6 +498,7 @@ pub trait WorldPack: Copy {
     fn vial_mutator(self) -> VialMutator;
     fn raid_mutator(self) -> RaidMutator;
     fn lode_mutator(self) -> LodeMutator;
+    fn rover_mutator(self) -> RoverMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -536,6 +549,7 @@ pub trait WorldPack: Copy {
     fn vial_caption_start(self) -> &'static str;
     fn raid_caption_start(self) -> &'static str;
     fn lode_caption_start(self) -> &'static str;
+    fn rover_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 
     /// Per-world cinema optics palette (`Sharbh` Legacy cyan, `Shulni` Ares crimson, `Prangri` ISO silver).

@@ -74,3 +74,5 @@ kata: 36-fuel-burn-step|developer|beginner|rustc_test|main.rs|steps_fuel_drain_a
 hint: 36-fuel-burn-step|Use fuel.min(100).saturating_sub(burn), then add refill with saturating_add when over_depot is true and clamp with .min(100).
 kata: 37-pit-refill-timer|developer|beginner|rustc_test|main.rs|steps_pit_refill_timers_and_counts_closures|Step Pit Refill Timers|Decrement active pit refill timers by dt_ms using saturating math and count pits that reach 0.
 hint: 37-pit-refill-timer|Skip entries already at 0, compute t.saturating_sub(dt_ms), and increment closed when rem == 0.
+kata: 38-crater-span-check|developer|beginner|rustc_test|main.rs|computes_clamped_crater_span_by_sector|Compute Clamped Crater Span|Compute base width 20 plus 6 per sector above 1, add roughness capped at 18, and clamp to 20..=56.
+hint: 38-crater-span-check|Use saturating_sub, saturating_mul, saturating_add, roughness.min(18), and clamp(20, 56).

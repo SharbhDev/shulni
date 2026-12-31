@@ -938,4 +938,48 @@ mod tests {
         );
         assert!(g.mutator_active());
     }
+
+    #[test]
+    fn forge_rover_initializes_jumps_fires_mutates_and_renders() {
+        use crate::core::protocol::{GAME_ID_ROVER, IN_BOARD, IN_JUMP, IN_SWAP, InputState};
+        use crate::core::rover::RoverGame;
+        use crate::core::sim::FlagshipGame;
+        let mut e = match FlagshipEngine::new(ShulniWorld, GAME_ID_ROVER, 20_816, 960, 540, 0) {
+            Ok(x) => x,
+            Err(_) => panic!("rover init failed"),
+        };
+        assert_eq!(e.tick(16_667), RC_OK);
+        assert!(e.render().is_ok_and(|n| n > 1_000));
+
+        let mut g = RoverGame::new(ShulniWorld, 20_816, 0, 0);
+        let mut aud = Vec::new();
+        assert!(g.hazard_count() >= 5);
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_JUMP,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        assert!(g.jumping());
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_SWAP,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        assert!(g.bolt_count() >= 2);
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_BOARD,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        assert!(g.mutator_active());
+    }
 }

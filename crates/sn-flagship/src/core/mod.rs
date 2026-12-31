@@ -30,6 +30,7 @@ pub mod pool;
 pub mod protocol;
 pub mod raid;
 pub mod roll;
+pub mod rover;
 pub mod runner;
 pub mod scene;
 pub mod sim;
