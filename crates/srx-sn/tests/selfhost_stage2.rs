@@ -5242,6 +5242,45 @@ pub fn for_acc(a: U8, b: U8) -> U8 ! {} {
     }
     s
 }
+fn ref_add(x: &mut U8, v: U8) -> Unit ! {} { x += v }
+pub fn ref_add_set(a: U8, b: U8) -> U8 ! {} {
+    let y: U8 = a
+    ref_add(&mut y, b)
+    y
+}
+fn ref_set(x: &mut U8, v: U8) -> Unit ! {} { x = v }
+fn ref_reborrow(x: &mut U8, v: U8) -> Unit ! {} { ref_set(&mut x, v) }
+pub fn ref_assign(a: U8, b: U8) -> U8 ! {} {
+    let y: U8 = a
+    ref_reborrow(&mut y, b)
+    y
+}
+fn ref_read(x: &U8, v: U8) -> U8 ! {} { x + v }
+pub fn ref_sum(a: U8, b: U8) -> U8 ! {} { ref_read(&a, b) }
+fn ref_branch(x: &I16, out: &mut I16) -> Unit ! {} {
+    if x > 3 {
+        out = x * x
+    } else {
+        out = -x
+    }
+}
+pub fn ref_square(a: I16) -> I16 ! {} {
+    let r: I16 = 0
+    ref_branch(&a, &mut r)
+    r
+}
+fn ref_whole(c: &mut Cell8, v: U8) -> Unit ! {} { c = Cell8 { v: v, w: 0 } }
+pub fn ref_struct(a: U8, b: U8) -> U8 ! {} {
+    let c: Cell8 = Cell8 { v: a, w: 0 }
+    ref_whole(&mut c, b)
+    c.v
+}
+fn ref_inc(x: &mut U64) -> Unit ! {} { x += 1 }
+pub fn ref_u64(a: U64) -> U64 ! {} {
+    let y: U64 = a
+    ref_inc(&mut y)
+    y
+}
 "#;
 
 /// C prototype, argument list, and whether `srx-sn` traps on it.
@@ -5372,6 +5411,17 @@ const WIDTH_TRAP_CASES: &[(&str, &str, bool)] = &[
     ("uint8_t sn_for_plus(uint8_t, uint8_t)", "200, 255", false),
     ("uint8_t sn_for_acc(uint8_t, uint8_t)", "200, 202", false),
     ("uint8_t sn_for_acc(uint8_t, uint8_t)", "200, 255", true),
+    ("uint8_t sn_ref_add_set(uint8_t, uint8_t)", "200, 55", false),
+    ("uint8_t sn_ref_add_set(uint8_t, uint8_t)", "200, 56", true),
+    ("uint8_t sn_ref_assign(uint8_t, uint8_t)", "1, 250", false),
+    ("uint8_t sn_ref_sum(uint8_t, uint8_t)", "254, 1", false),
+    ("uint8_t sn_ref_sum(uint8_t, uint8_t)", "255, 1", true),
+    ("int16_t sn_ref_square(int16_t)", "-5", false),
+    ("int16_t sn_ref_square(int16_t)", "181", false),
+    ("int16_t sn_ref_square(int16_t)", "182", true),
+    ("uint8_t sn_ref_struct(uint8_t, uint8_t)", "1, 2", false),
+    ("uint64_t sn_ref_u64(uint64_t)", "41", false),
+    ("uint64_t sn_ref_u64(uint64_t)", "UINT64_MAX", true),
 ];
 
 /// Builds `WIDTH_TRAP_SN` with the self-hosted compiler and with `srx-sn`, then requires

@@ -865,6 +865,29 @@ fn fn_param_ref_kind(a: &AstBuf, fi: U32, ln: U32, h: U64) -> U32 {
     0
 }
 
+fn put_value_ident(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, lvln: &[U32; 64], lvh: &[U64; 64], lvcnt: U32, frame_mask: U64, st: U32, ln: U32, h: U64, is_target: Bool) -> Unit {
+    let deref = false
+    let pst = a.fn_p_st[fi % FN_CAP]
+    let pcnt = a.fn_p_cnt[fi % FN_CAP]
+    let i: U32 = 0
+    while i < pcnt {
+        let gp = (pst + i) % PARAM_CAP
+        if a.p_name_ln[gp] == ln && a.p_name_h[gp] == h {
+            deref = a.p_ref_kind[gp] != 0 && a.p_arr_len[gp] == 0 && (is_target || scalar_ty_code(a.p_ty_ln[gp], a.p_ty_h[gp]) != 0 || a.p_ty_ln[gp] == 3 && a.p_ty_h[gp] == 1465811)
+        }
+        i += 1
+    }
+    if deref {
+        put_byte(o, 40)
+        put_byte(o, 42)
+    }
+    put_frame_prefix(o, a, lvln, lvh, lvcnt, frame_mask, ln, h)
+    put_var_ident(o, s, a, st, ln)
+    if deref {
+        put_byte(o, 41)
+    }
+}
+
 fn emit_var_struct_ty(ln_arr: &[U32; 64], h_arr: &[U64; 64], sty_arr: &[U32; 64], cnt: U32, ln: U32, h: U64) -> U32 {
     let lim: U32 = if cnt > 64 {
         64
@@ -4601,8 +4624,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                     continue
                 }
             }
-            put_frame_prefix(o, a, lvln, lvh, lvcnt, frame_mask, a.ex_name_ln[val], a.ex_name_h[val])
-            put_var_ident(o, s, a, a.ex_name_st[val], a.ex_name_ln[val])
+            put_value_ident(o, s, a, fi, lvln, lvh, lvcnt, frame_mask, a.ex_name_st[val], a.ex_name_ln[val], a.ex_name_h[val], false)
             continue
         }
         if k == EX_ENUM_VAL {
@@ -6392,8 +6414,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     }
                     emit_stmt_hoists(o, s, a, bi, cur_gfi, a.st_expr[gs], depth, &mut hc, &mut try_ex, &mut try_tmp, &mut ms_ex, &mut ms_tmp, &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &lvity, &mut used_traps)
                     put_indent(o, depth)
-                    put_frame_prefix(o, a, &lvln, &lvh, lvcnt, frame_mask, a.st_name_ln[gs], a.st_name_h[gs])
-                    put_var_ident(o, s, a, a.st_name_st[gs], a.st_name_ln[gs])
+                    put_value_ident(o, s, a, bi, &lvln, &lvh, lvcnt, frame_mask, a.st_name_st[gs], a.st_name_ln[gs], a.st_name_h[gs], true)
                     put_bytes_u64(o, 2112800, 3)
                     put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &lvity, &mut used_traps)
                     put_byte(o, 59)
