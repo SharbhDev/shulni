@@ -20,6 +20,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1925,6 +1926,7 @@ fn selfhost_stage2_host_compiles_entire_lex_sn_and_matches_stage1_tokens() -> Re
             ("cn_is_secret", "Bool", "false"),
             ("cn_val", "U64", "0"),
             ("cn_signed", "U32", "0"),
+            ("cn_ty", "U32", "0"),
         ],
         32,
         128,
@@ -1964,6 +1966,7 @@ fn selfhost_stage2_host_compiles_entire_lex_sn_and_matches_stage1_tokens() -> Re
             ("fn_ret_ty_ln", "U32", "0"),
             ("fn_ret_ty_h", "U64", "0"),
             ("fn_ret_wrap", "U32", "0"),
+            ("fn_ret_err", "U32", "0"),
             ("fn_has_eff", "Bool", "false"),
             ("fn_eff_mask", "U32", "0"),
             ("fn_p_st", "U32", "0"),
@@ -1999,6 +2002,7 @@ fn selfhost_stage2_host_compiles_entire_lex_sn_and_matches_stage1_tokens() -> Re
             ("p_ty_h", "U64", "0"),
             ("p_ref_kind", "U32", "0"),
             ("p_wrap", "U32", "0"),
+            ("p_err", "U32", "0"),
             ("p_arr_len", "U32", "0"),
             ("p_gty_st", "U32", "0"),
             ("p_gty_ln", "U32", "0"),
@@ -2039,6 +2043,7 @@ fn selfhost_stage2_host_compiles_entire_lex_sn_and_matches_stage1_tokens() -> Re
             ("st_ty_ln", "U32", "0"),
             ("st_ty_h", "U64", "0"),
             ("st_wrap", "U32", "0"),
+            ("st_err", "U32", "0"),
             ("st_arr_len", "U32", "0"),
             ("st_expr", "U32", "0"),
             ("st_expr2", "U32", "0"),
@@ -4209,6 +4214,7 @@ fn selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1() -> Resu
             ("cn_is_secret", "Bool", "false"),
             ("cn_val", "U64", "0"),
             ("cn_signed", "U32", "0"),
+            ("cn_ty", "U32", "0"),
         ],
         32,
         256,
@@ -4260,6 +4266,7 @@ fn selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1() -> Resu
             ("fn_ret_ty_ln", "U32", "0"),
             ("fn_ret_ty_h", "U64", "0"),
             ("fn_ret_wrap", "U32", "0"),
+            ("fn_ret_err", "U32", "0"),
             ("fn_has_eff", "Bool", "false"),
             ("fn_eff_mask", "U32", "0"),
             ("fn_p_st", "U32", "0"),
@@ -4295,6 +4302,7 @@ fn selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1() -> Resu
             ("p_ty_h", "U64", "0"),
             ("p_ref_kind", "U32", "0"),
             ("p_wrap", "U32", "0"),
+            ("p_err", "U32", "0"),
             ("p_arr_len", "U32", "0"),
             ("p_gty_st", "U32", "0"),
             ("p_gty_ln", "U32", "0"),
@@ -4335,6 +4343,7 @@ fn selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1() -> Resu
             ("st_ty_ln", "U32", "0"),
             ("st_ty_h", "U64", "0"),
             ("st_wrap", "U32", "0"),
+            ("st_err", "U32", "0"),
             ("st_arr_len", "U32", "0"),
             ("st_expr", "U32", "0"),
             ("st_expr2", "U32", "0"),
@@ -4933,7 +4942,7 @@ int main(int argc, char **argv) {
     fs::write(
         &s2_runner_c,
         format!(
-            "#define _CRT_SECURE_NO_WARNINGS 1\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\ntypedef struct srx_lex__SrcBuf {{ uint8_t bytes[4096]; uint32_t len; }} srx_lex__SrcBuf_t;\ntypedef struct srx_lex__TokBuf {{ uint32_t kinds[1024]; uint32_t starts[1024]; uint32_t lens[1024]; uint64_t hashes[1024]; uint64_t vals[1024]; uint32_t count; }} srx_lex__TokBuf_t;\ntypedef struct srx_parse__AstBuf {{ uint32_t mod_name_st[8]; uint32_t mod_name_ln[8]; uint64_t mod_name_h[8]; uint32_t mod_count; uint32_t imp_from_mod[32]; uint32_t imp_mod_ln[32]; uint64_t imp_mod_h[32]; uint32_t imp_item_ln[32]; uint64_t imp_item_h[32]; uint32_t imp_alias_ln[32]; uint64_t imp_alias_h[32]; uint8_t imp_is_pub[32]; uint32_t imp_count; uint32_t en_name_st[8]; uint32_t en_name_ln[8]; uint64_t en_name_h[8]; uint32_t en_mod[8]; uint8_t en_is_pub[8]; uint32_t en_v_st[8]; uint32_t en_v_cnt[8]; uint8_t en_is_tagged[8]; uint8_t en_is_iface[8]; uint32_t en_count; uint32_t ev_name_st[32]; uint32_t ev_name_ln[32]; uint64_t ev_name_h[32]; uint8_t ev_has_payload[32]; uint32_t ev_pty_ln[32]; uint64_t ev_pty_h[32]; uint8_t ev_pty_is_secret[32]; uint32_t ev_count; uint32_t ifm_iface[16]; uint32_t ifm_name_st[16]; uint32_t ifm_name_ln[16]; uint64_t ifm_name_h[16]; uint32_t ifm_p_cnt[16]; uint32_t ifm_ret_ty_ln[16]; uint64_t ifm_ret_ty_h[16]; uint8_t ifm_ret_is_unit[16]; uint32_t ifm_eff_mask[16]; uint32_t ifm_count; uint32_t im_iface[16]; uint32_t im_ty_st[16]; uint32_t im_ty_ln[16]; uint64_t im_ty_h[16]; uint32_t im_count; uint32_t ma_pat_kind[32]; uint64_t ma_pat_val[32]; uint32_t ma_en_st[32]; uint32_t ma_en_ln[32]; uint64_t ma_en_h[32]; uint32_t ma_va_st[32]; uint32_t ma_va_ln[32]; uint32_t ma_bind_st[32]; uint32_t ma_bind_ln[32]; uint64_t ma_bind_h[32]; uint32_t ma_expr[32]; uint32_t ma_count; uint32_t cn_name_st[32]; uint32_t cn_name_ln[32]; uint64_t cn_name_h[32]; uint32_t cn_mod[32]; uint8_t cn_is_pub[32]; uint8_t cn_is_secret[32]; uint64_t cn_val[32]; uint32_t cn_signed[32]; uint32_t cn_count; uint32_t sd_name_st[8]; uint32_t sd_name_ln[8]; uint64_t sd_name_h[8]; uint32_t sd_mod[8]; uint8_t sd_is_pub[8]; uint32_t sd_f_st[8]; uint32_t sd_f_cnt[8]; uint32_t sd_tp_ln[8]; uint64_t sd_tp_h[8]; uint32_t sd_cp_ln[8]; uint64_t sd_cp_h[8]; uint32_t sd_gen_ord[8]; uint32_t sd_count; uint32_t sf_name_st[32]; uint32_t sf_name_ln[32]; uint64_t sf_name_h[32]; uint32_t sf_ty_ln[32]; uint64_t sf_ty_h[32]; uint32_t sf_arr_len[32]; uint8_t sf_is_secret[32]; uint32_t sf_count; uint32_t si_name_st[64]; uint32_t si_name_ln[64]; uint64_t si_name_h[64]; uint32_t si_expr[64]; uint32_t si_count; uint32_t fn_name_st[32]; uint32_t fn_name_ln[32]; uint64_t fn_name_h[32]; uint32_t fn_mod[32]; uint8_t fn_is_pub[32]; uint8_t fn_is_no_trap[32]; uint8_t fn_is_extern[32]; uint8_t fn_is_trusted_extern[32]; uint8_t fn_is_crypto_leaf[32]; uint8_t fn_is_allow_secret[32]; uint8_t fn_has_ret[32]; uint8_t fn_ret_is_unit[32]; uint32_t fn_ret_ty_st[32]; uint32_t fn_ret_ty_ln[32]; uint64_t fn_ret_ty_h[32]; uint32_t fn_ret_wrap[32]; uint8_t fn_has_eff[32]; uint32_t fn_eff_mask[32]; uint32_t fn_p_st[32]; uint32_t fn_p_cnt[32]; uint32_t fn_req_st[32]; uint32_t fn_req_cnt[32]; uint32_t fn_s_st[32]; uint32_t fn_s_cnt[32]; uint32_t fn_tp_ln[32]; uint64_t fn_tp_h[32]; uint32_t fn_tp_bnd_ln[32]; uint64_t fn_tp_bnd_h[32]; uint32_t fn_cp_ln[32]; uint64_t fn_cp_h[32]; uint32_t fn_gen_ord[32]; uint32_t fn_impl_if[32]; uint32_t fn_impl_ty_st[32]; uint32_t fn_impl_ty_ln[32]; uint64_t fn_impl_ty_h[32]; uint32_t fn_count; uint32_t req_cond[32]; uint32_t req_else[32]; uint8_t req_has_else[32]; uint8_t req_is_ensures[32]; uint32_t req_count; uint32_t p_name_st[64]; uint32_t p_name_ln[64]; uint64_t p_name_h[64]; uint32_t p_ty_st[64]; uint32_t p_ty_ln[64]; uint64_t p_ty_h[64]; uint32_t p_ref_kind[64]; uint32_t p_wrap[64]; uint32_t p_arr_len[64]; uint32_t p_gty_st[64]; uint32_t p_gty_ln[64]; uint64_t p_gty_h[64]; uint32_t p_gn[64]; uint32_t p_count; uint32_t st_kind[256]; uint32_t st_name_st[256]; uint32_t st_name_ln[256]; uint64_t st_name_h[256]; uint32_t st_ty_st[256]; uint32_t st_ty_ln[256]; uint64_t st_ty_h[256]; uint32_t st_wrap[256]; uint32_t st_arr_len[256]; uint32_t st_expr[256]; uint32_t st_expr2[256]; uint32_t st_count; uint32_t ex_kind[512]; uint32_t ex_op[512]; uint32_t ex_lhs[512]; uint32_t ex_rhs[512]; uint32_t ex_name_st[512]; uint32_t ex_name_ln[512]; uint64_t ex_name_h[512]; uint64_t ex_val[512]; uint32_t ex_argc[512]; uint32_t ex_count; uint32_t ca_expr[256]; uint32_t ca_count; uint32_t tc_ex[32]; uint32_t tc_ord[32]; uint32_t tc_ty_st[32]; uint32_t tc_ty_ln[32]; uint64_t tc_ty_h[32]; uint32_t tc_n[32]; uint32_t tc_gfi[32]; uint32_t tc_count; uint32_t gs_sd[16]; uint32_t gs_ty_st[16]; uint32_t gs_ty_ln[16]; uint64_t gs_ty_h[16]; uint32_t gs_n[16]; uint32_t gs_count; uint32_t gf_fn[32]; uint32_t gf_ty_st[32]; uint32_t gf_ty_ln[32]; uint64_t gf_ty_h[32]; uint32_t gf_n[32]; uint32_t gf_count; uint8_t uses_result; uint8_t uses_option; uint8_t uses_slice; uint8_t has_stored_borrow; uint8_t has_secret_container; uint32_t pos; }} srx_parse__AstBuf_t;\ntypedef struct srx_emit__OutBuf {{ uint8_t bytes[16384]; uint32_t len; uint8_t overflow; }} srx_emit__OutBuf_t;\nuint32_t sn_lex__lex_all(const srx_lex__SrcBuf_t *s, srx_lex__TokBuf_t *t);\nuint32_t sn_parse__parse_module(const srx_lex__TokBuf_t *t, srx_parse__AstBuf_t *a);\nuint32_t sn_check__check_module(srx_parse__AstBuf_t *a);\nuint32_t sn_emit__emit_c11_buf(const srx_lex__SrcBuf_t *s, const srx_parse__AstBuf_t *a, srx_emit__OutBuf_t *o);\nuint64_t sn_emit__out_digest_m61(const srx_emit__OutBuf_t *o);\n#define LEX_SRC_T srx_lex__SrcBuf_t\n#define LEX_TOK_T srx_lex__TokBuf_t\n#define PARSE_AST_T srx_parse__AstBuf_t\n#define EMIT_OUT_T srx_emit__OutBuf_t\n#define COPY_SRC(s, d, n) memcpy((s)->bytes, (d), (size_t)(n))\n{shared_main}"
+            "#define _CRT_SECURE_NO_WARNINGS 1\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\ntypedef struct srx_lex__SrcBuf {{ uint8_t bytes[4096]; uint32_t len; }} srx_lex__SrcBuf_t;\ntypedef struct srx_lex__TokBuf {{ uint32_t kinds[1024]; uint32_t starts[1024]; uint32_t lens[1024]; uint64_t hashes[1024]; uint64_t vals[1024]; uint32_t count; }} srx_lex__TokBuf_t;\ntypedef struct srx_parse__AstBuf {{ uint32_t mod_name_st[8]; uint32_t mod_name_ln[8]; uint64_t mod_name_h[8]; uint32_t mod_count; uint32_t imp_from_mod[32]; uint32_t imp_mod_ln[32]; uint64_t imp_mod_h[32]; uint32_t imp_item_ln[32]; uint64_t imp_item_h[32]; uint32_t imp_alias_ln[32]; uint64_t imp_alias_h[32]; uint8_t imp_is_pub[32]; uint32_t imp_count; uint32_t en_name_st[8]; uint32_t en_name_ln[8]; uint64_t en_name_h[8]; uint32_t en_mod[8]; uint8_t en_is_pub[8]; uint32_t en_v_st[8]; uint32_t en_v_cnt[8]; uint8_t en_is_tagged[8]; uint8_t en_is_iface[8]; uint32_t en_count; uint32_t ev_name_st[32]; uint32_t ev_name_ln[32]; uint64_t ev_name_h[32]; uint8_t ev_has_payload[32]; uint32_t ev_pty_ln[32]; uint64_t ev_pty_h[32]; uint8_t ev_pty_is_secret[32]; uint32_t ev_count; uint32_t ifm_iface[16]; uint32_t ifm_name_st[16]; uint32_t ifm_name_ln[16]; uint64_t ifm_name_h[16]; uint32_t ifm_p_cnt[16]; uint32_t ifm_ret_ty_ln[16]; uint64_t ifm_ret_ty_h[16]; uint8_t ifm_ret_is_unit[16]; uint32_t ifm_eff_mask[16]; uint32_t ifm_count; uint32_t im_iface[16]; uint32_t im_ty_st[16]; uint32_t im_ty_ln[16]; uint64_t im_ty_h[16]; uint32_t im_count; uint32_t ma_pat_kind[32]; uint64_t ma_pat_val[32]; uint32_t ma_en_st[32]; uint32_t ma_en_ln[32]; uint64_t ma_en_h[32]; uint32_t ma_va_st[32]; uint32_t ma_va_ln[32]; uint32_t ma_bind_st[32]; uint32_t ma_bind_ln[32]; uint64_t ma_bind_h[32]; uint32_t ma_expr[32]; uint32_t ma_count; uint32_t cn_name_st[32]; uint32_t cn_name_ln[32]; uint64_t cn_name_h[32]; uint32_t cn_mod[32]; uint8_t cn_is_pub[32]; uint8_t cn_is_secret[32]; uint64_t cn_val[32]; uint32_t cn_signed[32]; uint32_t cn_ty[32]; uint32_t cn_count; uint32_t sd_name_st[8]; uint32_t sd_name_ln[8]; uint64_t sd_name_h[8]; uint32_t sd_mod[8]; uint8_t sd_is_pub[8]; uint32_t sd_f_st[8]; uint32_t sd_f_cnt[8]; uint32_t sd_tp_ln[8]; uint64_t sd_tp_h[8]; uint32_t sd_cp_ln[8]; uint64_t sd_cp_h[8]; uint32_t sd_gen_ord[8]; uint32_t sd_count; uint32_t sf_name_st[32]; uint32_t sf_name_ln[32]; uint64_t sf_name_h[32]; uint32_t sf_ty_ln[32]; uint64_t sf_ty_h[32]; uint32_t sf_arr_len[32]; uint8_t sf_is_secret[32]; uint32_t sf_count; uint32_t si_name_st[64]; uint32_t si_name_ln[64]; uint64_t si_name_h[64]; uint32_t si_expr[64]; uint32_t si_count; uint32_t fn_name_st[32]; uint32_t fn_name_ln[32]; uint64_t fn_name_h[32]; uint32_t fn_mod[32]; uint8_t fn_is_pub[32]; uint8_t fn_is_no_trap[32]; uint8_t fn_is_extern[32]; uint8_t fn_is_trusted_extern[32]; uint8_t fn_is_crypto_leaf[32]; uint8_t fn_is_allow_secret[32]; uint8_t fn_has_ret[32]; uint8_t fn_ret_is_unit[32]; uint32_t fn_ret_ty_st[32]; uint32_t fn_ret_ty_ln[32]; uint64_t fn_ret_ty_h[32]; uint32_t fn_ret_wrap[32]; uint32_t fn_ret_err[32]; uint8_t fn_has_eff[32]; uint32_t fn_eff_mask[32]; uint32_t fn_p_st[32]; uint32_t fn_p_cnt[32]; uint32_t fn_req_st[32]; uint32_t fn_req_cnt[32]; uint32_t fn_s_st[32]; uint32_t fn_s_cnt[32]; uint32_t fn_tp_ln[32]; uint64_t fn_tp_h[32]; uint32_t fn_tp_bnd_ln[32]; uint64_t fn_tp_bnd_h[32]; uint32_t fn_cp_ln[32]; uint64_t fn_cp_h[32]; uint32_t fn_gen_ord[32]; uint32_t fn_impl_if[32]; uint32_t fn_impl_ty_st[32]; uint32_t fn_impl_ty_ln[32]; uint64_t fn_impl_ty_h[32]; uint32_t fn_count; uint32_t req_cond[32]; uint32_t req_else[32]; uint8_t req_has_else[32]; uint8_t req_is_ensures[32]; uint32_t req_count; uint32_t p_name_st[64]; uint32_t p_name_ln[64]; uint64_t p_name_h[64]; uint32_t p_ty_st[64]; uint32_t p_ty_ln[64]; uint64_t p_ty_h[64]; uint32_t p_ref_kind[64]; uint32_t p_wrap[64]; uint32_t p_err[64]; uint32_t p_arr_len[64]; uint32_t p_gty_st[64]; uint32_t p_gty_ln[64]; uint64_t p_gty_h[64]; uint32_t p_gn[64]; uint32_t p_count; uint32_t st_kind[256]; uint32_t st_name_st[256]; uint32_t st_name_ln[256]; uint64_t st_name_h[256]; uint32_t st_ty_st[256]; uint32_t st_ty_ln[256]; uint64_t st_ty_h[256]; uint32_t st_wrap[256]; uint32_t st_err[256]; uint32_t st_arr_len[256]; uint32_t st_expr[256]; uint32_t st_expr2[256]; uint32_t st_count; uint32_t ex_kind[512]; uint32_t ex_op[512]; uint32_t ex_lhs[512]; uint32_t ex_rhs[512]; uint32_t ex_name_st[512]; uint32_t ex_name_ln[512]; uint64_t ex_name_h[512]; uint64_t ex_val[512]; uint32_t ex_argc[512]; uint32_t ex_count; uint32_t ca_expr[256]; uint32_t ca_count; uint32_t tc_ex[32]; uint32_t tc_ord[32]; uint32_t tc_ty_st[32]; uint32_t tc_ty_ln[32]; uint64_t tc_ty_h[32]; uint32_t tc_n[32]; uint32_t tc_gfi[32]; uint32_t tc_count; uint32_t gs_sd[16]; uint32_t gs_ty_st[16]; uint32_t gs_ty_ln[16]; uint64_t gs_ty_h[16]; uint32_t gs_n[16]; uint32_t gs_count; uint32_t gf_fn[32]; uint32_t gf_ty_st[32]; uint32_t gf_ty_ln[32]; uint64_t gf_ty_h[32]; uint32_t gf_n[32]; uint32_t gf_count; uint8_t uses_result; uint8_t uses_option; uint8_t uses_slice; uint8_t has_stored_borrow; uint8_t has_secret_container; uint32_t pos; }} srx_parse__AstBuf_t;\ntypedef struct srx_emit__OutBuf {{ uint8_t bytes[16384]; uint32_t len; uint8_t overflow; }} srx_emit__OutBuf_t;\nuint32_t sn_lex__lex_all(const srx_lex__SrcBuf_t *s, srx_lex__TokBuf_t *t);\nuint32_t sn_parse__parse_module(const srx_lex__TokBuf_t *t, srx_parse__AstBuf_t *a);\nuint32_t sn_check__check_module(srx_parse__AstBuf_t *a);\nuint32_t sn_emit__emit_c11_buf(const srx_lex__SrcBuf_t *s, const srx_parse__AstBuf_t *a, srx_emit__OutBuf_t *o);\nuint64_t sn_emit__out_digest_m61(const srx_emit__OutBuf_t *o);\n#define LEX_SRC_T srx_lex__SrcBuf_t\n#define LEX_TOK_T srx_lex__TokBuf_t\n#define PARSE_AST_T srx_parse__AstBuf_t\n#define EMIT_OUT_T srx_emit__OutBuf_t\n#define COPY_SRC(s, d, n) memcpy((s)->bytes, (d), (size_t)(n))\n{shared_main}"
         ),
     )
     .map_err(|e| e.to_string())?;
@@ -5603,6 +5612,390 @@ int main(void) {
     Ok(())
 }
 
+/// `(label, source, rc)`: `rc` is the self-hosted `check` result, `0` when the
+/// source is valid, `ERR_INT_RANGE` (52), or `ERR_INT_NARROW` (53).
+/// `srx-sn` gives the same verdict for each source.
+const INT_SINK_CASES: &[(&str, &str, u32)] = &[
+    // Literal values (#399).
+    ("ret", "pub fn f() -> U8 ! {} { 300 }\n", 52),
+    ("sum", "pub fn f() -> U8 ! {} { 200 + 100 }\n", 52),
+    ("diff", "pub fn f() -> U8 ! {} { 5 - 6 }\n", 52),
+    ("prod", "pub fn f() -> U16 ! {} { 256 * 256 }\n", 52),
+    ("neg", "pub fn f() -> I8 ! {} { -129 }\n", 52),
+    (
+        "wide",
+        "pub fn f() -> U32 ! {} { return 4294967295 + 1 }\n",
+        52,
+    ),
+    ("huge", "pub fn f() -> U32 ! {} { 9999999999 - 1 }\n", 52),
+    ("ann", "pub fn f() -> U8 ! {} { let x: U8 = 300  x }\n", 52),
+    (
+        "arg",
+        "fn g(x: U8) -> U8 ! {} { x }\npub fn f() -> U8 ! {} { g(300) }\n",
+        52,
+    ),
+    (
+        "const",
+        "pub const K: U8 = 300\npub fn f() -> U8 ! {} { K }\n",
+        52,
+    ),
+    ("operand", "pub fn f(x: U8) -> U8 ! {} { x + 300 }\n", 52),
+    ("bitop", "pub fn f(x: U8) -> U8 ! {} { x | 256 }\n", 52),
+    ("cond", "pub fn f(x: U8) -> Bool ! {} { x + 300 > 0 }\n", 52),
+    (
+        "compound",
+        "pub fn f(x: U8) -> U8 ! {} { let r: U8 = x  r += 300  r }\n",
+        52,
+    ),
+    (
+        "field",
+        "pub struct S { v: U8 }\npub fn f() -> S ! {} { S { v: 300 } }\n",
+        52,
+    ),
+    (
+        "elem",
+        "pub fn f() -> U8 ! {} { let a: [U8; 2] = [1, 300]  a[0] }\n",
+        52,
+    ),
+    (
+        "repeat",
+        "pub fn f() -> U8 ! {} { let a: [U8; 2] = [300; 2]  a[0] }\n",
+        52,
+    ),
+    (
+        "if",
+        "pub fn f(c: Bool) -> U8 ! {} { if c { 1 } else { 300 } }\n",
+        52,
+    ),
+    (
+        "match",
+        "pub fn f(c: U8) -> U8 ! {} { let y: U8 = match c { 0 => 1, _ => 300 }  y }\n",
+        52,
+    ),
+    (
+        "long",
+        "pub fn f() -> U8 ! {} { 4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4+4 }\n",
+        52,
+    ),
+    (
+        "forlit",
+        "pub fn f() -> U8 ! {} { for i in 0..300 { let y: U8 = i }  0 }\n",
+        52,
+    ),
+    (
+        "fits",
+        "fn g(x: I8) -> I8 ! {} { x }\npub fn f() -> U8 ! {} { let a: I8 = g(-128)  let b: U8 = 1000 - 800  b + 2 * 3 }\n",
+        0,
+    ),
+    (
+        "u64",
+        "pub fn f(x: U64) -> U64 ! {} { let y: U8 = 255  x + 18446744073709551615 }\n",
+        0,
+    ),
+    ("cmp", "pub fn f(x: U8) -> Bool ! {} { x < 300 }\n", 0),
+    // Implicit narrowing (#400).
+    ("param", "pub fn f(b: U64) -> U8 ! {} { b }\n", 53),
+    ("sign", "pub fn f(b: I32) -> U32 ! {} { b }\n", 53),
+    ("tosign", "pub fn f(b: U32) -> I32 ! {} { b }\n", 53),
+    ("widen", "pub fn f(b: U32) -> I64 ! {} { b }\n", 0),
+    (
+        "letlit",
+        "pub fn f() -> U8 ! {} { let x = 200  x + 100 }\n",
+        53,
+    ),
+    ("letfit", "pub fn f() -> U8 ! {} { let x = 5  x }\n", 0),
+    (
+        "letsub",
+        "pub fn f() -> U8 ! {} { let x = 200  x - 100 }\n",
+        0,
+    ),
+    (
+        "letmut",
+        "pub fn f() -> U8 ! {} { let x = 5  x = 6  x }\n",
+        53,
+    ),
+    (
+        "lettype",
+        "pub fn f(b: U64) -> U32 ! {} { let x = b & 255  x }\n",
+        53,
+    ),
+    (
+        "letann",
+        "pub fn f(b: U64) -> Unit ! {} { let y: I64 = b }\n",
+        53,
+    ),
+    ("mask", "pub fn f(b: U64) -> U8 ! {} { b & 255 }\n", 0),
+    ("smask", "pub fn f(b: I64) -> U8 ! {} { b & 255 }\n", 0),
+    ("wmask", "pub fn f(b: U64) -> U8 ! {} { b & 65535 }\n", 53),
+    ("rem", "pub fn f(b: U64) -> U8 ! {} { b % 256 }\n", 0),
+    ("srem", "pub fn f(b: I64) -> U8 ! {} { b % 10 }\n", 53),
+    ("shr", "pub fn f(b: U64) -> U8 ! {} { b >> 56 }\n", 0),
+    ("div", "pub fn f(b: U64) -> U8 ! {} { b / 2 }\n", 53),
+    (
+        "exact",
+        "pub fn f(b: U64) -> U8 ! {} { (b % 16) * (b % 17) }\n",
+        0,
+    ),
+    (
+        "addfit",
+        "pub fn f(b: U64) -> U8 ! {} { (b & 100) + (b & 100) }\n",
+        0,
+    ),
+    (
+        "addover",
+        "pub fn f(b: U64) -> U8 ! {} { (b & 200) + (b & 100) }\n",
+        53,
+    ),
+    ("typed", "pub fn f(b: U8) -> U8 ! {} { b * 200 }\n", 0),
+    (
+        "mixed",
+        "pub fn f(a: U8, b: U64) -> U8 ! {} { a + b }\n",
+        53,
+    ),
+    (
+        "joinfit",
+        "pub fn f(b: I8, c: U16) -> I32 ! {} { b + c }\n",
+        0,
+    ),
+    (
+        "joinwide",
+        "pub fn f(b: I8, c: U32) -> I32 ! {} { b + c }\n",
+        53,
+    ),
+    (
+        "u64signed",
+        "pub fn f(a: I64, b: U64) -> I64 ! {} { a + b }\n",
+        53,
+    ),
+    ("negu", "pub fn f(b: U8) -> U8 ! {} { -b }\n", 53),
+    ("bitnot", "pub fn f(b: U64) -> U8 ! {} { ~b }\n", 53),
+    (
+        "wrapadd",
+        "pub fn f(a: U8, b: U64) -> U8 ! {} { wrap_add(a, b) }\n",
+        53,
+    ),
+    (
+        "aswrap",
+        "pub fn f(a: U8, b: U64) -> U8 ! {} { as_u8_wrap(a + b) }\n",
+        0,
+    ),
+    (
+        "cconst",
+        "pub const K: U64 = 5\npub fn f() -> U8 ! {} { K }\n",
+        53,
+    ),
+    (
+        "assign",
+        "pub fn f(a: U8, b: U64) -> U8 ! {} { let r: U8 = a  r = b  r }\n",
+        53,
+    ),
+    (
+        "plus",
+        "pub fn f(a: U8, b: U64) -> U8 ! {} { let r: U8 = a  r += b  r }\n",
+        53,
+    ),
+    (
+        "orset",
+        "pub fn f(a: U8, b: U64) -> U8 ! {} { let r: U8 = a  r |= b  r }\n",
+        53,
+    ),
+    (
+        "divset",
+        "pub fn f(a: U8, b: U64) -> U8 ! {} { let r: U8 = a  r /= b  r }\n",
+        0,
+    ),
+    (
+        "andset",
+        "pub fn f(a: U8, b: U64) -> U8 ! {} { let r: U8 = a  r &= b  r }\n",
+        0,
+    ),
+    (
+        "mutref",
+        "pub fn f(x: &mut U8, b: U64) -> Unit ! {} { x = b }\n",
+        53,
+    ),
+    (
+        "lit_field",
+        "pub struct S { v: U8 }\npub fn f(b: U64) -> S ! {} { S { v: b } }\n",
+        53,
+    ),
+    (
+        "set_field",
+        "pub struct S { v: U8 }\npub fn f(s: &mut S, b: U64) -> Unit ! {} { s.v = b }\n",
+        53,
+    ),
+    (
+        "get_field",
+        "pub struct S { d: [U64; 2] }\npub fn f(s: S) -> U8 ! {} { s.d[0] }\n",
+        53,
+    ),
+    (
+        "set_elem",
+        "pub fn f(b: U64) -> U8 ! {} { let a: [U8; 2] = [0; 2]  a[0] = b  a[1] }\n",
+        53,
+    ),
+    (
+        "new_elem",
+        "pub fn f(b: U64) -> U8 ! {} { let a: [U8; 2] = [b, b]  a[1] }\n",
+        53,
+    ),
+    (
+        "get_elem",
+        "pub fn f(a: [U64; 2]) -> U8 ! {} { a[0] }\n",
+        53,
+    ),
+    (
+        "call",
+        "fn g(x: U8) -> U8 ! {} { x }\npub fn f(b: U64) -> U8 ! {} { g(b) }\n",
+        53,
+    ),
+    (
+        "branch",
+        "pub fn f(b: U64, c: Bool) -> U8 ! {} { if c { b } else { 0 } }\n",
+        53,
+    ),
+    (
+        "some",
+        "pub fn f(b: U64) -> Option<U8> ! {} { Some(b) }\n",
+        53,
+    ),
+    (
+        "ok",
+        "pub fn f(b: U64) -> Result<U8, U32> ! {} { Ok(b) }\n",
+        53,
+    ),
+    (
+        "err",
+        "pub fn f(b: U64) -> Result<U32, U8> ! {} { Err(b) }\n",
+        53,
+    ),
+    (
+        "variant",
+        "pub enum E { V(U8), W }\npub fn f(b: U64) -> E ! {} { V(b) }\n",
+        53,
+    ),
+    (
+        "forvar",
+        "pub fn f(b: U64) -> U8 ! {} { for i in 0..b { let y: U8 = i }  0 }\n",
+        53,
+    ),
+    (
+        "arm_err",
+        "pub fn f(r: Result<U8, U64>) -> U8 ! {} { match r { Ok(v) => v, Err(e) => e } }\n",
+        53,
+    ),
+    (
+        "let_err",
+        "pub fn f(b: U64) -> Unit ! {} { let r: Result<U8, U8> = Err(b) }\n",
+        53,
+    ),
+    (
+        "arg_err",
+        "fn g(r: Result<U8, U8>) -> U8 ! {} { 0 }\npub fn f(b: U64) -> U8 ! {} { g(Err(b)) }\n",
+        53,
+    ),
+    (
+        "let_arm",
+        "pub fn f(b: U64) -> U8 ! {} { let r: Result<U8, U64> = Err(b)  match r { Ok(v) => v, Err(e) => e } }\n",
+        53,
+    ),
+    (
+        "try_err",
+        "pub fn f(r: Result<U8, U64>) -> Result<U8, U8> ! {} { let v = r?  Ok(v) }\n",
+        53,
+    ),
+    (
+        "method_ret",
+        "pub struct V { x: U64 }\npub interface Show { fn show(self: &V) -> U64 ! {} }\nimpl Show for V { fn show(self: &V) -> U64 ! {} { self.x } }\npub fn f(v: V) -> U8 ! {} { v.show() }\n",
+        53,
+    ),
+    (
+        "method_arg",
+        "pub struct V { x: U8 }\npub interface Show { fn show(self: &V, k: U8) -> U8 ! {} }\nimpl Show for V { fn show(self: &V, k: U8) -> U8 ! {} { k } }\npub fn f(v: V, b: U64) -> U8 ! {} { v.show(b) }\n",
+        53,
+    ),
+    (
+        "enum_method",
+        "pub enum E { A, B }\npub interface Show { fn show(self: &E) -> U64 ! {} }\nimpl Show for E { fn show(self: &E) -> U64 ! {} { 1 } }\npub fn f(e: E) -> U8 ! {} { e.show() }\n",
+        53,
+    ),
+    (
+        "gen_field",
+        "pub struct Box<T> { v: T }\npub fn f(b: Box<U64>) -> U8 ! {} { b.v }\n",
+        53,
+    ),
+    (
+        "gen_fits",
+        "pub struct Box<T> { v: T }\npub fn f(b: Box<U8>) -> U8 ! {} { b.v }\n",
+        0,
+    ),
+    (
+        "gen_set",
+        "pub struct Box<T> { v: T }\npub fn f(a: &mut Box<U8>, x: U64) -> Unit ! {} { a.v = x }\n",
+        53,
+    ),
+    (
+        "gen_let",
+        "pub struct Box<T> { v: T }\npub fn f(a: U64) -> Unit ! {} { let b: Box<U8> = Box { v: a } }\n",
+        53,
+    ),
+    (
+        "gen_elem",
+        "pub struct R<T, const N: U32> { a: [T; N] }\npub fn f(r: &mut R<U8, 4>, x: U64) -> Unit ! {} { r.a[0] = x }\n",
+        53,
+    ),
+    (
+        "try_widen",
+        "pub fn f(r: Result<U8, U8>) -> Result<U8, U64> ! {} { let v = r?  Ok(v) }\n",
+        0,
+    ),
+    (
+        "shadow",
+        "pub fn f(x: U64, r: Result<U8, U32>) -> U8 ! {} { match r { Ok(x) => x, Err(_) => 0 } }\n",
+        0,
+    ),
+    (
+        "scoped",
+        "pub fn f(c: Bool) -> U8 ! {} { if c { let x: U64 = 1 }  let x: U8 = 2  x }\n",
+        0,
+    ),
+];
+
+/// Runs each `INT_SINK_CASES` source through both compilers.
+fn assert_int_sinks_match_stage1(host_bin: &Path, out_dir: &Path) -> Result<(), String> {
+    let mut wrong = String::new();
+    for (label, src, rc) in INT_SINK_CASES {
+        let sn = out_dir.join(format!("sink_{label}.sn"));
+        fs::write(&sn, src).map_err(|e| e.to_string())?;
+        assert_eq!(
+            srx_sn::check_source("sink.sn", src).is_ok(),
+            *rc == 0,
+            "srx-sn verdict for {label}"
+        );
+        let r = Command::new(host_bin)
+            .arg(&sn)
+            .arg(out_dir.join(format!("sink_{label}.c")))
+            .output()
+            .map_err(|e| format!("run host stage2 on sink_{label}: {e}"))?;
+        let stderr = String::from_utf8_lossy(&r.stderr);
+        let as_expected = if *rc == 0 {
+            r.status.success()
+        } else {
+            stderr.contains(&format!("rc={rc} ovf=0"))
+        };
+        if !as_expected {
+            writeln!(
+                wrong,
+                "{label}: want rc={rc}, got {:?} {stderr}",
+                r.status.code()
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    assert!(wrong.is_empty(), "self-hosted integer checks:\n{wrong}");
+    Ok(())
+}
+
 /// Builds `WIDTH_TRAP_SN` with the self-hosted compiler and with `srx-sn`, then requires
 /// the same exit status and output from both binaries for each case.
 fn assert_width_traps_match_stage1(
@@ -5848,6 +6241,7 @@ fn selfhost_stage2_compiles_full_stdlib_crates_and_runs_parity_suites() -> Resul
             ("cn_is_secret", "Bool", "false"),
             ("cn_val", "U64", "0"),
             ("cn_signed", "U32", "0"),
+            ("cn_ty", "U32", "0"),
         ],
         32,
         128,
@@ -5907,6 +6301,7 @@ fn selfhost_stage2_compiles_full_stdlib_crates_and_runs_parity_suites() -> Resul
             ("fn_ret_ty_ln", "U32", "0"),
             ("fn_ret_ty_h", "U64", "0"),
             ("fn_ret_wrap", "U32", "0"),
+            ("fn_ret_err", "U32", "0"),
             ("fn_has_eff", "Bool", "false"),
             ("fn_eff_mask", "U32", "0"),
             ("fn_p_st", "U32", "0"),
@@ -5942,6 +6337,7 @@ fn selfhost_stage2_compiles_full_stdlib_crates_and_runs_parity_suites() -> Resul
             ("p_ty_h", "U64", "0"),
             ("p_ref_kind", "U32", "0"),
             ("p_wrap", "U32", "0"),
+            ("p_err", "U32", "0"),
             ("p_arr_len", "U32", "0"),
             ("p_gty_st", "U32", "0"),
             ("p_gty_ln", "U32", "0"),
@@ -5994,6 +6390,7 @@ fn selfhost_stage2_compiles_full_stdlib_crates_and_runs_parity_suites() -> Resul
             ("st_ty_ln", "U32", "0"),
             ("st_ty_h", "U64", "0"),
             ("st_wrap", "U32", "0"),
+            ("st_err", "U32", "0"),
             ("st_arr_len", "U32", "0"),
             ("st_expr", "U32", "0"),
             ("st_expr2", "U32", "0"),
@@ -8114,62 +8511,8 @@ int main(void) {
         );
     }
 
-    // #399: a literal value that does not fit its declared type is rejected (ERR_INT_RANGE).
-    for (label, src, ok) in [
-        ("ret", "pub fn f() -> U8 ! {} { 300 }\n", false),
-        ("sum", "pub fn f() -> U8 ! {} { 200 + 100 }\n", false),
-        ("diff", "pub fn f() -> U8 ! {} { 5 - 6 }\n", false),
-        ("prod", "pub fn f() -> U16 ! {} { 256 * 256 }\n", false),
-        ("neg", "pub fn f() -> I8 ! {} { -129 }\n", false),
-        (
-            "wide",
-            "pub fn f() -> U32 ! {} { return 4294967295 + 1 }\n",
-            false,
-        ),
-        (
-            "ann",
-            "pub fn f() -> U8 ! {} { let x: U8 = 300  x }\n",
-            false,
-        ),
-        (
-            "arg",
-            "fn g(x: U8) -> U8 ! {} { x }\npub fn f() -> U8 ! {} { g(300) }\n",
-            false,
-        ),
-        (
-            "fits",
-            "fn g(x: I8) -> I8 ! {} { x }\npub fn f() -> U8 ! {} { let a: I8 = g(-128)  let b: U8 = 1000 - 800  b + 2 * 3 }\n",
-            true,
-        ),
-        (
-            "u64",
-            "pub fn f(x: U64) -> U64 ! {} { let y: U8 = 255  x + 18446744073709551615 }\n",
-            true,
-        ),
-    ] {
-        let lit_sn = out_dir.join(format!("lit_{label}.sn"));
-        fs::write(&lit_sn, src).map_err(|e| e.to_string())?;
-        assert_eq!(
-            srx_sn::check_source("lit.sn", src).is_ok(),
-            ok,
-            "srx-sn verdict for {label}"
-        );
-        let r = Command::new(&host_bin)
-            .arg(&lit_sn)
-            .arg(out_dir.join(format!("lit_{label}.c")))
-            .output()
-            .map_err(|e| format!("run host stage2 on lit_{label}: {e}"))?;
-        let stderr = String::from_utf8_lossy(&r.stderr);
-        assert!(
-            if ok {
-                r.status.success()
-            } else {
-                stderr.contains("rc=52 ovf=0")
-            },
-            "literal range {label}: status={:?} stderr={stderr}",
-            r.status.code()
-        );
-    }
+    // #399, #400: the self-hosted `check` rejects what `srx-sn` rejects.
+    assert_int_sinks_match_stage1(&host_bin, &out_dir)?;
 
     // #378: `+ - *`, unary `-`, and compound forms trap at the declared width, as `srx-sn` does.
     assert_width_traps_match_stage1(&cc, is_msvc, &host_bin, &out_dir)?;

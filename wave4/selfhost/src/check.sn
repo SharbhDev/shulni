@@ -1,3 +1,7 @@
+use emit::emit_bind_variant
+use emit::emit_callee_idx
+use emit::emit_find_bind_arm
+use emit::join_ity
 use lex::TK_AMP
 use lex::TK_ANDAND
 use lex::TK_BANG
@@ -52,6 +56,7 @@ use parse::GEN_STRUCT_CAP
 use parse::IFM_CAP
 use parse::IMPL_CAP
 use parse::IMP_CAP
+use parse::INIT_CAP
 use parse::MATCH_ARM_CAP
 use parse::MOD_CAP
 use parse::PARAM_CAP
@@ -81,13 +86,30 @@ use parse::ST_LOOP_START
 use parse::ST_RETURN
 use parse::ST_WHILE_START
 use parse::TC_CAP
+use parse::UN_HANDLE_GEN
+use parse::UN_HANDLE_INDEX
 use parse::VARIANT_CAP
 use parse::WRAP_NONE
 use parse::WRAP_OPTION
 use parse::WRAP_RESULT
 use parse::WRAP_SECRET
 use parse::int_conv_builtin
+use parse::int_ty
 use parse::wrap_builtin_op
+
+struct IVal {
+    d: U32,
+    f: U32,
+    lo: U64,
+    hi: U64,
+    e: U32,
+}
+
+struct Num {
+    n: Bool,
+    m: U64,
+    o: Bool,
+}
 
 pub const ERR_PUB_SEAM_INCOMPLETE: U32 = 20
 
@@ -155,9 +177,7 @@ pub const ERR_RESERVED_NAME: U32 = 51
 
 pub const ERR_INT_RANGE: U32 = 52
 
-const LIT_NONE: U64 = 9223372036854775808
-
-const LIT_BIG: U64 = 4294967296
+pub const ERR_INT_NARROW: U32 = 53
 
 fn var_ref_kind(ln_arr: &[U32; 64], h_arr: &[U64; 64], ref_arr: &[U32; 64], cnt: U32, ln: U32, h: U64) -> U32 {
     let lim: U32 = if cnt > 64 {
@@ -1416,75 +1436,6 @@ fn check_contract_expr(a: &AstBuf, fi: U32, root: U32, is_ens: Bool, vln: &[U32;
     0
 }
 
-fn lit_val(a: &AstBuf, ex: U32) -> U64 ! {} {
-    let root: U32 = ex % EXPR_CAP
-    let i: U32 = root
-    while (a.ex_kind[i] == EX_BIN || a.ex_kind[i] == EX_UNARY) && a.ex_lhs[i] < i {
-        i = a.ex_lhs[i]
-    }
-    if root - i >= 64 {
-        return LIT_NONE
-    }
-    let vals: [U64; 64] = [9223372036854775808; 64]
-    while i <= root {
-        let k = a.ex_kind[i]
-        let op = a.ex_op[i]
-        let l: U64 = 0
-        let r: U64 = LIT_NONE
-        if k == EX_BIN {
-            l = vals[a.ex_lhs[i] & 63]
-            r = vals[a.ex_rhs[i] & 63]
-        }
-        if k == EX_UNARY && op == TK_MINUS {
-            r = vals[a.ex_lhs[i] & 63]
-        }
-        let v: U64 = LIT_NONE
-        if l != LIT_NONE && r != LIT_NONE {
-            if op == TK_PLUS {
-                v = wrap_add(l, r)
-            }
-            if op == TK_MINUS {
-                v = wrap_sub(l, r)
-            }
-            if op == TK_STAR {
-                v = wrap_mul(l, r)
-            }
-        }
-        if k == EX_INT {
-            v = a.ex_val[i]
-            if v > LIT_BIG {
-                v = LIT_BIG
-            }
-        }
-        vals[i & 63] = v
-        i += 1
-    }
-    vals[root & 63]
-}
-
-fn lit_over(a: &AstBuf, ex: U32, ty_ln: U32, ty_h: U64) -> Bool ! {} {
-    let sc = scalar_ty_code(ty_ln, ty_h)
-    if sc == 0 || sc > 6 {
-        return false
-    }
-    let v = lit_val(a, ex)
-    let limit: U64 = if sc % 3 == 1 {
-        255
-    } else {
-        if sc % 3 == 2 {
-            65535
-        } else {
-            4294967295
-        }
-    }
-    let bias: U64 = if sc > 3 {
-        limit / 2 + 1
-    } else {
-        0
-    }
-    v != LIT_NONE && wrap_add(v, bias) > limit
-}
-
 fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64], vsty: &[U32; 64], vety: &[U32; 64], varr: &[U32; 64], vref: &[U32; 64], vwrap: &[U32; 64], vgs: &[U32; 64], vcnt: U32, slice_mask: U64, float_mask: U64, lock_mask: &mut [U64; 1], reach: &mut [U64; 1024]) -> U32 {
     let stack: [U32; 256] = [0; 256]
     let stk_bln: [U32; 256] = [0; 256]
@@ -2266,14 +2217,6 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
             if a.fn_p_cnt[callee] != a.ex_argc[idx] {
                 return ERR_ARITY
             }
-            let ap: U32 = 0
-            while ap < a.ex_argc[idx] {
-                let gp: U32 = (a.fn_p_st[callee % FN_CAP] + ap) % PARAM_CAP
-                if a.p_arr_len[gp] == 0 && a.p_wrap[gp] == WRAP_NONE && lit_over(a, a.ca_expr[(a.ex_lhs[idx] + ap) % CALL_ARG_CAP], a.p_ty_ln[gp], a.p_ty_h[gp]) {
-                    return ERR_INT_RANGE
-                }
-                ap += 1
-            }
             let c_eff = a.fn_eff_mask[callee]
             let f_eff = a.fn_eff_mask[fi]
             if c_eff & ~f_eff != 0 {
@@ -2482,6 +2425,1186 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                 ai += 1
             }
         }
+    }
+    0
+}
+
+fn is_int_ty(d: U32) -> Bool {
+    d >= 1 && d <= 8
+}
+
+fn ty_max(d: U32) -> U64 {
+    let w = d - 1 & 3
+    let m: U64 = if w == 0 {
+        255
+    } else {
+        if w == 1 {
+            65535
+        } else {
+            if w == 2 {
+                4294967295
+            } else {
+                18446744073709551615
+            }
+        }
+    }
+    if d >= 5 {
+        m >> 1
+    } else {
+        m
+    }
+}
+
+fn iv(d: U32, f: U32, lo: U64, hi: U64) -> IVal {
+    IVal { d: d, f: f, lo: lo, hi: hi, e: 0 }
+}
+
+fn num(n: Bool, m: U64, o: Bool) -> Num {
+    Num { n: n, m: m, o: o }
+}
+
+fn iv_other(d: U32) -> IVal {
+    iv(d, 8, 0, 0)
+}
+
+fn iv_err(e: U32) -> IVal {
+    IVal { d: 0, f: 8, lo: 0, hi: 0, e: e }
+}
+
+fn iv_of(d: U32) -> IVal {
+    if !is_int_ty(d) {
+        return iv_other(d)
+    }
+    let m = ty_max(d)
+    if d >= 5 {
+        return iv(d, 2, m + 1, m)
+    }
+    iv(d, 0, 0, m)
+}
+
+fn iv_fits(v: &IVal, d: U32) -> Bool {
+    let m = ty_max(d)
+    let nm: U64 = if d >= 5 {
+        m + 1
+    } else {
+        0
+    }
+    v.f & 16 == 0 && (v.f & 2 == 0 || v.lo <= nm) && (v.f & 4 != 0 || v.hi <= m)
+}
+
+fn iv_sink(v: &IVal, t: U32) -> U32 {
+    if !is_int_ty(t) || v.f & 32 == 0 && (v.f & 8 != 0 || !is_int_ty(v.d)) || iv_fits(v, t) {
+        return 0
+    }
+    if v.f & 33 != 0 {
+        return ERR_INT_RANGE
+    }
+    ERR_INT_NARROW
+}
+
+fn n_add(an: Bool, am: U64, bn: Bool, bm: U64) -> Num {
+    if an == bn {
+        let s = wrap_add(am, bm)
+        return num(an, s, s < am)
+    }
+    if am >= bm {
+        return num(an && am != bm, am - bm, false)
+    }
+    num(bn, bm - am, false)
+}
+
+fn n_sub(an: Bool, am: U64, bn: Bool, bm: U64) -> Num {
+    n_add(an, am, !bn && bm != 0, bm)
+}
+
+fn n_mul(an: Bool, am: U64, bn: Bool, bm: U64) -> Num {
+    let p = wrap_mul(am, bm)
+    num(an != bn && p != 0, p, am != 0 && p / am != bm)
+}
+
+fn n_less(an: Bool, am: U64, bn: Bool, bm: U64) -> Bool {
+    if an != bn {
+        return an
+    }
+    if an {
+        return am > bm
+    }
+    am < bm
+}
+
+fn iv_lit(lo: &Num, hi: &Num) -> IVal {
+    let f: U32 = 1
+    let d: U32 = 4
+    if lo.n {
+        f = f | 2
+        d = 8
+    }
+    if hi.n {
+        f = f | 4
+    }
+    if lo.o || hi.o {
+        f = f | 16
+    }
+    iv(d, f, lo.m, hi.m)
+}
+
+fn iv_hull(x: &IVal, y: &IVal) -> IVal {
+    let lx = n_less(y.f & 2 != 0, y.lo, x.f & 2 != 0, x.lo)
+    let hx = n_less(x.f & 4 != 0, x.hi, y.f & 4 != 0, y.hi)
+    let f: U32 = (x.f | y.f) & 16 | x.f & 1
+    let lo = x.lo
+    let hi = x.hi
+    if lx {
+        f = f | y.f & 2
+        lo = y.lo
+    } else {
+        f = f | x.f & 2
+    }
+    if hx {
+        f = f | y.f & 4
+        hi = y.hi
+    } else {
+        f = f | x.f & 4
+    }
+    iv(x.d, f, lo, hi)
+}
+
+fn iv_folded(op: U32, l: &IVal, r: &IVal) -> IVal {
+    let an = l.f & 2 != 0
+    let bn = l.f & 4 != 0
+    let cn = r.f & 2 != 0
+    let dn = r.f & 4 != 0
+    let out = iv(4, 9, 0, 0)
+    if op == TK_PLUS {
+        let lo = n_add(an, l.lo, cn, r.lo)
+        let hi = n_add(bn, l.hi, dn, r.hi)
+        out = iv_lit(&lo, &hi)
+    }
+    if op == TK_MINUS {
+        let lo = n_sub(an, l.lo, dn, r.hi)
+        let hi = n_sub(bn, l.hi, cn, r.lo)
+        out = iv_lit(&lo, &hi)
+    }
+    if op == TK_STAR {
+        let i: U32 = 0
+        while i < 4 {
+            let xn = an
+            let xm = l.lo
+            if i >= 2 {
+                xn = bn
+                xm = l.hi
+            }
+            let yn = cn
+            let ym = r.lo
+            if i & 1 != 0 {
+                yn = dn
+                ym = r.hi
+            }
+            let p = n_mul(xn, xm, yn, ym)
+            let one = iv_lit(&p, &p)
+            out = if i == 0 {
+                one
+            } else {
+                iv_hull(&out, &one)
+            }
+            i += 1
+        }
+    }
+    if op == TK_SHL && !an && !cn && r.hi < 64 {
+        let fl: U64 = 1
+        let lo = n_mul(false, l.lo, false, fl << r.lo)
+        let hi = n_mul(false, l.hi, false, fl << r.hi)
+        out = iv_lit(&lo, &hi)
+    }
+    out.f = out.f | (l.f | r.f) & 16
+    out
+}
+
+fn iv_unfit_mask(lit: &IVal, typed: &IVal) -> Bool {
+    lit.f & 1 != 0 && typed.f & 1 == 0 && lit.f & 2 == 0 && lit.hi > ty_max(typed.d)
+}
+
+fn iv_bin(op: U32, l: &IVal, r: &IVal) -> IVal {
+    let lk = is_int_ty(l.d) && l.f & 8 == 0
+    let rk = is_int_ty(r.d) && r.f & 8 == 0
+    let shift = op == TK_SHL || op == TK_SHR
+    if !lk || !rk {
+        if !lk && !rk || !lk && shift {
+            return iv(0, 8 | l.f & r.f & 1, 0, 0)
+        }
+        let kd = l.d
+        let kf = l.f
+        let khi = l.hi
+        let od = r.d
+        if !lk {
+            kd = r.d
+            kf = r.f
+            khi = r.hi
+            od = l.d
+        }
+        if od != 0 && !is_int_ty(od) || kf & 1 != 0 {
+            return iv_other(0)
+        }
+        if op == TK_AMP && kf & 2 == 0 {
+            return iv(kd, 0, 0, khi)
+        }
+        return iv_of(kd)
+    }
+    let ll = l.f & 1 != 0
+    let rl = r.f & 1 != 0
+    let lp = l.f & 2 == 0
+    let rp = r.f & 2 == 0
+    let reduced = false
+    let lo: U64 = 0
+    let hi: U64 = 0
+    if op == TK_AMP && (lp || rp) && !iv_unfit_mask(l, r) && !iv_unfit_mask(r, l) {
+        reduced = true
+        hi = if lp && (!rp || l.hi < r.hi) {
+            l.hi
+        } else {
+            r.hi
+        }
+    }
+    if lp && rl && rp && r.lo > 0 && (op == TK_PERCENT || op == TK_SLASH) {
+        reduced = true
+        if op == TK_PERCENT {
+            hi = if l.hi < r.hi - 1 {
+                l.hi
+            } else {
+                r.hi - 1
+            }
+        } else {
+            lo = l.lo / r.hi
+            hi = l.hi / r.lo
+        }
+    }
+    if op == TK_SHR && lp && rl && rp && r.lo == r.hi && r.lo < 64 {
+        reduced = true
+        lo = l.lo >> r.lo
+        hi = l.hi >> r.lo
+    }
+    let d: U32 = if ll {
+        r.d
+    } else {
+        if rl {
+            l.d
+        } else {
+            join_ity(l.d, r.d)
+        }
+    }
+    if reduced {
+        if op == TK_AMP && !ll && !rl && l.d < 5 && r.d < 5 {
+            d = l.d
+        }
+        return iv(d, l.f & r.f & 1, lo, hi)
+    }
+    if ll && rl {
+        return iv_folded(op, l, r)
+    }
+    if shift {
+        if ll {
+            return iv_other(0)
+        }
+        return iv_of(l.d)
+    }
+    let exact = iv_folded(op, l, r)
+    if exact.f & 8 == 0 && iv_fits(&exact, d) {
+        exact.d = d
+        exact.f = exact.f & 6
+        return exact
+    }
+    iv_of(d)
+}
+
+fn iv_arith(l: &IVal, r: &IVal) -> U32 {
+    if !is_int_ty(l.d) || !is_int_ty(r.d) {
+        return 0
+    }
+    let ll = l.f & 1 != 0
+    let rl = r.f & 1 != 0
+    let w: U32 = if ll && rl {
+        if l.d >= 5 || r.d >= 5 {
+            8
+        } else {
+            4
+        }
+    } else {
+        if ll {
+            r.d
+        } else {
+            if rl {
+                l.d
+            } else {
+                join_ity(l.d, r.d)
+            }
+        }
+    }
+    let e = iv_sink(l, w)
+    if e != 0 {
+        return e
+    }
+    iv_sink(r, w)
+}
+
+fn decl_code(a: &AstBuf, m: U32, ln: U32, h: U64, wrap: U32, alen: U32, err: U32) -> U32 {
+    let b = int_ty(ln, h)
+    let g: U32 = 0
+    if b == 0 && ln > 0 {
+        let si = resolve_struct(a, m, ln, h)
+        if si != 255 {
+            b = 16 + si
+            if wrap == WRAP_NONE {
+                g = err * 4096
+            }
+        } else {
+            let ei = resolve_enum(a, m, ln, h)
+            if ei != 255 {
+                b = 128 + ei
+            }
+            if ln == 6 && h == 2806538767568 {
+                b = 14
+            }
+        }
+    }
+    if alen > 0 {
+        return 256 + b + g
+    }
+    if wrap == WRAP_OPTION {
+        return 512 + b
+    }
+    if wrap == WRAP_RESULT {
+        return 768 + b + err * 4096
+    }
+    b + g
+}
+
+fn field_code(a: &AstBuf, d: U32, ln: U32, h: U64) -> U32 {
+    let s = d & 4095
+    if s < 16 || s >= 128 {
+        return 0
+    }
+    let si: U32 = (s - 16) % STRUCT_CAP
+    let sfi = find_struct_field(a, si, ln, h)
+    if sfi == 255 {
+        return 0
+    }
+    let gfi: U32 = (a.sd_f_st[si] + sfi) % FIELD_CAP
+    let tl = a.sf_ty_ln[gfi]
+    let th = a.sf_ty_h[gfi]
+    let al = a.sf_arr_len[gfi]
+    if tl > 0 && tl == a.sd_tp_ln[si] && th == a.sd_tp_h[si] {
+        if al > 0 {
+            return 256 + d / 4096
+        }
+        return d / 4096
+    }
+    decl_code(a, a.sd_mod[si], tl, th, 0, al, 0)
+}
+
+fn method_fn(a: &AstBuf, ei: U32, d: U32) -> U32 {
+    let id: U32 = ei % EXPR_CAP
+    let s = d & 4095
+    let m: U32 = 0
+    let ln: U32 = 0
+    let h: U64 = 0
+    if s >= 16 && s < 128 {
+        let si: U32 = (s - 16) % STRUCT_CAP
+        m = a.sd_mod[si]
+        ln = a.sd_name_ln[si]
+        h = a.sd_name_h[si]
+    }
+    if s >= 128 && s < 256 {
+        let en: U32 = (s - 128) % ENUM_CAP
+        m = a.en_mod[en]
+        ln = a.en_name_ln[en]
+        h = a.en_name_h[en]
+    }
+    let mfi: U32 = 0
+    while ln > 0 && mfi < a.fn_count && mfi < FN_CAP {
+        if a.fn_impl_if[mfi] < ENUM_CAP && a.fn_mod[mfi] == m && a.fn_impl_ty_ln[mfi] == ln && a.fn_impl_ty_h[mfi] == h && a.fn_name_ln[mfi] == a.ex_name_ln[id] && a.fn_name_h[mfi] == a.ex_name_h[id] {
+            return mfi
+        }
+        mfi += 1
+    }
+    255
+}
+
+fn param_code(a: &AstBuf, cal: U32, j: U32) -> U32 {
+    let fi: U32 = cal % FN_CAP
+    if j >= a.fn_p_cnt[fi] {
+        return 0
+    }
+    let gp: U32 = (a.fn_p_st[fi] + j) % PARAM_CAP
+    decl_code(a, a.fn_mod[fi], a.p_ty_ln[gp], a.p_ty_h[gp], a.p_wrap[gp], a.p_arr_len[gp], a.p_err[gp])
+}
+
+fn ret_code(a: &AstBuf, cal: U32) -> U32 {
+    let fi: U32 = cal % FN_CAP
+    decl_code(a, a.fn_mod[fi], a.fn_ret_ty_ln[fi], a.fn_ret_ty_h[fi], a.fn_ret_wrap[fi], 0, a.fn_ret_err[fi])
+}
+
+fn call_kind(a: &AstBuf, m: U32, ei: U32) -> U32 {
+    let id: U32 = ei % EXPR_CAP
+    let op = a.ex_op[id]
+    if op != 0 && op != 2 {
+        return 0
+    }
+    let ln = a.ex_name_ln[id]
+    let h = a.ex_name_h[id]
+    if op == 0 {
+        if a.ex_argc[id] == 2 && wrap_builtin_op(a, ln, h) != 0 {
+            return 196608
+        }
+        let icb = int_conv_builtin(a, ln, h)
+        if icb != 0 && a.ex_argc[id] == 1 {
+            return 262144 + icb
+        }
+    }
+    let cal = emit_callee_idx(a, m, id)
+    if cal != 255 {
+        return 65536 + cal
+    }
+    let ei2 = if op == 0 {
+        resolve_unqualified_variant_enum(a, m, ln, h)
+    } else {
+        resolve_enum(a, m, a.ex_rhs[id], a.ex_val[id])
+    }
+    if ei2 != 255 {
+        let vi = find_enum_variant(a, ei2, ln, h)
+        if vi != 255 {
+            return 131072 + (a.en_v_st[ei2 % ENUM_CAP] + vi) % VARIANT_CAP
+        }
+    }
+    0
+}
+
+fn int_kids(a: &AstBuf, ei: U32) -> U32 {
+    let id: U32 = ei % EXPR_CAP
+    let k = a.ex_kind[id]
+    if k == EX_BIN || k == EX_INDEX {
+        return 2
+    }
+    if k == EX_UNARY || k == EX_BORROW || k == EX_TRY || k == EX_FIELD || k == EX_ARR_REPEAT {
+        return 1
+    }
+    if k == EX_CALL || k == EX_STRUCT_LIT || k == EX_ARR_LIT {
+        return a.ex_argc[id]
+    }
+    if k == EX_WRAP && a.ex_argc[id] >= 1 {
+        return 1
+    }
+    if k == EX_IF {
+        return 3
+    }
+    if k == EX_MATCH {
+        return a.ex_argc[id] + 1
+    }
+    0
+}
+
+fn int_kid(a: &AstBuf, ei: U32, j: U32) -> U32 {
+    let id: U32 = ei % EXPR_CAP
+    let k = a.ex_kind[id]
+    if k == EX_BIN || k == EX_INDEX || k == EX_IF {
+        if j == 0 {
+            return a.ex_lhs[id]
+        }
+        if j == 1 {
+            return a.ex_rhs[id]
+        }
+        return a.ex_argc[id]
+    }
+    if k == EX_CALL || k == EX_ARR_LIT {
+        return a.ca_expr[(a.ex_lhs[id] + j) % CALL_ARG_CAP]
+    }
+    if k == EX_STRUCT_LIT {
+        return a.si_expr[(a.ex_lhs[id] + j) % INIT_CAP]
+    }
+    if k == EX_MATCH && j > 0 {
+        return a.ma_expr[(a.ex_rhs[id] + j - 1) % MATCH_ARM_CAP]
+    }
+    a.ex_lhs[id]
+}
+
+fn int_kid_ty(a: &AstBuf, m: U32, ei: U32, j: U32, t: U32, rd: U32) -> U32 {
+    let id: U32 = ei % EXPR_CAP
+    let k = a.ex_kind[id]
+    let wk = t / 256 & 15
+    if (k == EX_IF || k == EX_MATCH) && j > 0 {
+        return t
+    }
+    if (k == EX_ARR_LIT || k == EX_ARR_REPEAT) && wk == 1 {
+        return t & 255
+    }
+    if k == EX_WRAP {
+        let op = a.ex_op[id]
+        if op == 1 && wk == 3 || op == 3 && wk == 2 {
+            return t & 255
+        }
+        if op == 2 && wk == 3 {
+            return t / 4096
+        }
+    }
+    if k == EX_STRUCT_LIT {
+        let gi: U32 = (a.ex_lhs[id] + j) % INIT_CAP
+        let si = resolve_struct(a, m, a.ex_name_ln[id], a.ex_name_h[id])
+        if si != 255 {
+            let d: U32 = if t & 4095 == 16 + si {
+                t
+            } else {
+                16 + si
+            }
+            return field_code(a, d, a.si_name_ln[gi], a.si_name_h[gi])
+        }
+    }
+    if k == EX_CALL {
+        if a.ex_op[id] == 3 {
+            let mf = method_fn(a, id, rd)
+            if mf != 255 {
+                return param_code(a, mf, j)
+            }
+        }
+        let ck = call_kind(a, m, id)
+        if ck / 65536 == 1 {
+            return param_code(a, ck & 65535, j)
+        }
+        if ck / 65536 == 2 {
+            let evi: U32 = (ck & 65535) % VARIANT_CAP
+            return decl_code(a, m, a.ev_pty_ln[evi], a.ev_pty_h[evi], 0, 0, 0)
+        }
+    }
+    0
+}
+
+fn int_arms(sd: &[U32; 128], sf: &[U32; 128], slo: &[U64; 128], shi: &[U64; 128], st: U32, end: U32) -> IVal {
+    let typed: U32 = 0
+    let other: U32 = 0
+    let known = true
+    let lits = true
+    let out = iv_other(0)
+    let i = st
+    while i < end {
+        let d = sd[i & 127]
+        let f = sf[i & 127]
+        if f & 1 == 0 {
+            lits = false
+        }
+        if is_int_ty(d) && f & 8 == 0 {
+            let v = iv(d, f, slo[i & 127], shi[i & 127])
+            out = if out.f & 8 != 0 {
+                v
+            } else {
+                iv_hull(&out, &v)
+            }
+            if f & 1 == 0 {
+                typed = join_ity(typed, d)
+            }
+        } else {
+            known = false
+            other = d
+        }
+        i += 1
+    }
+    if typed != 0 {
+        if !known {
+            return iv_of(typed)
+        }
+        out.d = typed
+        out.f = out.f & 22
+        return out
+    }
+    if known && out.f & 8 == 0 {
+        out.d = if out.f & 2 != 0 {
+            8
+        } else {
+            4
+        }
+        return out
+    }
+    if lits {
+        return iv(0, 9, 0, 0)
+    }
+    iv_other(other)
+}
+
+fn int_node(a: &AstBuf, fi: U32, ei: U32, sd: &[U32; 128], sf: &[U32; 128], slo: &[U64; 128], shi: &[U64; 128], st: U32, n: U32) -> IVal {
+    let id: U32 = ei % EXPR_CAP
+    let fii: U32 = fi % FN_CAP
+    let m = a.fn_mod[fii]
+    let k = a.ex_kind[id]
+    let x = if n > 0 {
+        iv(sd[st & 127], sf[st & 127], slo[st & 127], shi[st & 127])
+    } else {
+        iv_other(0)
+    }
+    let y = if n > 1 {
+        iv(sd[st + 1 & 127], sf[st + 1 & 127], slo[st + 1 & 127], shi[st + 1 & 127])
+    } else {
+        iv_other(0)
+    }
+    if k == EX_INT {
+        return iv(4, 1, a.ex_val[id], a.ex_val[id])
+    }
+    if k == EX_STR {
+        return iv_other(10)
+    }
+    if k == EX_BIN {
+        let op = a.ex_op[id]
+        if op == TK_EQEQ || op == TK_NE || op == TK_LT || op == TK_LE || op == TK_GT || op == TK_GE || op == TK_ANDAND || op == TK_OROR {
+            return iv_other(0)
+        }
+        if op == TK_PLUS || op == TK_MINUS || op == TK_STAR || op == TK_SLASH || op == TK_PERCENT {
+            let e = iv_arith(&x, &y)
+            if e != 0 {
+                return iv_err(e)
+            }
+        }
+        if (op == TK_AMP || op == TK_PIPE || op == TK_CARET) && is_int_ty(x.d) && is_int_ty(y.d) && (x.f ^ y.f) & 1 != 0 {
+            let bad = if x.f & 1 != 0 {
+                !iv_fits(&x, y.d)
+            } else {
+                !iv_fits(&y, x.d)
+            }
+            if bad {
+                return iv_err(ERR_INT_RANGE)
+            }
+        }
+        return iv_bin(op, &x, &y)
+    }
+    if k == EX_UNARY {
+        let op = a.ex_op[id]
+        if op == UN_HANDLE_INDEX || op == UN_HANDLE_GEN {
+            return iv_of(3)
+        }
+        if op != TK_MINUS && op != TK_TILDE || !is_int_ty(x.d) {
+            return iv_other(0)
+        }
+        if x.f & 1 == 0 {
+            if op == TK_MINUS && x.d < 5 {
+                return iv_err(ERR_INT_NARROW)
+            }
+            return iv_of(x.d)
+        }
+        if op == TK_TILDE {
+            x.f = x.f | 40
+            return x
+        }
+        if x.f & 8 != 0 {
+            return x
+        }
+        let lo = num(x.f & 4 == 0 && x.hi != 0, x.hi, x.f & 16 != 0)
+        let hi = num(x.f & 2 == 0 && x.lo != 0, x.lo, false)
+        return iv_lit(&lo, &hi)
+    }
+    if k == EX_BORROW {
+        return x
+    }
+    if k == EX_TRY {
+        let wk = x.d / 256 & 15
+        if wk == 3 && a.fn_ret_wrap[fii] == WRAP_RESULT {
+            let et = iv_of(x.d / 4096)
+            let re = iv_sink(&et, a.fn_ret_err[fii])
+            if re != 0 {
+                return iv_err(re)
+            }
+        }
+        if wk >= 2 {
+            return iv_of(x.d & 255)
+        }
+        return iv_other(0)
+    }
+    if k == EX_FIELD {
+        if x.d == 10 && a.ex_name_ln[id] == 3 {
+            return iv_of(3)
+        }
+        return iv_of(field_code(a, x.d, a.ex_name_ln[id], a.ex_name_h[id]))
+    }
+    if k == EX_INDEX {
+        if x.d / 256 & 15 == 1 {
+            return iv_of(x.d & 255)
+        }
+        if x.d == 10 {
+            return iv_of(1)
+        }
+        return iv_other(0)
+    }
+    if k == EX_ARR_REPEAT || k == EX_ARR_LIT {
+        if x.d < 256 {
+            return iv_other(256 + x.d)
+        }
+        return iv_other(0)
+    }
+    if k == EX_STRUCT_LIT {
+        let si = resolve_struct(a, m, a.ex_name_ln[id], a.ex_name_h[id])
+        if si != 255 {
+            return iv_other(16 + si)
+        }
+        return iv_other(0)
+    }
+    if k == EX_WRAP && n > 0 && x.d < 256 {
+        if a.ex_op[id] == 1 {
+            return iv_other(768 + x.d)
+        }
+        if a.ex_op[id] == 3 {
+            return iv_other(512 + x.d)
+        }
+    }
+    if k == EX_IF {
+        return int_arms(sd, sf, slo, shi, st + 1, st + n)
+    }
+    if k == EX_MATCH {
+        return int_arms(sd, sf, slo, shi, st + 1, st + n)
+    }
+    if k == EX_CALL {
+        if a.ex_op[id] == 3 {
+            let mf = method_fn(a, id, x.d)
+            if mf != 255 {
+                return iv_of(ret_code(a, mf))
+            }
+        }
+        let ck = call_kind(a, m, id)
+        let kind = ck / 65536
+        if kind == 1 {
+            let cal: U32 = (ck & 65535) % FN_CAP
+            return iv_of(ret_code(a, cal))
+        }
+        if kind == 3 {
+            let e = iv_arith(&x, &y)
+            if e != 0 {
+                return iv_err(e)
+            }
+            let xd: U32 = if x.f & 1 == 0 && is_int_ty(x.d) {
+                x.d
+            } else {
+                0
+            }
+            let yd: U32 = if y.f & 1 == 0 && is_int_ty(y.d) {
+                y.d
+            } else {
+                0
+            }
+            return iv_of(join_ity(xd, yd))
+        }
+        if kind == 4 {
+            let icb = ck & 65535
+            let code: U32 = (icb - 1 & 7) + 1
+            if icb <= 8 {
+                return iv_of(code)
+            }
+            if icb <= 16 {
+                return iv_other(512 + code)
+            }
+            return iv_other(11)
+        }
+    }
+    iv_other(0)
+}
+
+fn int_find(vln: &[U32; 64], vh: &[U64; 64], vcnt: U32, ln: U32, h: U64) -> U32 {
+    let i = vcnt
+    while i > 0 {
+        i -= 1
+        if vln[i & 63] == ln && vh[i & 63] == h {
+            return i
+        }
+    }
+    255
+}
+
+fn int_eval(a: &AstBuf, fi: U32, root: U32, tgt: U32, vln: &[U32; 64], vh: &[U64; 64], vd: &[U32; 64], vf: &[U32; 64], vlo: &[U64; 64], vhi: &[U64; 64], vcnt: U32) -> IVal {
+    let m = a.fn_mod[fi % FN_CAP]
+    let wk: [U32; 512] = [1; 512]
+    let wn: [U32; 512] = [0; 512]
+    let wt: [U32; 512] = [0; 512]
+    let sd: [U32; 128] = [0; 128]
+    let sf: [U32; 128] = [0; 128]
+    let slo: [U64; 128] = [0; 128]
+    let shi: [U64; 128] = [0; 128]
+    let mn: [U32; 8] = [0; 8]
+    let md: [U32; 8] = [0; 8]
+    let mc: U32 = 0
+    let sp: U32 = 1
+    let vsp: U32 = 0
+    wn[0] = root
+    wt[0] = tgt
+    while sp > 0 {
+        sp -= 1
+        let step = wk[sp & 511]
+        let ei: U32 = wn[sp & 511] % EXPR_CAP
+        let t = wt[sp & 511]
+        if step == 3 {
+            mn[mc & 7] = ei
+            md[mc & 7] = sd[vsp - 1 & 127]
+            mc += 1
+            continue
+        }
+        if step == 4 {
+            vsp -= 1
+            continue
+        }
+        let n = int_kids(a, ei)
+        let k = a.ex_kind[ei]
+        let wide = k == EX_STRUCT_LIT || k == EX_ARR_LIT || k == EX_CALL
+        let keep: U32 = 0
+        if k == EX_ARR_LIT && n > 0 {
+            keep = 1
+        }
+        if k == EX_CALL && a.ex_op[ei] == 3 && n > 0 {
+            keep = 1
+        }
+        let rd: U32 = 0
+        if k == EX_CALL && n == 2 && call_kind(a, m, ei) == 196608 {
+            keep = 2
+        }
+        if step & 7 == 5 {
+            let j = step >> 3
+            if sp + 3 > 512 {
+                return iv_err(ERR_PARSE_CAP)
+            }
+            if j < n {
+                if keep == 1 && vsp > 0 {
+                    rd = sd[vsp - 1 & 127]
+                }
+                let kt = int_kid_ty(a, m, ei, j, t, rd)
+                if kt == 0 && k == EX_ARR_LIT && j > 0 && vsp > 0 {
+                    kt = sd[vsp - 1 & 127]
+                }
+                wk[sp & 511] = 5 + 8 * (j + 1)
+                sp += 1
+                if j >= keep {
+                    wk[sp & 511] = 4
+                    sp += 1
+                }
+                wk[sp & 511] = 1
+                wn[sp & 511] = int_kid(a, ei, j)
+                wt[sp & 511] = kt
+                sp += 1
+            }
+            continue
+        }
+        if step == 1 && n > 0 {
+            if sp + n + 2 > 512 {
+                return iv_err(ERR_PARSE_CAP)
+            }
+            wk[sp & 511] = 2
+            sp += 1
+            if wide {
+                wk[sp & 511] = 5
+                wn[sp & 511] = ei
+                wt[sp & 511] = t
+                sp += 1
+                continue
+            }
+            let j = n
+            while j > 0 {
+                j -= 1
+                if j == 0 && k == EX_MATCH {
+                    wk[sp & 511] = 3
+                    wn[sp & 511] = a.ex_lhs[ei]
+                    sp += 1
+                }
+                wk[sp & 511] = 1
+                wn[sp & 511] = int_kid(a, ei, j)
+                wt[sp & 511] = int_kid_ty(a, m, ei, j, t, rd)
+                sp += 1
+            }
+            continue
+        }
+        if wide {
+            n = keep
+        }
+        if n > vsp || vsp - n >= 128 {
+            return iv_err(ERR_PARSE_CAP)
+        }
+        let st = vsp - n
+        let r = iv_other(0)
+        if k == EX_VAR {
+            let ln = a.ex_name_ln[ei]
+            let h = a.ex_name_h[ei]
+            let bsc = emit_find_bind_arm(a, ln, h, ei)
+            if bsc != 0 {
+                let mai: U32 = (bsc / 65536 - 1) % MATCH_ARM_CAP
+                let scrut: U32 = (bsc & 65535) % EXPR_CAP
+                let s: U32 = 0
+                let q: U32 = 0
+                while q < 8 && q < mc {
+                    let at = mc - 1 - q & 7
+                    if mn[at] == scrut {
+                        s = md[at]
+                        break
+                    }
+                    q += 1
+                }
+                let pk = a.ma_pat_kind[mai]
+                let w = s / 256 & 15
+                if (pk == PAT_SOME || pk == PAT_OK) && w >= 2 {
+                    r = iv_of(s & 255)
+                }
+                if pk == PAT_ERR && w == 3 {
+                    r = iv_of(s / 4096)
+                }
+                if pk == PAT_ENUM {
+                    let bv = emit_bind_variant(a, m, mai)
+                    if bv != 4294967295 {
+                        let evi: U32 = (bv & 65535) % VARIANT_CAP
+                        r = iv_of(decl_code(a, m, a.ev_pty_ln[evi], a.ev_pty_h[evi], 0, 0, 0))
+                    }
+                }
+                if pk == PAT_WILD {
+                    r = iv_of(s)
+                }
+            } else {
+                let at = int_find(vln, vh, vcnt, ln, h)
+                if at != 255 {
+                    r = iv(vd[at & 63], vf[at & 63], vlo[at & 63], vhi[at & 63])
+                } else {
+                    let ci = resolve_const(a, m, ln, h)
+                    if ci != 255 {
+                        r = iv_of(a.cn_ty[ci % CONST_CAP])
+                    }
+                }
+            }
+        } else {
+            r = int_node(a, fi, ei, &sd, &sf, &slo, &shi, st, n)
+        }
+        if r.e != 0 {
+            return r
+        }
+        if k != EX_IF && k != EX_MATCH {
+            let e = iv_sink(&r, t)
+            if e != 0 {
+                return iv_err(e)
+            }
+        }
+        sd[st & 127] = r.d
+        sf[st & 127] = r.f
+        slo[st & 127] = r.lo
+        shi[st & 127] = r.hi
+        vsp = st + 1
+    }
+    iv(sd[0], sf[0], slo[0], shi[0])
+}
+
+fn int_assign(a: &AstBuf, fi: U32, ex: U32, t: U32, vln: &[U32; 64], vh: &[U64; 64], vd: &[U32; 64], vf: &[U32; 64], vlo: &[U64; 64], vhi: &[U64; 64], vcnt: U32) -> U32 {
+    let id: U32 = ex % EXPR_CAP
+    if a.ex_kind[id] != EX_BIN || a.ex_val[id] != 1 {
+        let v = int_eval(a, fi, id, t, vln, vh, vd, vf, vlo, vhi, vcnt)
+        return v.e
+    }
+    let v = int_eval(a, fi, a.ex_rhs[id], 0, vln, vh, vd, vf, vlo, vhi, vcnt)
+    if v.e != 0 {
+        return v.e
+    }
+    let op = a.ex_op[id]
+    if op == TK_PLUS || op == TK_MINUS || op == TK_STAR || op == TK_PIPE || op == TK_CARET || op == TK_AMP && v.f & 1 != 0 {
+        return iv_sink(&v, t)
+    }
+    if (op == TK_SLASH || op == TK_PERCENT) && is_int_ty(t) {
+        let l = iv_of(t)
+        return iv_arith(&l, &v)
+    }
+    0
+}
+
+fn check_ints(a: &AstBuf) -> U32 {
+    let ci: U32 = 0
+    while ci < a.cn_count && ci < CONST_CAP {
+        let neg = a.cn_signed[ci] == 2 && a.cn_val[ci] != 0
+        let f: U32 = if neg {
+            7
+        } else {
+            1
+        }
+        let v = iv(4, f, a.cn_val[ci], a.cn_val[ci])
+        let e = iv_sink(&v, a.cn_ty[ci])
+        if e != 0 {
+            return e
+        }
+        ci += 1
+    }
+    let fi: U32 = 0
+    while fi < a.fn_count && fi < FN_CAP {
+        let m = a.fn_mod[fi]
+        let vln: [U32; 64] = [0; 64]
+        let vh: [U64; 64] = [0; 64]
+        let vd: [U32; 64] = [0; 64]
+        let vf: [U32; 64] = [0; 64]
+        let vlo: [U64; 64] = [0; 64]
+        let vhi: [U64; 64] = [0; 64]
+        let marks: [U32; 64] = [0; 64]
+        let vcnt: U32 = 0
+        let msp: U32 = 0
+        let p: U32 = 0
+        while p < a.fn_p_cnt[fi] && vcnt < 64 {
+            let gp: U32 = (a.fn_p_st[fi] + p) % PARAM_CAP
+            let d = decl_code(a, m, a.p_ty_ln[gp], a.p_ty_h[gp], a.p_wrap[gp], a.p_arr_len[gp], a.p_err[gp])
+            if d == 0 && p == 0 && a.fn_impl_ty_ln[fi] > 0 {
+                d = decl_code(a, m, a.fn_impl_ty_ln[fi], a.fn_impl_ty_h[fi], 0, 0, 0)
+            }
+            let v = iv_of(d)
+            vln[vcnt & 63] = a.p_name_ln[gp]
+            vh[vcnt & 63] = a.p_name_h[gp]
+            vd[vcnt & 63] = v.d
+            vf[vcnt & 63] = v.f
+            vlo[vcnt & 63] = v.lo
+            vhi[vcnt & 63] = v.hi
+            vcnt += 1
+            p += 1
+        }
+        let rt = ret_code(a, fi)
+        let si: U32 = 0
+        while si < a.fn_s_cnt[fi] && !a.fn_is_extern[fi] {
+            let gs: U32 = (a.fn_s_st[fi] + si) % STMT_CAP
+            si += 1
+            let sk = a.st_kind[gs]
+            let ex: U32 = a.st_expr[gs] % EXPR_CAP
+            let nln = a.st_name_ln[gs]
+            let nh = a.st_name_h[gs]
+            if sk == ST_ELSE || sk == ST_BLOCK_END {
+                if msp > 0 {
+                    vcnt = marks[msp - 1 & 63]
+                    if sk == ST_BLOCK_END {
+                        msp -= 1
+                    }
+                }
+                continue
+            }
+            let bind = false
+            let v = iv_other(0)
+            if sk == ST_IF_START || sk == ST_WHILE_START || sk == ST_CALL || sk == ST_RETURN && a.st_arr_len[gs] != 1 {
+                let t: U32 = if sk == ST_RETURN {
+                    rt
+                } else {
+                    0
+                }
+                let r = int_eval(a, fi, ex, t, &vln, &vh, &vd, &vf, &vlo, &vhi, vcnt)
+                if r.e != 0 {
+                    return r.e
+                }
+            }
+            if sk == ST_LET {
+                let t: U32 = 0
+                if a.st_ty_ln[gs] > 0 {
+                    t = decl_code(a, m, a.st_ty_ln[gs], a.st_ty_h[gs], a.st_wrap[gs], a.st_arr_len[gs], a.st_err[gs])
+                }
+                v = int_eval(a, fi, ex, t, &vln, &vh, &vd, &vf, &vlo, &vhi, vcnt)
+                if v.e != 0 {
+                    return v.e
+                }
+                if a.st_ty_ln[gs] > 0 {
+                    v = iv_of(t)
+                } else {
+                    if a.ex_kind[ex] == EX_INT && a.ex_op[ex] == 1 {
+                        v = iv_other(0)
+                    } else {
+                        if is_int_ty(v.d) {
+                            if v.f & 9 == 1 && !var_mutated_in_fn(a, fi, nln, nh) {
+                                v.f = v.f & 22
+                            } else {
+                                v = iv_of(v.d)
+                            }
+                        }
+                    }
+                }
+                bind = true
+            }
+            if sk == ST_FOR_START {
+                let s = int_eval(a, fi, ex, 0, &vln, &vh, &vd, &vf, &vlo, &vhi, vcnt)
+                if s.e != 0 {
+                    return s.e
+                }
+                let t = int_eval(a, fi, a.st_expr2[gs], 0, &vln, &vh, &vd, &vf, &vlo, &vhi, vcnt)
+                if t.e != 0 {
+                    return t.e
+                }
+                let lit = s.f & t.f & 1 != 0
+                let d: U32 = if s.f & 1 != 0 {
+                    t.d
+                } else {
+                    if t.f & 1 != 0 {
+                        s.d
+                    } else {
+                        join_ity(s.d, t.d)
+                    }
+                }
+                if !lit {
+                    let es = iv_sink(&s, d)
+                    if es != 0 {
+                        return es
+                    }
+                    let et = iv_sink(&t, d)
+                    if et != 0 {
+                        return et
+                    }
+                }
+                v = iv_of(d)
+                if (s.f | t.f) & 8 == 0 && !var_mutated_in_fn(a, fi, nln, nh) {
+                    let lo = num(s.f & 2 != 0, s.lo, false)
+                    let hi = n_add(t.f & 4 != 0, t.hi, true, 1)
+                    if n_less(hi.n, hi.m, lo.n, lo.m) {
+                        hi = lo
+                    }
+                    let range = iv_lit(&lo, &hi)
+                    if lit {
+                        v = range
+                    } else {
+                        if iv_fits(&range, d) {
+                            v = range
+                            v.d = d
+                            v.f = v.f & 6
+                        }
+                    }
+                }
+                bind = true
+            }
+            if sk == ST_ASSIGN || sk == ST_INDEX_ASSIGN || sk == ST_FIELD_ASSIGN || sk == ST_FIELD_INDEX_ASSIGN {
+                let at = int_find(&vln, &vh, vcnt, nln, nh)
+                let t: U32 = 0
+                if at != 255 {
+                    t = vd[at & 63]
+                }
+                if sk == ST_FIELD_ASSIGN || sk == ST_FIELD_INDEX_ASSIGN {
+                    t = field_code(a, t, a.st_ty_ln[gs], a.st_ty_h[gs])
+                }
+                let rhs = ex
+                if sk == ST_INDEX_ASSIGN || sk == ST_FIELD_INDEX_ASSIGN {
+                    t = if t / 256 & 15 == 1 {
+                        t & 255
+                    } else {
+                        0
+                    }
+                    let ix = int_eval(a, fi, ex, 0, &vln, &vh, &vd, &vf, &vlo, &vhi, vcnt)
+                    if ix.e != 0 {
+                        return ix.e
+                    }
+                    rhs = a.st_expr2[gs]
+                }
+                let ae = int_assign(a, fi, rhs, t, &vln, &vh, &vd, &vf, &vlo, &vhi, vcnt)
+                if ae != 0 {
+                    return ae
+                }
+            }
+            if sk == ST_IF_START || sk == ST_WHILE_START || sk == ST_FOR_START || sk == ST_LOOP_START {
+                if msp >= 64 {
+                    return ERR_PARSE_CAP
+                }
+                marks[msp & 63] = vcnt
+                msp += 1
+            }
+            if bind {
+                if vcnt >= 64 {
+                    return ERR_PARSE_CAP
+                }
+                vln[vcnt & 63] = nln
+                vh[vcnt & 63] = nh
+                vd[vcnt & 63] = v.d
+                vf[vcnt & 63] = v.f
+                vlo[vcnt & 63] = v.lo
+                vhi[vcnt & 63] = v.hi
+                vcnt += 1
+            }
+        }
+        fi += 1
     }
     0
 }
@@ -2989,9 +4112,6 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                     if a.fn_ret_wrap[fi] != WRAP_SECRET && expr_uses_secret(a, cur_mod, a.st_expr[gs], &vln, &vh, &vwrap, vcnt, true) {
                         return ERR_SECRET_LEAK
                     }
-                    if a.fn_ret_wrap[fi] == WRAP_NONE && lit_over(a, a.st_expr[gs], a.fn_ret_ty_ln[fi], a.fn_ret_ty_h[fi]) {
-                        return ERR_INT_RANGE
-                    }
                     let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, slice_mask, float_mask, &mut lock_mask, &mut reach)
                     if err != 0 {
                         return err
@@ -3004,9 +4124,6 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                 let let_e: U32 = a.st_expr[gs] % EXPR_CAP
                 if is_borrow_expr(a, fi, let_e, &vln, &vh, &vref, vcnt) {
                     return ERR_BORROW_STORED
-                }
-                if a.st_arr_len[gs] == 0 && a.st_wrap[gs] == WRAP_NONE && lit_over(a, a.st_expr[gs], a.st_ty_ln[gs], a.st_ty_h[gs]) {
-                    return ERR_INT_RANGE
                 }
                 let err = check_expr(a, fi, a.st_expr[gs], &vln, &vh, &vsty, &vety, &varr, &vref, &vwrap, &vgs, vcnt, slice_mask, float_mask, &mut lock_mask, &mut reach)
                 if err != 0 {
@@ -3675,5 +4792,5 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
         }
         ci += 1
     }
-    0
+    check_ints(a)
 }

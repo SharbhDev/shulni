@@ -251,7 +251,7 @@ fn emit_fn_ret_enum(a: &AstBuf, f: U32) -> U32 {
     find_enum_idx(a, a.fn_mod[i], a.fn_ret_ty_ln[i], a.fn_ret_ty_h[i])
 }
 
-fn emit_callee_idx(a: &AstBuf, m: U32, ei: U32) -> U32 {
+pub fn emit_callee_idx(a: &AstBuf, m: U32, ei: U32) -> U32 ! {} {
     let id: U32 = ei % EXPR_CAP
     if a.ex_op[id] == 2 {
         let tm = emit_find_mod(a, a.ex_rhs[id], a.ex_val[id])
@@ -263,7 +263,7 @@ fn emit_callee_idx(a: &AstBuf, m: U32, ei: U32) -> U32 {
     find_fn_idx(a, m, a.ex_name_ln[id], a.ex_name_h[id])
 }
 
-fn emit_bind_variant(a: &AstBuf, m: U32, mai: U32) -> U32 {
+pub fn emit_bind_variant(a: &AstBuf, m: U32, mai: U32) -> U32 ! {} {
     let mi: U32 = mai % MATCH_ARM_CAP
     let pei: U32 = if a.ma_en_ln[mi] == 0 {
         emit_find_unqualified_variant_enum(a, m, a.ma_va_ln[mi], a.ma_pat_val[mi])
@@ -1527,7 +1527,7 @@ fn elem_ity_code(len: U32, h: U64) -> U32 {
     0
 }
 
-fn join_ity(x: U32, y: U32) -> U32 {
+pub fn join_ity(x: U32, y: U32) -> U32 ! {} {
     if x == 0 {
         return y
     }
@@ -1720,7 +1720,7 @@ fn emit_match_bind_ity(a: &AstBuf, m: U32, mai: U32) -> U32 {
     elem_ity_code(a.ev_pty_ln[evi], a.ev_pty_h[evi])
 }
 
-fn emit_find_bind_arm(a: &AstBuf, bln: U32, bh: U64, root: U32) -> U32 {
+pub fn emit_find_bind_arm(a: &AstBuf, bln: U32, bh: U64, root: U32) -> U32 ! {} {
     let best: U32 = 0
     let best_ex: U32 = 0
     let i: U32 = 0

@@ -161,6 +161,7 @@ pub struct AstBuf {
     cn_is_secret: [Bool; 32],
     cn_val: [U64; 32],
     cn_signed: [U32; 32],
+    cn_ty: [U32; 32],
     cn_count: U32,
     sd_name_st: [U32; 8],
     sd_name_ln: [U32; 8],
@@ -204,6 +205,7 @@ pub struct AstBuf {
     fn_ret_ty_ln: [U32; 32],
     fn_ret_ty_h: [U64; 32],
     fn_ret_wrap: [U32; 32],
+    fn_ret_err: [U32; 32],
     fn_has_eff: [Bool; 32],
     fn_eff_mask: [U32; 32],
     fn_p_st: [U32; 32],
@@ -237,6 +239,7 @@ pub struct AstBuf {
     p_ty_h: [U64; 64],
     p_ref_kind: [U32; 64],
     p_wrap: [U32; 64],
+    p_err: [U32; 64],
     p_arr_len: [U32; 64],
     p_gty_st: [U32; 64],
     p_gty_ln: [U32; 64],
@@ -251,6 +254,7 @@ pub struct AstBuf {
     st_ty_ln: [U32; 256],
     st_ty_h: [U64; 256],
     st_wrap: [U32; 256],
+    st_err: [U32; 256],
     st_arr_len: [U32; 256],
     st_expr: [U32; 256],
     st_expr2: [U32; 256],
@@ -489,7 +493,7 @@ const BK_LET_IF_ELSE: U32 = 9
 
 @no_trap
 pub fn ast_new() -> AstBuf ! {} {
-    AstBuf { mod_name_st: [0; 8], mod_name_ln: [0; 8], mod_name_h: [0; 8], mod_count: 1, imp_from_mod: [0; 32], imp_mod_ln: [0; 32], imp_mod_h: [0; 32], imp_item_ln: [0; 32], imp_item_h: [0; 32], imp_alias_ln: [0; 32], imp_alias_h: [0; 32], imp_is_pub: [false; 32], imp_count: 0, en_name_st: [0; 8], en_name_ln: [0; 8], en_name_h: [0; 8], en_mod: [0; 8], en_is_pub: [false; 8], en_v_st: [0; 8], en_v_cnt: [0; 8], en_is_tagged: [false; 8], en_is_iface: [false; 8], en_count: 0, ev_name_st: [0; 32], ev_name_ln: [0; 32], ev_name_h: [0; 32], ev_has_payload: [false; 32], ev_pty_ln: [0; 32], ev_pty_h: [0; 32], ev_pty_is_secret: [false; 32], ev_count: 0, ifm_iface: [0; 16], ifm_name_st: [0; 16], ifm_name_ln: [0; 16], ifm_name_h: [0; 16], ifm_p_cnt: [0; 16], ifm_ret_ty_ln: [0; 16], ifm_ret_ty_h: [0; 16], ifm_ret_is_unit: [false; 16], ifm_eff_mask: [0; 16], ifm_count: 0, im_iface: [0; 16], im_ty_st: [0; 16], im_ty_ln: [0; 16], im_ty_h: [0; 16], im_count: 0, ma_pat_kind: [0; 32], ma_pat_val: [0; 32], ma_en_st: [0; 32], ma_en_ln: [0; 32], ma_en_h: [0; 32], ma_va_st: [0; 32], ma_va_ln: [0; 32], ma_bind_st: [0; 32], ma_bind_ln: [0; 32], ma_bind_h: [0; 32], ma_expr: [0; 32], ma_count: 0, cn_name_st: [0; 32], cn_name_ln: [0; 32], cn_name_h: [0; 32], cn_mod: [0; 32], cn_is_pub: [false; 32], cn_is_secret: [false; 32], cn_val: [0; 32], cn_signed: [0; 32], cn_count: 0, sd_name_st: [0; 8], sd_name_ln: [0; 8], sd_name_h: [0; 8], sd_mod: [0; 8], sd_is_pub: [false; 8], sd_f_st: [0; 8], sd_f_cnt: [0; 8], sd_tp_ln: [0; 8], sd_tp_h: [0; 8], sd_cp_ln: [0; 8], sd_cp_h: [0; 8], sd_gen_ord: [0; 8], sd_count: 0, sf_name_st: [0; 32], sf_name_ln: [0; 32], sf_name_h: [0; 32], sf_ty_ln: [0; 32], sf_ty_h: [0; 32], sf_arr_len: [0; 32], sf_is_secret: [false; 32], sf_count: 0, si_name_st: [0; 64], si_name_ln: [0; 64], si_name_h: [0; 64], si_expr: [0; 64], si_count: 0, fn_name_st: [0; 32], fn_name_ln: [0; 32], fn_name_h: [0; 32], fn_mod: [0; 32], fn_is_pub: [false; 32], fn_is_no_trap: [false; 32], fn_is_extern: [false; 32], fn_is_trusted_extern: [false; 32], fn_is_crypto_leaf: [false; 32], fn_is_allow_secret: [false; 32], fn_has_ret: [false; 32], fn_ret_is_unit: [false; 32], fn_ret_ty_st: [0; 32], fn_ret_ty_ln: [0; 32], fn_ret_ty_h: [0; 32], fn_ret_wrap: [0; 32], fn_has_eff: [false; 32], fn_eff_mask: [0; 32], fn_p_st: [0; 32], fn_p_cnt: [0; 32], fn_req_st: [0; 32], fn_req_cnt: [0; 32], fn_s_st: [0; 32], fn_s_cnt: [0; 32], fn_tp_ln: [0; 32], fn_tp_h: [0; 32], fn_tp_bnd_ln: [0; 32], fn_tp_bnd_h: [0; 32], fn_cp_ln: [0; 32], fn_cp_h: [0; 32], fn_gen_ord: [0; 32], fn_impl_if: [255; 32], fn_impl_ty_st: [0; 32], fn_impl_ty_ln: [0; 32], fn_impl_ty_h: [0; 32], fn_count: 0, req_cond: [0; 32], req_else: [0; 32], req_has_else: [false; 32], req_is_ensures: [false; 32], req_count: 0, p_name_st: [0; 64], p_name_ln: [0; 64], p_name_h: [0; 64], p_ty_st: [0; 64], p_ty_ln: [0; 64], p_ty_h: [0; 64], p_ref_kind: [0; 64], p_wrap: [0; 64], p_arr_len: [0; 64], p_gty_st: [0; 64], p_gty_ln: [0; 64], p_gty_h: [0; 64], p_gn: [0; 64], p_count: 0, st_kind: [0; 256], st_name_st: [0; 256], st_name_ln: [0; 256], st_name_h: [0; 256], st_ty_st: [0; 256], st_ty_ln: [0; 256], st_ty_h: [0; 256], st_wrap: [0; 256], st_arr_len: [0; 256], st_expr: [0; 256], st_expr2: [0; 256], st_count: 0, ex_kind: [0; 512], ex_op: [0; 512], ex_lhs: [0; 512], ex_rhs: [0; 512], ex_name_st: [0; 512], ex_name_ln: [0; 512], ex_name_h: [0; 512], ex_val: [0; 512], ex_argc: [0; 512], ex_count: 0, ca_expr: [0; 256], ca_count: 0, tc_ex: [0; 32], tc_ord: [0; 32], tc_ty_st: [0; 32], tc_ty_ln: [0; 32], tc_ty_h: [0; 32], tc_n: [0; 32], tc_gfi: [255; 32], tc_count: 0, gs_sd: [0; 16], gs_ty_st: [0; 16], gs_ty_ln: [0; 16], gs_ty_h: [0; 16], gs_n: [0; 16], gs_count: 0, gf_fn: [0; 32], gf_ty_st: [0; 32], gf_ty_ln: [0; 32], gf_ty_h: [0; 32], gf_n: [0; 32], gf_count: 0, uses_result: false, uses_option: false, uses_slice: false, has_stored_borrow: false, has_secret_container: false, pos: 0 }
+    AstBuf { mod_name_st: [0; 8], mod_name_ln: [0; 8], mod_name_h: [0; 8], mod_count: 1, imp_from_mod: [0; 32], imp_mod_ln: [0; 32], imp_mod_h: [0; 32], imp_item_ln: [0; 32], imp_item_h: [0; 32], imp_alias_ln: [0; 32], imp_alias_h: [0; 32], imp_is_pub: [false; 32], imp_count: 0, en_name_st: [0; 8], en_name_ln: [0; 8], en_name_h: [0; 8], en_mod: [0; 8], en_is_pub: [false; 8], en_v_st: [0; 8], en_v_cnt: [0; 8], en_is_tagged: [false; 8], en_is_iface: [false; 8], en_count: 0, ev_name_st: [0; 32], ev_name_ln: [0; 32], ev_name_h: [0; 32], ev_has_payload: [false; 32], ev_pty_ln: [0; 32], ev_pty_h: [0; 32], ev_pty_is_secret: [false; 32], ev_count: 0, ifm_iface: [0; 16], ifm_name_st: [0; 16], ifm_name_ln: [0; 16], ifm_name_h: [0; 16], ifm_p_cnt: [0; 16], ifm_ret_ty_ln: [0; 16], ifm_ret_ty_h: [0; 16], ifm_ret_is_unit: [false; 16], ifm_eff_mask: [0; 16], ifm_count: 0, im_iface: [0; 16], im_ty_st: [0; 16], im_ty_ln: [0; 16], im_ty_h: [0; 16], im_count: 0, ma_pat_kind: [0; 32], ma_pat_val: [0; 32], ma_en_st: [0; 32], ma_en_ln: [0; 32], ma_en_h: [0; 32], ma_va_st: [0; 32], ma_va_ln: [0; 32], ma_bind_st: [0; 32], ma_bind_ln: [0; 32], ma_bind_h: [0; 32], ma_expr: [0; 32], ma_count: 0, cn_name_st: [0; 32], cn_name_ln: [0; 32], cn_name_h: [0; 32], cn_mod: [0; 32], cn_is_pub: [false; 32], cn_is_secret: [false; 32], cn_val: [0; 32], cn_signed: [0; 32], cn_ty: [0; 32], cn_count: 0, sd_name_st: [0; 8], sd_name_ln: [0; 8], sd_name_h: [0; 8], sd_mod: [0; 8], sd_is_pub: [false; 8], sd_f_st: [0; 8], sd_f_cnt: [0; 8], sd_tp_ln: [0; 8], sd_tp_h: [0; 8], sd_cp_ln: [0; 8], sd_cp_h: [0; 8], sd_gen_ord: [0; 8], sd_count: 0, sf_name_st: [0; 32], sf_name_ln: [0; 32], sf_name_h: [0; 32], sf_ty_ln: [0; 32], sf_ty_h: [0; 32], sf_arr_len: [0; 32], sf_is_secret: [false; 32], sf_count: 0, si_name_st: [0; 64], si_name_ln: [0; 64], si_name_h: [0; 64], si_expr: [0; 64], si_count: 0, fn_name_st: [0; 32], fn_name_ln: [0; 32], fn_name_h: [0; 32], fn_mod: [0; 32], fn_is_pub: [false; 32], fn_is_no_trap: [false; 32], fn_is_extern: [false; 32], fn_is_trusted_extern: [false; 32], fn_is_crypto_leaf: [false; 32], fn_is_allow_secret: [false; 32], fn_has_ret: [false; 32], fn_ret_is_unit: [false; 32], fn_ret_ty_st: [0; 32], fn_ret_ty_ln: [0; 32], fn_ret_ty_h: [0; 32], fn_ret_wrap: [0; 32], fn_ret_err: [0; 32], fn_has_eff: [false; 32], fn_eff_mask: [0; 32], fn_p_st: [0; 32], fn_p_cnt: [0; 32], fn_req_st: [0; 32], fn_req_cnt: [0; 32], fn_s_st: [0; 32], fn_s_cnt: [0; 32], fn_tp_ln: [0; 32], fn_tp_h: [0; 32], fn_tp_bnd_ln: [0; 32], fn_tp_bnd_h: [0; 32], fn_cp_ln: [0; 32], fn_cp_h: [0; 32], fn_gen_ord: [0; 32], fn_impl_if: [255; 32], fn_impl_ty_st: [0; 32], fn_impl_ty_ln: [0; 32], fn_impl_ty_h: [0; 32], fn_count: 0, req_cond: [0; 32], req_else: [0; 32], req_has_else: [false; 32], req_is_ensures: [false; 32], req_count: 0, p_name_st: [0; 64], p_name_ln: [0; 64], p_name_h: [0; 64], p_ty_st: [0; 64], p_ty_ln: [0; 64], p_ty_h: [0; 64], p_ref_kind: [0; 64], p_wrap: [0; 64], p_err: [0; 64], p_arr_len: [0; 64], p_gty_st: [0; 64], p_gty_ln: [0; 64], p_gty_h: [0; 64], p_gn: [0; 64], p_count: 0, st_kind: [0; 256], st_name_st: [0; 256], st_name_ln: [0; 256], st_name_h: [0; 256], st_ty_st: [0; 256], st_ty_ln: [0; 256], st_ty_h: [0; 256], st_wrap: [0; 256], st_err: [0; 256], st_arr_len: [0; 256], st_expr: [0; 256], st_expr2: [0; 256], st_count: 0, ex_kind: [0; 512], ex_op: [0; 512], ex_lhs: [0; 512], ex_rhs: [0; 512], ex_name_st: [0; 512], ex_name_ln: [0; 512], ex_name_h: [0; 512], ex_val: [0; 512], ex_argc: [0; 512], ex_count: 0, ca_expr: [0; 256], ca_count: 0, tc_ex: [0; 32], tc_ord: [0; 32], tc_ty_st: [0; 32], tc_ty_ln: [0; 32], tc_ty_h: [0; 32], tc_n: [0; 32], tc_gfi: [255; 32], tc_count: 0, gs_sd: [0; 16], gs_ty_st: [0; 16], gs_ty_ln: [0; 16], gs_ty_h: [0; 16], gs_n: [0; 16], gs_count: 0, gf_fn: [0; 32], gf_ty_st: [0; 32], gf_ty_ln: [0; 32], gf_ty_h: [0; 32], gf_n: [0; 32], gf_count: 0, uses_result: false, uses_option: false, uses_slice: false, has_stored_borrow: false, has_secret_container: false, pos: 0 }
 }
 
 fn peek(t: &TokBuf, a: &AstBuf) -> U32 {
@@ -537,6 +541,7 @@ fn push_stmt_arr(a: &mut AstBuf, kind: U32, nst: U32, nln: U32, nh: U64, tst: U3
     a.st_ty_ln[idx] = tln
     a.st_ty_h[idx] = th
     a.st_wrap[idx] = 0
+    a.st_err[idx] = 0
     a.st_arr_len[idx] = arr_len
     a.st_expr[idx] = ex
     a.st_expr2[idx] = ex2
@@ -550,6 +555,23 @@ fn push_stmt_full(a: &mut AstBuf, kind: U32, nst: U32, nln: U32, nh: U64, tst: U
 
 fn push_stmt(a: &mut AstBuf, kind: U32, nst: U32, nln: U32, nh: U64, ex: U32) -> U32 {
     push_stmt_full(a, kind, nst, nln, nh, 0, 0, 0, ex, 0)
+}
+
+pub fn int_ty(ln: U32, h: U64) -> U32 ! {} {
+    let sc = scalar_ty_code(ln, h)
+    if sc >= 1 && sc <= 3 || sc == 10 {
+        return sc
+    }
+    if sc >= 4 && sc <= 7 {
+        return sc + 1
+    }
+    if sc == 8 || sc == 9 {
+        return 11
+    }
+    if ln == 3 && h == 1465811 {
+        return 4
+    }
+    0
 }
 
 @no_trap
@@ -598,6 +620,20 @@ fn consume_forbidden_borrow(t: &TokBuf, a: &mut AstBuf) -> Unit {
         }
         a.has_stored_borrow = true
     }
+}
+
+fn type_arg_code(t: &TokBuf, a: &AstBuf, wrap: U32, tp: U32) -> U32 ! {} {
+    let at: U32 = 0
+    if wrap == WRAP_RESULT {
+        at = (a.pos - 2) % TOK_CAP
+    }
+    if wrap == WRAP_NONE && t.kinds[(tp + 1) % TOK_CAP] == TK_LT {
+        at = (tp + 2) % TOK_CAP
+    }
+    if at == 0 {
+        return 0
+    }
+    int_ty(t.lens[at], t.hashes[at])
 }
 
 fn parse_wrap_type_args(t: &TokBuf, a: &mut AstBuf, ln: U32, h: U64) -> Result<U32, U32> {
@@ -2759,6 +2795,7 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf, ret_is_unit: Bool) -> U32 {
             let tln: U32 = 0
             let th: U64 = 0
             let let_wrap: U32 = WRAP_NONE
+            let let_err: U32 = 0
             let arr_len: U32 = 0
             a.pos = p + 1
             if peek(t, a) == TK_COLON {
@@ -2814,6 +2851,7 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf, ret_is_unit: Bool) -> U32 {
                         return err_of(lwr)
                     }
                     let_wrap = unwrap_u32(lwr)
+                    let_err = type_arg_code(t, a, let_wrap, tp)
                     if let_wrap != WRAP_NONE {
                         let ip: U32 = inner_p % TOK_CAP
                         tst = t.starts[ip]
@@ -2852,6 +2890,7 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf, ret_is_unit: Bool) -> U32 {
                         return pe
                     }
                     a.st_wrap[a.st_count - 1] = let_wrap
+                    a.st_err[a.st_count - 1] = let_err
                     a.pos += 1
                     let cr = parse_expr_iter(t, a)
                     if is_err_u32(cr) {
@@ -2883,6 +2922,7 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf, ret_is_unit: Bool) -> U32 {
                 return pe
             }
             a.st_wrap[a.st_count - 1] = let_wrap
+            a.st_err[a.st_count - 1] = let_err
             if peek(t, a) == TK_SEMI {
                 a.pos += 1
             }
@@ -3762,6 +3802,7 @@ pub fn parse_module(t: &TokBuf, a: &mut AstBuf) -> U32 ! {} {
                 }
             }
             a.cn_is_secret[ci] = c_sec
+            a.cn_ty[ci] = int_ty(t.lens[ctp], t.hashes[ctp])
             if peek(t, a) != TK_EQ {
                 return ERR_PARSE_SYNTAX
             }
@@ -4189,6 +4230,7 @@ pub fn parse_module(t: &TokBuf, a: &mut AstBuf) -> U32 ! {} {
                 }
                 let pwrap = unwrap_u32(pwr)
                 a.p_wrap[pi] = pwrap
+                a.p_err[pi] = type_arg_code(t, a, pwrap, ptp)
                 if pwrap != WRAP_NONE {
                     let pip: U32 = p_inner % TOK_CAP
                     a.p_ty_st[pi] = t.starts[pip]
@@ -4244,6 +4286,7 @@ pub fn parse_module(t: &TokBuf, a: &mut AstBuf) -> U32 ! {} {
                 return err_of(rwr)
             }
             rty_wrap = unwrap_u32(rwr)
+            a.fn_ret_err[fi] = type_arg_code(t, a, rty_wrap, rtp)
             if rty_wrap != WRAP_NONE {
                 let rip: U32 = r_inner % TOK_CAP
                 rty_st = t.starts[rip]
