@@ -1262,16 +1262,18 @@ fn validate_cli_path_arg(
     if path
         .components()
         .any(|c| matches!(c, std::path::Component::ParentDir))
+        || path.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::Normal(seg)
+                    if seg.to_str().is_some_and(is_windows_reserved_stem)
+            )
+        })
     {
         return Err((3, format!("Invalid {label} value.")));
     }
-    if reject_reserved_filename {
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            return Err((3, format!("Invalid {label} value.")));
-        };
-        if is_windows_reserved_stem(name) {
-            return Err((3, format!("Invalid {label} value.")));
-        }
+    if reject_reserved_filename && path.file_name().and_then(|n| n.to_str()).is_none() {
+        return Err((3, format!("Invalid {label} value.")));
     }
     Ok(path)
 }

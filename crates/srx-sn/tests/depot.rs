@@ -1824,3 +1824,36 @@ fn cli_mcp_and_worker_reject_parent_dir_and_reserved_dir_stems() -> Result<(), S
     }
     Ok(())
 }
+
+#[test]
+fn cli_output_and_dir_flags_reject_windows_reserved_path_segments() -> Result<(), String> {
+    use std::process::Command;
+
+    let bin = env!("CARGO_BIN_EXE_srx-sn");
+    let cases: Vec<Vec<&str>> = vec![
+        vec![
+            "frontier-encode",
+            "input.toml",
+            "--out",
+            "CONIN$/frames.txt",
+        ],
+        vec!["emit-c11", "main.sn", "--out-dir", "CONOUT$/c11"],
+        vec!["emit-wasm", "main.sn", "--out-dir", "NUL/wasm"],
+        vec!["pkg-check", "sn.toml", "--depot", "CON/depot"],
+        vec!["check", "main.sn", "--cache-dir", "CONIN$/cache"],
+    ];
+    for args in &cases {
+        let out = Command::new(bin)
+            .args(args)
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            out.status.code(),
+            Some(3),
+            "expected exit code 3 for args {args:?}, got {:?}: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    Ok(())
+}
