@@ -897,7 +897,12 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
                     };
                     s.push(mapped);
                     i += 1 + esc.len_utf8();
-                    col += 1 + esc.len_utf8();
+                    if esc == '\n' {
+                        line += 1;
+                        col = 1;
+                    } else {
+                        col += 1 + esc.len_utf8();
+                    }
                 } else {
                     if c == '\n' {
                         line += 1;
@@ -1035,16 +1040,24 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
             });
             continue;
         }
+        let bad_ch = src[i..].chars().next().unwrap_or(ch);
+        let ch_len = bad_ch.len_utf8();
+        let display = if bad_ch.is_control() || crate::backend_common::is_bidi_or_invisible(bad_ch)
+        {
+            bad_ch.escape_default().to_string()
+        } else {
+            bad_ch.to_string()
+        };
         errs.push(diag(
             crate::catalog::DIAG_LEX_BAD_CHAR,
             file,
-            Span::with_bytes(span.line, span.col, line, start_byte, start_byte + 1),
+            Span::with_bytes(span.line, span.col, line, start_byte, start_byte + ch_len),
             "",
-            &format!("Unexpected character '{ch}'."),
+            &format!("Unexpected character '{display}'."),
             FixKind::Mechanical,
         ));
-        i += 1;
-        col += 1;
+        i += ch_len;
+        col += ch_len;
     }
 
     if !errs.is_empty() {
@@ -3781,5 +3794,105 @@ fn fmt_postfix_target(target: &Expr, out: &mut String, indent: usize) {
     fmt_expr(target, out, indent);
     if wrap {
         out.push(')');
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utf8_string_literal_roundtrips_and_tracks_escaped_newline_line() -> Result<(), String> {
+        let src = "pub fn msg() -> Str ! {} {\n    \"café — नमस्ते\"\n}\n";
+        let module = parse_module("utf8.sn", src).map_err(|d| format!("{d:?}"))?;
+        let first_stmt = module.functions[0]
+            .body
+            .first()
+            .ok_or("missing body stmt")?;
+        let decoded = match first_stmt {
+            Stmt::Expr(Expr::Str(s, _)) => s.clone(),
+            other => return Err(format!("expected Expr::Str, got {other:?}")),
+        };
+        assert_eq!(decoded, "café — नमस्ते");
+
+        let formatted = format_module(&module);
+        let reparsed = parse_module("utf8.sn", &formatted).map_err(|d| format!("{d:?}"))?;
+        let reparsed_stmt = reparsed.functions[0]
+            .body
+            .first()
+            .ok_or("missing reparsed body stmt")?;
+        match reparsed_stmt {
+            Stmt::Expr(Expr::Str(s, _)) => assert_eq!(s, "café — नमस्ते"),
+            other => return Err(format!("expected reparsed Expr::Str, got {other:?}")),
+        }
+
+        // Escaped newline inside a string literal must advance line tracking.
+        let esc_nl = "pub fn f() -> U64 ! {} {\n    let s: Str = \"a\\\nb\"\n    42\n}\n";
+        let toks = lex("esc_nl.sn", esc_nl).map_err(|d| format!("{d:?}"))?;
+        let num_tok = toks
+            .iter()
+            .find(|t| matches!(t.kind, TokKind::Int(42)))
+            .ok_or("missing Int(42) token")?;
+        assert_eq!(num_tok.span.line, 4);
+
+        // Escaped multi-byte UTF-8 character decodes to the full scalar value.
+        let esc_mb = "pub fn mb() -> Str ! {} { \"\\é\" }\n";
+        let mb_mod = parse_module("esc_mb.sn", esc_mb).map_err(|d| format!("{d:?}"))?;
+        match mb_mod.functions[0].body.first() {
+            Some(Stmt::Expr(Expr::Str(s, _))) => assert_eq!(s, "é"),
+            other => return Err(format!("expected Expr::Str(\"é\"), got {other:?}")),
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn lex_bad_char_emits_single_char_boundary_span_and_escapes_invisible() -> Result<(), String> {
+        let euro_src = "pub fn f() -> U64 ! {} { € }";
+        let errs = match lex("bad.sn", euro_src) {
+            Err(e) => e,
+            Ok(_) => return Err("expected LEX_BAD_CHAR".to_owned()),
+        };
+        assert_eq!(errs.len(), 1, "{euro_src}: {errs:?}");
+        let d = &errs[0];
+        assert_eq!(d.code, crate::catalog::DIAG_LEX_BAD_CHAR);
+        assert!(euro_src.is_char_boundary(d.span.start_byte));
+        assert!(euro_src.is_char_boundary(d.span.end_byte));
+        assert_eq!(&euro_src[d.span.start_byte..d.span.end_byte], "€");
+        assert!(d.message.contains("'€'"), "got {:?}", d.message);
+
+        // Control and invisible BiDi chars are rejected upfront by SN_ASSURE_UNICODE
+        // with char-boundary spans and escaped U+XXXX hex codes.
+        for (src, slice_want, msg_want, forbid_raw) in [
+            (
+                "pub fn f() -> U64 ! {} { \u{202E} }",
+                "\u{202E}",
+                "U+202E",
+                '\u{202E}',
+            ),
+            (
+                "pub fn f() -> U64 ! {} { \u{0007} }",
+                "\u{0007}",
+                "U+0007",
+                '\u{0007}',
+            ),
+        ] {
+            let errs = match lex("bad.sn", src) {
+                Err(e) => e,
+                Ok(_) => return Err("expected SN_ASSURE_UNICODE".to_owned()),
+            };
+            assert_eq!(errs.len(), 1, "{src}: {errs:?}");
+            let d = &errs[0];
+            assert_eq!(d.code, "SN_ASSURE_UNICODE");
+            assert!(src.is_char_boundary(d.span.start_byte), "{src}: {d:?}");
+            assert!(src.is_char_boundary(d.span.end_byte), "{src}: {d:?}");
+            assert_eq!(&src[d.span.start_byte..d.span.end_byte], slice_want);
+            assert!(d.message.contains(msg_want), "got {:?}", d.message);
+            assert!(
+                !d.message.contains(forbid_raw),
+                "raw char leaked in {:?}",
+                d.message
+            );
+        }
+        Ok(())
     }
 }
