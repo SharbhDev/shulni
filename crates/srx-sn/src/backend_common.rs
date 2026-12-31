@@ -732,7 +732,7 @@ pub(crate) fn write_regular_atomic(
         {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600)
-                .custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
+                .custom_flags(crate::unix_open_custom_flags());
         }
         match opts.open(&tmp) {
             Ok(file) => {

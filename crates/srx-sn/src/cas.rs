@@ -102,7 +102,7 @@ fn read_regular_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
+        opts.custom_flags(crate::unix_open_custom_flags());
     }
     let file = opts
         .open(path)
@@ -148,7 +148,7 @@ fn write_new_temp_file(tmp_path: &Path, bytes: &[u8], restrict_mode: bool) -> Re
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
+        opts.custom_flags(crate::unix_open_custom_flags());
         if restrict_mode {
             opts.mode(0o600);
         }
@@ -1719,7 +1719,7 @@ pub fn apply_batch_patch_with_config(
     {
         use std::os::unix::fs::OpenOptionsExt;
         lock_opts
-            .custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock())
+            .custom_flags(crate::unix_open_custom_flags())
             .mode(0o600);
     }
     let lock_file = lock_opts.open(&lock_path).map_err(|e| {
@@ -1741,12 +1741,15 @@ pub fn apply_batch_patch_with_config(
             lock_path.display()
         )));
     }
+    #[cfg(not(miri))]
     lock_file.lock().map_err(|e| {
         CasError::LockFailed(format!(
             "Failed acquiring exclusive lock on '{}': {e}",
             lock_path.display()
         ))
     })?;
+    #[cfg(miri)]
+    let _ = &lock_file;
 
     let prepared = prepare_batch_patch(sidecars, ops, lock_contracts, config)?;
 

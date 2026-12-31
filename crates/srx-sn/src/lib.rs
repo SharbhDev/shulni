@@ -86,6 +86,7 @@ pub(crate) const fn unix_o_nofollow() -> i32 {
 }
 
 #[cfg(unix)]
+#[cfg_attr(miri, allow(dead_code))]
 pub(crate) const fn unix_o_nonblock() -> i32 {
     #[cfg(any(
         target_os = "macos",
@@ -133,6 +134,22 @@ pub(crate) const fn unix_o_nonblock() -> i32 {
     )))]
     {
         compile_error!("unsupported unix target: add the fcntl.h O_NOFOLLOW and O_NONBLOCK values")
+    }
+}
+
+/// Custom Unix `open(2)` flags for safe regular-file opens.
+///
+/// Miri supports `O_NOFOLLOW` but rejects `O_NONBLOCK` (`0x800` on Linux x86_64),
+/// so `O_NONBLOCK` is omitted only under `cfg(miri)`.
+#[cfg(unix)]
+pub(crate) const fn unix_open_custom_flags() -> i32 {
+    #[cfg(miri)]
+    {
+        unix_o_nofollow()
+    }
+    #[cfg(not(miri))]
+    {
+        unix_o_nofollow() | unix_o_nonblock()
     }
 }
 
@@ -217,6 +234,10 @@ mod open_flag_tests {
         assert_eq!((nofollow, nonblock), (0o400000, 0o4000));
         #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
         assert_eq!((nofollow, nonblock), (0o100000, 0o4000));
+        #[cfg(miri)]
+        assert_eq!(super::unix_open_custom_flags(), nofollow);
+        #[cfg(not(miri))]
+        assert_eq!(super::unix_open_custom_flags(), nofollow | nonblock);
     }
     #[test]
     fn compile_config_defaults_to_strict_caps_with_explicit_legacy_opt_out() {

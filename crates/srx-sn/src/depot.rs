@@ -87,7 +87,7 @@ fn read_regular_file_capped(path: &Path, max_bytes: usize) -> Result<Vec<u8>, St
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        opts.custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock());
+        opts.custom_flags(crate::unix_open_custom_flags());
     }
     let file = opts
         .open(path)
