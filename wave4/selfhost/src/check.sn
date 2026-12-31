@@ -179,6 +179,8 @@ pub const ERR_INT_RANGE: U32 = 52
 
 pub const ERR_INT_NARROW: U32 = 53
 
+pub const ERR_TYPE_MISMATCH: U32 = 54
+
 fn var_ref_kind(ln_arr: &[U32; 64], h_arr: &[U64; 64], ref_arr: &[U32; 64], cnt: U32, ln: U32, h: U64) -> U32 {
     let lim: U32 = if cnt > 64 {
         64
@@ -2493,6 +2495,33 @@ fn iv_fits(v: &IVal, d: U32) -> Bool {
 }
 
 fn iv_sink(v: &IVal, t: U32) -> U32 {
+    let d = v.d
+    if d != 0 && t != 0 && (d >= 16 || t >= 16) {
+        let w = t / 256 & 15
+        if w != d / 256 & 15 {
+            return ERR_TYPE_MISMATCH
+        }
+        let tn = t & 255
+        let dn = d & 255
+        if w == 0 {
+            if tn / 32 == 5 || dn / 32 == 5 || tn / 32 == 4 && d < 16 || dn / 32 == 4 && t < 16 {
+                return 0
+            }
+            if tn != dn || t >= 4096 && d >= 4096 && t != d {
+                return ERR_TYPE_MISMATCH
+            }
+            return 0
+        }
+        if t >= 1048576 && d >= 1048576 && t / 1048576 != d / 1048576 {
+            return ERR_TYPE_MISMATCH
+        }
+        let te = t / 4096 & 255
+        let de = d / 4096 & 255
+        if v.f & 64 == 0 && (tn != 0 && dn != 0 && tn != dn || te != 0 && de != 0 && te != de) {
+            return ERR_TYPE_MISMATCH
+        }
+        return 0
+    }
     if !is_int_ty(t) || v.f & 32 == 0 && (v.f & 8 != 0 || !is_int_ty(v.d)) || iv_fits(v, t) {
         return 0
     }
@@ -2759,7 +2788,16 @@ fn decl_code(a: &AstBuf, m: U32, ln: U32, h: U64, wrap: U32, alen: U32, err: U32
         } else {
             let ei = resolve_enum(a, m, ln, h)
             if ei != 255 {
-                b = 128 + ei
+                let ek: U32 = ei % ENUM_CAP
+                b = if a.en_is_iface[ek] {
+                    160 + ei
+                } else {
+                    if a.en_is_tagged[ek] {
+                        192 + ei
+                    } else {
+                        128 + ei
+                    }
+                }
             }
             if ln == 6 && h == 2806538767568 {
                 b = 14
@@ -2767,7 +2805,12 @@ fn decl_code(a: &AstBuf, m: U32, ln: U32, h: U64, wrap: U32, alen: U32, err: U32
         }
     }
     if alen > 0 {
-        return 256 + b + g
+        let len: U32 = if alen < 4096 {
+            alen
+        } else {
+            0
+        }
+        return 256 + b + g + len * 1048576
     }
     if wrap == WRAP_OPTION {
         return 512 + b
@@ -2982,6 +3025,32 @@ fn int_arms(sd: &[U32; 512], sf: &[U32; 512], slo: &[U64; 512], shi: &[U64; 512]
     let known = true
     let lits = true
     let out = iv_other(0)
+    let shape: U32 = 0
+    let tier: U32 = 0
+    let built: U32 = 64
+    while tier < 2 {
+        let j = st
+        while j < end {
+            let d = sd[j & 511]
+            if d != 0 && sf[j & 511] & 1 == tier {
+                if d >= 16 {
+                    built = built & sf[j & 511]
+                }
+                if d >= 16 || shape >= 16 {
+                    let av = iv(d, sf[j & 511], 0, 0)
+                    let e = iv_sink(&av, shape)
+                    if e != 0 {
+                        return iv_err(e)
+                    }
+                }
+                if shape == 0 {
+                    shape = d
+                }
+            }
+            j += 1
+        }
+        tier += 1
+    }
     let i = st
     while i < end {
         let d = sd[i & 511]
@@ -3069,7 +3138,7 @@ fn int_arms(sd: &[U32; 512], sf: &[U32; 512], slo: &[U64; 512], shi: &[U64; 512]
         } else {
             8
         }
-        return iv(agg, jf, 0, 0)
+        return iv(agg, jf | built, 0, 0)
     }
     if lits {
         return iv(0, 9, 0, 0)
@@ -3180,7 +3249,8 @@ fn int_node(a: &AstBuf, fi: U32, ei: U32, sd: &[U32; 512], sf: &[U32; 512], slo:
     }
     if k == EX_ARR_REPEAT || k == EX_ARR_LIT {
         if x.d < 256 {
-            return iv(256 + x.d, 8 | x.f & 1, 0, 0)
+            let len: U32 = a.ex_val[id] & 4095
+            return iv(256 + x.d + len * 1048576, 72 | x.f & 1, 0, 0)
         }
         return iv_other(0)
     }
@@ -3194,13 +3264,13 @@ fn int_node(a: &AstBuf, fi: U32, ei: U32, sd: &[U32; 512], sf: &[U32; 512], slo:
     if k == EX_WRAP && n > 0 && x.d < 256 {
         let lit = x.f & 1
         if a.ex_op[id] == 1 {
-            return iv(768 + x.d, 8 | lit, 0, 0)
+            return iv(768 + x.d, 72 | lit, 0, 0)
         }
         if a.ex_op[id] == 2 {
-            return iv(768 + 4096 * x.d, 8 | lit, 0, 0)
+            return iv(768 + 4096 * x.d, 72 | lit, 0, 0)
         }
         if a.ex_op[id] == 3 {
-            return iv(512 + x.d, 8 | lit, 0, 0)
+            return iv(512 + x.d, 72 | lit, 0, 0)
         }
     }
     if k == EX_IF {
@@ -3221,6 +3291,17 @@ fn int_node(a: &AstBuf, fi: U32, ei: U32, sd: &[U32; 512], sf: &[U32; 512], slo:
         if kind == 1 {
             let cal: U32 = (ck & 65535) % FN_CAP
             return iv_of(ret_code(a, cal))
+        }
+        if kind == 2 {
+            let ei2 = if a.ex_op[id] == 0 {
+                resolve_unqualified_variant_enum(a, m, a.ex_name_ln[id], a.ex_name_h[id])
+            } else {
+                resolve_enum(a, m, a.ex_rhs[id], a.ex_val[id])
+            }
+            if ei2 != 255 {
+                let en: U32 = ei2 % ENUM_CAP
+                return iv_of(decl_code(a, a.en_mod[en], a.en_name_ln[en], a.en_name_h[en], 0, 0, 0))
+            }
         }
         if kind == 3 {
             let e = iv_arith(&x, &y)
@@ -3557,6 +3638,8 @@ fn check_ints(a: &AstBuf) -> U32 {
                             } else {
                                 v = iv_of(v.d)
                             }
+                        } else {
+                            v.f = v.f & 63
                         }
                     }
                 }

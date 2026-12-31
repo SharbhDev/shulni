@@ -530,6 +530,7 @@ pub const DIAG_IR_INT_TO_FLOAT: &str = "IR_INT_TO_FLOAT";
 pub const DIAG_IR_LOOP_CTRL: &str = "IR_LOOP_CTRL";
 pub const DIAG_IR_MATCH_EXHAUSTIVE: &str = "IR_MATCH_EXHAUSTIVE";
 pub const DIAG_IR_RESERVED_NAME: &str = "IR_RESERVED_NAME";
+pub const DIAG_IR_TYPE_MISMATCH: &str = "IR_TYPE_MISMATCH";
 pub const DIAG_IR_UNKNOWN_FN: &str = "IR_UNKNOWN_FN";
 pub const DIAG_IR_UNKNOWN_IDENT: &str = "IR_UNKNOWN_IDENT";
 pub const DIAG_IR_UNKNOWN_TYPE: &str = "IR_UNKNOWN_TYPE";
@@ -990,6 +991,12 @@ pub const DIAG_CODES: &[DiagSpec] = &[
         "ir",
         FixKind::Mechanical,
         "Function name gives a C symbol that the toolchain reserves.",
+    ),
+    d(
+        DIAG_IR_TYPE_MISMATCH,
+        "ir",
+        FixKind::Mechanical,
+        "Aggregate value does not have the target type.",
     ),
     d(
         DIAG_IR_UNKNOWN_FN,

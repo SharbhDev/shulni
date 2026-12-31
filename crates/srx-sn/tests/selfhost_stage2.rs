@@ -6006,7 +6006,185 @@ const INT_SINK_CASES: &[(&str, &str, u32)] = &[
     ),
 ];
 
-/// Runs each `INT_SINK_CASES` source through both compilers.
+/// The types that the aggregate cases use (#412).
+const TYPE_PRELUDE: &str = "\
+pub struct P { x: U8 }
+pub struct Q { x: U64 }
+pub struct H { a: [U8; 2] }
+pub struct Box<T> { v: T }
+pub enum E { A(U64), B }
+pub enum C { R, G }
+";
+
+/// Each source mixes two types of different layout. Both compilers reject it:
+/// `ERR_TYPE_MISMATCH` (54) and `IR_TYPE_MISMATCH`.
+const TYPE_MISMATCH_CASES: &[(&str, &str)] = &[
+    (
+        "let_elem",
+        "pub fn f(a: [U8; 2]) -> U64 ! {} { let x: [U64; 2] = a  x[0] }",
+    ),
+    (
+        "let_len",
+        "pub fn f(a: [U8; 2]) -> U8 ! {} { let x: [U8; 3] = a  x[0] }",
+    ),
+    (
+        "let_struct",
+        "pub fn f(a: P) -> U64 ! {} { let x: Q = a  x.x }",
+    ),
+    (
+        "let_opt",
+        "pub fn f(a: Option<U8>) -> U64 ! {} { let x: Option<U64> = a  0 }",
+    ),
+    (
+        "let_res",
+        "pub fn f(a: Result<U8, U8>) -> U64 ! {} { let x: Result<U64, U8> = a  0 }",
+    ),
+    ("let_enum", "pub fn f(a: P) -> U64 ! {} { let x: E = a  0 }"),
+    (
+        "let_generic",
+        "pub fn f(a: Box<U8>) -> U64 ! {} { let x: Box<U64> = a  x.v }",
+    ),
+    (
+        "opt_from_scalar",
+        "pub fn f(a: U8) -> U64 ! {} { let x: Option<U8> = a  0 }",
+    ),
+    (
+        "scalar_from_array",
+        "pub fn f(a: [U8; 2]) -> U64 ! {} { let x: U64 = a  x }",
+    ),
+    (
+        "array_from_scalar",
+        "pub fn f(a: U8) -> U8 ! {} { let x: [U8; 2] = a  x[0] }",
+    ),
+    (
+        "scalar_from_literal",
+        "pub fn f() -> U64 ! {} { let x: U64 = [1, 2]  x }",
+    ),
+    (
+        "int_to_tagged",
+        "pub fn f() -> U64 ! {} { let x: E = 1  0 }",
+    ),
+    (
+        "struct_literal",
+        "pub fn f() -> U64 ! {} { let x: Q = P { x: 1 }  x.x }",
+    ),
+    (
+        "some_to_scalar",
+        "pub fn f(a: U8) -> U64 ! {} { let x: U64 = Some(a)  x }",
+    ),
+    (
+        "some_to_result",
+        "pub fn f(a: U8) -> Result<U8, U8> ! {} { Some(a) }",
+    ),
+    ("variant_to_struct", "pub fn f() -> P ! {} { E::A(1) }"),
+    (
+        "assign",
+        "pub fn f(a: [U8; 2]) -> U64 ! {} { let x: [U64; 2] = [0, 0]  x = a  x[0] }",
+    ),
+    (
+        "assign_inferred",
+        "pub fn f(a: [U8; 2]) -> U64 ! {} { let x = [0, 0]  x = a  x[0] }",
+    ),
+    (
+        "assign_struct",
+        "pub fn f(a: P) -> U64 ! {} { let x = Q { x: 0 }  x = a  x.x }",
+    ),
+    (
+        "assign_field",
+        "pub fn f(a: [U64; 2]) -> U8 ! {} { let h = H { a: [0, 0] }  h.a = a  h.a[0] }",
+    ),
+    (
+        "compound_scalar",
+        "pub fn f(a: P) -> U64 ! {} { let x: U64 = 0  x += a  x }",
+    ),
+    (
+        "struct_field",
+        "pub fn f(a: [U64; 2]) -> U8 ! {} { let h = H { a: a }  h.a[0] }",
+    ),
+    (
+        "call_argument",
+        "fn g(a: [U8; 2]) -> U8 ! {} { a[0] }\npub fn f(a: [U64; 2]) -> U8 ! {} { g(a) }",
+    ),
+    (
+        "tail_option",
+        "pub fn f(a: Option<U8>) -> Option<U64> ! {} { a }",
+    ),
+    ("tail_enum", "pub fn f(a: P) -> E ! {} { a }"),
+    (
+        "if_arm",
+        "pub fn f(a: [U8; 2], c: Bool) -> U64 ! {} { let x: [U64; 2] = if c { a } else { [0, 0] }  x[0] }",
+    ),
+    (
+        "if_structs",
+        "pub fn f(a: P, b: Q, c: Bool) -> U64 ! {} { let x = if c { b } else { a }  x.x }",
+    ),
+    (
+        "if_options",
+        "pub fn f(a: Option<U8>, b: Option<U64>, c: Bool) -> U64 ! {} { let x = if c { b } else { a }  0 }",
+    ),
+    (
+        "if_int_option",
+        "pub fn f(a: U8, c: Bool) -> U64 ! {} { let x = if c { 1 } else { Some(a) }  0 }",
+    ),
+];
+
+/// Each source converts an aggregate to its own type. Both compilers accept it.
+const TYPE_MATCH_CASES: &[(&str, &str)] = &[
+    (
+        "borrow",
+        "fn g(a: &[U8; 2]) -> U8 ! {} { a[0] }\npub fn f(a: [U8; 2]) -> U8 ! {} { g(&a) }",
+    ),
+    (
+        "literal_elements",
+        "pub fn f(b: U8) -> U64 ! {} { let x: [U64; 2] = [b, b]  x[0] }",
+    ),
+    (
+        "literal_let",
+        "pub fn f() -> U64 ! {} { let x = [0, 0]  let y: [U64; 2] = x  y[0] }",
+    ),
+    (
+        "field",
+        "pub fn f(a: [U8; 2]) -> U8 ! {} { let h = H { a: a }  let x: [U8; 2] = h.a  x[0] }",
+    ),
+    (
+        "some_widens",
+        "pub fn f(b: U8) -> Option<U64> ! {} { Some(b) }",
+    ),
+    (
+        "ok_err",
+        "pub fn f(b: U8, c: Bool) -> U8 ! {} { let r = if c { Ok(b) } else { Err(b) }  match r { Ok(v) => v, Err(e) => e, } }",
+    ),
+    (
+        "if_some_none",
+        "pub fn f(p: P, c: Bool) -> U8 ! {} { let o = if c { Some(p) } else { None }  match o { Some(v) => v.x, None => 0, } }",
+    ),
+    (
+        "if_struct",
+        "pub fn f(c: Bool, p: P) -> U8 ! {} { let x = if c { P { x: 1 } } else { p }  x.x }",
+    ),
+    (
+        "generic",
+        "pub fn f(a: U8) -> U8 ! {} { let b: Box<U8> = Box { v: a }  let c = b  c.v }",
+    ),
+    (
+        "generic_argument",
+        "fn g(b: Box<U64>) -> U64 ! {} { b.v }\npub fn f() -> U64 ! {} { g(Box { v: 1 }) }",
+    ),
+    (
+        "tagged_enum",
+        "pub fn f(b: U64, c: Bool) -> U64 ! {} { let e: E = if c { E::A(b) } else { E::B }  let g = e  match g { E::A(v) => v, E::B => 0, } }",
+    ),
+    (
+        "variant_argument",
+        "fn g(e: E) -> U64 ! {} { match e { E::A(v) => v, E::B => 0, } }\npub fn f() -> U64 ! {} { g(E::A(1)) + g(E::B) }",
+    ),
+    (
+        "unit_enum",
+        "pub fn f() -> U32 ! {} { let x = C::R  let y: C = x  match y { C::R => 1, C::G => 2, } }",
+    ),
+];
+
+/// Runs each sink and aggregate source through both compilers.
 fn assert_int_sinks_match_stage1(host_bin: &Path, out_dir: &Path) -> Result<(), String> {
     let mut wrong = String::new();
     // The check holds one value for each arm of a `match`.
@@ -6021,12 +6199,26 @@ fn assert_int_sinks_match_stage1(host_bin: &Path, out_dir: &Path) -> Result<(), 
         ("many_fit", many_fit.as_str(), 0),
         ("many_narrow", many_narrow.as_str(), 53),
     ];
-    for (label, src, rc) in INT_SINK_CASES.iter().chain(&many_arms) {
+    let typed: Vec<(&str, String, u32)> = TYPE_MISMATCH_CASES
+        .iter()
+        .map(|(label, items)| (label, items, 54))
+        .chain(
+            TYPE_MATCH_CASES
+                .iter()
+                .map(|(label, items)| (label, items, 0)),
+        )
+        .map(|(label, items, rc)| (*label, format!("{TYPE_PRELUDE}{items}\n"), rc))
+        .collect();
+    let typed = typed
+        .iter()
+        .map(|(label, src, rc)| (*label, src.as_str(), *rc));
+    let sinks = INT_SINK_CASES.iter().chain(&many_arms).copied();
+    for (label, src, rc) in sinks.chain(typed) {
         let sn = out_dir.join(format!("sink_{label}.sn"));
         fs::write(&sn, src).map_err(|e| e.to_string())?;
         assert_eq!(
             srx_sn::check_source("sink.sn", src).is_ok(),
-            *rc == 0,
+            rc == 0,
             "srx-sn verdict for {label}"
         );
         let r = Command::new(host_bin)
@@ -6035,7 +6227,7 @@ fn assert_int_sinks_match_stage1(host_bin: &Path, out_dir: &Path) -> Result<(), 
             .output()
             .map_err(|e| format!("run host stage2 on sink_{label}: {e}"))?;
         let stderr = String::from_utf8_lossy(&r.stderr);
-        let as_expected = if *rc == 0 {
+        let as_expected = if rc == 0 {
             r.status.success()
         } else {
             stderr.contains(&format!("rc={rc} ovf=0"))
@@ -6049,7 +6241,7 @@ fn assert_int_sinks_match_stage1(host_bin: &Path, out_dir: &Path) -> Result<(), 
             .map_err(|e| e.to_string())?;
         }
     }
-    assert!(wrong.is_empty(), "self-hosted integer checks:\n{wrong}");
+    assert!(wrong.is_empty(), "self-hosted sink checks:\n{wrong}");
     Ok(())
 }
 

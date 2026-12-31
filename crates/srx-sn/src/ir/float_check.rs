@@ -119,6 +119,28 @@ fn operator_reports_float(e: &Expr) -> bool {
     }
 }
 
+/// Whether a value of `e` can be the ident `None`.
+fn holds_none(e: &Expr) -> bool {
+    match e {
+        Expr::Ident(name, _) => name == "None",
+        Expr::If {
+            then_body,
+            else_body,
+            ..
+        } => [then_body, else_body]
+            .iter()
+            .any(|body| matches!(body.last(), Some(Stmt::Expr(tail)) if holds_none(tail))),
+        Expr::Match { arms, .. } => arms.iter().any(|arm| holds_none(&arm.expr)),
+        _ => false,
+    }
+}
+
+/// Whether the inferred type `own` of `e` is a guess. The IR type inference
+/// gives a leading `None` the type `U64`, and no sink can rely on that.
+fn guessed_from_none(e: &Expr, own: &IrTy) -> bool {
+    !matches!(own, IrTy::Option(_)) && holds_none(e)
+}
+
 impl<'a> FloatCheck<'a> {
     /// Checks the body of one function. The tail value flows into the return type.
     pub(super) fn check_body(&mut self, body: &[Stmt]) {
@@ -444,6 +466,16 @@ impl<'a> FloatCheck<'a> {
         Some(ty)
     }
 
+    fn type_mismatch(&mut self, target: &IrTy, span: Span) {
+        self.diag(
+            crate::catalog::DIAG_IR_TYPE_MISMATCH,
+            span,
+            format!(
+                "This value does not have the type {target:?}. An aggregate type converts only to the same type. Build the target value field by field or element by element. If a leading None gives the type, add a type annotation to the 'let'."
+            ),
+        );
+    }
+
     fn assign(&mut self, target: Option<&IrTy>, op: AssignOp, value: &Expr) {
         let Some(bin_op) = op.to_bin_op() else {
             self.expr(value, target);
@@ -453,6 +485,12 @@ impl<'a> FloatCheck<'a> {
         let Some(target) = target else {
             return;
         };
+        // A compound operator takes no aggregate operand.
+        let env = self.env();
+        if env.is_aggregate(target) || env.source_ty(value).is_some_and(|t| env.is_aggregate(&t)) {
+            self.type_mismatch(target, value.span());
+            return;
+        }
         let value_ty = self.ty(value);
         if rejects_bool(bin_op) {
             self.bool_operands(op.as_str(), [target, &value_ty], value.span());
@@ -635,6 +673,13 @@ impl<'a> FloatCheck<'a> {
                     }
                 }
                 if let IrTy::Result(_, ret_err) = ret_ty
+                    && let Some(IrTy::Result(_, err_ty)) = self.env().value_ty(inner)
+                    && !self.env().flows(&err_ty, ret_err)
+                {
+                    self.type_mismatch(ret_err, *span);
+                    return;
+                }
+                if let IrTy::Result(_, ret_err) = ret_ty
                     && let Some(fault) = self.env().try_narrowing(inner, ret_err)
                 {
                     self.narrowing(fault, *span);
@@ -647,7 +692,10 @@ impl<'a> FloatCheck<'a> {
             Expr::ArrayLit(elems, _) => {
                 let elem_ty = match expected {
                     Some(IrTy::Array(elem_ty, _)) => Some((**elem_ty).clone()),
-                    _ => elems.first().map(|first| self.ty(first)),
+                    _ => elems.first().and_then(|first| {
+                        let own = self.ty(first);
+                        (!guessed_from_none(first, &own)).then_some(own)
+                    }),
                 };
                 for el in elems {
                     self.expr(el, elem_ty.as_ref());
@@ -760,6 +808,13 @@ impl<'a> FloatCheck<'a> {
             }
         }
         if let Some(target) = expected
+            && let Some(source) = self.env().source_ty(e)
+            && !self.env().flows(&source, target)
+        {
+            self.type_mismatch(target, e.span());
+            return;
+        }
+        if let Some(target) = expected
             && self.ty_ctx.has_int_repr(target)
             && !operator_reports_float(e)
         {
@@ -804,8 +859,8 @@ impl<'a> FloatCheck<'a> {
         let ty = expected
             .filter(|t| !matches!(t, IrTy::Unit))
             .cloned()
-            .unwrap_or(own);
-        (!matches!(ty, IrTy::Unit)).then_some(ty)
+            .or_else(|| (!guessed_from_none(e, &own)).then_some(own));
+        ty.filter(|t| !matches!(t, IrTy::Unit))
     }
 
     fn arms(

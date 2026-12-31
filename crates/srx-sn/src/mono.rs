@@ -1789,6 +1789,17 @@ pub fn monomorphize_module(module: &Module) -> Result<Module, Vec<Diagnostic>> {
 
         let iface_self_subst = BTreeMap::from([("Self".to_owned(), Ty::Named(enum_name.clone()))]);
         for im in &iface.methods {
+            // A method without a `Self` receiver has no value to dispatch on.
+            let has_receiver = im.params.first().is_some_and(|p| {
+                let ty = match &p.ty {
+                    Ty::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                matches!(ty, Ty::Named(n) if n == "Self")
+            });
+            if !has_receiver {
+                continue;
+            }
             let disp_name = format!("dispatch__{enum_name}__{}", im.name);
             let params: Vec<Param> = im
                 .params

@@ -42,7 +42,7 @@ imports = ["sn_base::math", "sn_verify::analyzer", "sn_verify::domain", "sn_veri
 [[module]]
 name = "stage2_core::check"
 path = "stage2_core/src/check.sn"
-sha256 = "536d780cf88afda462df1a2b93c01cb1a4588aeeb5cc0ca02395de11fe442752"
+sha256 = "0b52216bc677b8b8e382997faf52a9d7d68e5ff81156d1a8166f01f3ca7f2c91"
 imports = ["stage2_core::emit", "stage2_core::lex", "stage2_core::parse"]
 
 [[module]]

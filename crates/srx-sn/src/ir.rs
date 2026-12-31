@@ -15,6 +15,7 @@ mod int_narrow;
 mod int_range;
 mod names;
 pub mod recursion;
+mod type_match;
 mod variant_paths;
 
 pub use for_literal::{LITERAL_MARK, mark_literal_for_vars};
