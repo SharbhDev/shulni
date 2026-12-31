@@ -3001,7 +3001,9 @@ fn int_arms(sd: &[U32; 512], sf: &[U32; 512], slo: &[U64; 512], shi: &[U64; 512]
             }
         } else {
             known = false
-            other = d
+            if d != 0 && d < 256 {
+                other = d
+            }
         }
         i += 1
     }
@@ -3020,6 +3022,54 @@ fn int_arms(sd: &[U32; 512], sf: &[U32; 512], slo: &[U64; 512], shi: &[U64; 512]
             4
         }
         return out
+    }
+    let agg: U32 = 0
+    let widen = true
+    let pass: U32 = 0
+    while pass < 2 {
+        let j = st
+        while j < end {
+            let d = sd[j & 511]
+            if d >= 256 && sf[j & 511] & 1 == pass {
+                let w = agg / 256 & 15
+                if agg == 0 {
+                    agg = d
+                } else {
+                    if w != 0 && w == d / 256 & 15 {
+                        let p = agg & 255
+                        let q = d & 255
+                        if p == 0 {
+                            p = q
+                        } else {
+                            if widen && is_int_ty(p) && is_int_ty(q) {
+                                p = join_ity(p, q)
+                            }
+                        }
+                        let e = agg / 4096
+                        let g = d / 4096
+                        if e == 0 {
+                            e = g
+                        } else {
+                            if widen && is_int_ty(e) && is_int_ty(g) {
+                                e = join_ity(e, g)
+                            }
+                        }
+                        agg = w * 256 + p + 4096 * e
+                    }
+                }
+            }
+            j += 1
+        }
+        widen = agg == 0
+        pass += 1
+    }
+    if agg != 0 {
+        let jf: U32 = if lits {
+            9
+        } else {
+            8
+        }
+        return iv(agg, jf, 0, 0)
     }
     if lits {
         return iv(0, 9, 0, 0)
@@ -3130,7 +3180,7 @@ fn int_node(a: &AstBuf, fi: U32, ei: U32, sd: &[U32; 512], sf: &[U32; 512], slo:
     }
     if k == EX_ARR_REPEAT || k == EX_ARR_LIT {
         if x.d < 256 {
-            return iv_other(256 + x.d)
+            return iv(256 + x.d, 8 | x.f & 1, 0, 0)
         }
         return iv_other(0)
     }
@@ -3142,11 +3192,15 @@ fn int_node(a: &AstBuf, fi: U32, ei: U32, sd: &[U32; 512], sf: &[U32; 512], slo:
         return iv_other(0)
     }
     if k == EX_WRAP && n > 0 && x.d < 256 {
+        let lit = x.f & 1
         if a.ex_op[id] == 1 {
-            return iv_other(768 + x.d)
+            return iv(768 + x.d, 8 | lit, 0, 0)
+        }
+        if a.ex_op[id] == 2 {
+            return iv(768 + 4096 * x.d, 8 | lit, 0, 0)
         }
         if a.ex_op[id] == 3 {
-            return iv_other(512 + x.d)
+            return iv(512 + x.d, 8 | lit, 0, 0)
         }
     }
     if k == EX_IF {

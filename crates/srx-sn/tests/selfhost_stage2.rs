@@ -5959,6 +5959,51 @@ const INT_SINK_CASES: &[(&str, &str, u32)] = &[
         "pub fn f(c: Bool) -> U8 ! {} { if c { let x: U64 = 1 }  let x: U8 = 2  x }\n",
         0,
     ),
+    (
+        "err_bind",
+        "pub fn f(x: U64) -> U8 ! {} { let r = Err(x)  match r { Ok(v) => 0, Err(e) => e, } }\n",
+        53,
+    ),
+    (
+        "err_direct",
+        "pub fn f(x: U64) -> U8 ! {} { match Err(x) { Ok(v) => 0, Err(e) => e, } }\n",
+        53,
+    ),
+    (
+        "err_if",
+        "pub fn f(x: U64, c: Bool) -> U8 ! {} { let r = if c { Err(x) } else { Err(x) }  match r { Ok(v) => 0, Err(e) => e, } }\n",
+        53,
+    ),
+    (
+        "err_try",
+        "pub fn f(x: U64) -> Result<U8, U8> ! {} { let r = Err(x)  let v: U8 = r?  Ok(v) }\n",
+        53,
+    ),
+    (
+        "if_some_none",
+        "pub fn f(x: U64, c: Bool) -> U8 ! {} { let o = if c { Some(x) } else { None }  match o { Some(v) => v, None => 0, } }\n",
+        53,
+    ),
+    (
+        "if_lit_some",
+        "pub fn f(b: U8, c: Bool) -> U8 ! {} { let o = if c { Some(b) } else { Some(0) }  match o { Some(v) => v, None => 0, } }\n",
+        0,
+    ),
+    (
+        "if_lit_chain",
+        "pub fn f(b: U8, c: Bool) -> U8 ! {} { let o = if c { Some(b) } else if b > 0 { Some(0) } else { Some(1) }  match o { Some(v) => v, None => 0, } }\n",
+        0,
+    ),
+    (
+        "if_ok_err",
+        "pub fn f(b: U8, c: Bool) -> U8 ! {} { let r = if c { Ok(b) } else { Err(b) }  match r { Ok(v) => v, Err(e) => e, } }\n",
+        0,
+    ),
+    (
+        "dead_err",
+        "pub fn f(b: U8) -> U8 ! {} { let r = Err(b)  match r { Ok(v) => v, Err(e) => e, } }\n",
+        0,
+    ),
 ];
 
 /// Runs each `INT_SINK_CASES` source through both compilers.
