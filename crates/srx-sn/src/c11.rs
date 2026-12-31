@@ -5810,17 +5810,21 @@ pub(crate) fn redact_secret_spans_impl(raw: &str, strip_plain: bool) -> String {
             } else {
                 rest.len()
             }
-        } else if prefix == "Bearer "
-            && (find_bearer_prefix(after_prefix).is_some_and(|(p, _)| p == 0)
-                || find_ascii_case_insensitive(after_prefix, "-----BEGIN ") == Some(0))
-        {
-            rel_start + prefix_len
+        } else if prefix == "Bearer " {
+            let mut esc_lead = 0usize;
+            while let Some(step) = skip_ansi_escape_prefix(&after_prefix[esc_lead..]) {
+                esc_lead += step;
+            }
+            let after_lead = &after_prefix[esc_lead..];
+            if find_bearer_prefix(after_lead).is_some_and(|(p, _)| p == 0)
+                || find_ascii_case_insensitive(after_lead, "-----BEGIN ") == Some(0)
+            {
+                rel_start + prefix_len + esc_lead
+            } else {
+                rel_start + prefix_len + find_secret_token_end(after_prefix)
+            }
         } else {
-            let stop = after_prefix
-                .find(|c: char| {
-                    c.is_whitespace() || matches!(c, '\'' | '"' | ',' | ';' | ')' | ']' | '}')
-                })
-                .unwrap_or(after_prefix.len());
+            let stop = find_secret_token_end(after_prefix);
             rel_start + prefix_len + stop
         };
         out.push_str("[REDACTED:K-INV-12]");
@@ -5836,6 +5840,144 @@ pub(crate) fn redact_secret_spans_impl(raw: &str, strip_plain: bool) -> String {
 /// the same prefix.
 pub fn redact_secret_spans(raw: &str) -> String {
     redact_secret_spans_impl(raw, false)
+}
+
+fn skip_ansi_escape_prefix(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    if bytes.first().copied() == Some(0xC2) {
+        match bytes.get(1).copied() {
+            Some(0x9B) => {
+                let mut i = 2usize;
+                while i < bytes.len() && (b'0'..=b'?').contains(&bytes[i]) {
+                    i += 1;
+                }
+                while i < bytes.len() && (b'!'..=b'/').contains(&bytes[i]) {
+                    i += 1;
+                }
+                if i < bytes.len() && (b'@'..=b'~').contains(&bytes[i]) {
+                    i += 1;
+                }
+                return Some(i);
+            }
+            Some(0x9D) => {
+                let mut i = 2usize;
+                while i < bytes.len() {
+                    if bytes[i] == 0x07 {
+                        i += 1;
+                        break;
+                    }
+                    if bytes[i] == 0xC2 && bytes.get(i + 1) == Some(&0x9C) {
+                        i += 2;
+                        break;
+                    }
+                    if bytes[i] == 0x1B && bytes.get(i + 1) == Some(&b'\\') {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+                return Some(i);
+            }
+            Some(0x90 | 0x98 | 0x9E | 0x9F) => {
+                let mut i = 2usize;
+                while i < bytes.len() {
+                    if bytes[i] == 0xC2 && bytes.get(i + 1) == Some(&0x9C) {
+                        i += 2;
+                        break;
+                    }
+                    if bytes[i] == 0x1B && bytes.get(i + 1) == Some(&b'\\') {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+                return Some(i);
+            }
+            _ => return None,
+        }
+    }
+    if bytes.first().copied() != Some(0x1B) {
+        return None;
+    }
+    let mut i = 1usize;
+    match bytes.get(i).copied() {
+        Some(b'[') => {
+            i += 1;
+            while i < bytes.len() && (b'0'..=b'?').contains(&bytes[i]) {
+                i += 1;
+            }
+            while i < bytes.len() && (b'!'..=b'/').contains(&bytes[i]) {
+                i += 1;
+            }
+            if i < bytes.len() && (b'@'..=b'~').contains(&bytes[i]) {
+                i += 1;
+            }
+        }
+        Some(b']') => {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == 0x07 {
+                    i += 1;
+                    break;
+                }
+                if bytes[i] == 0xC2 && bytes.get(i + 1) == Some(&0x9C) {
+                    i += 2;
+                    break;
+                }
+                if bytes[i] == 0x1B && bytes.get(i + 1) == Some(&b'\\') {
+                    i += 2;
+                    break;
+                }
+                i += 1;
+            }
+        }
+        Some(b'P' | b'X' | b'^' | b'_') => {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == 0xC2 && bytes.get(i + 1) == Some(&0x9C) {
+                    i += 2;
+                    break;
+                }
+                if bytes[i] == 0x1B && bytes.get(i + 1) == Some(&b'\\') {
+                    i += 2;
+                    break;
+                }
+                i += 1;
+            }
+        }
+        Some(b'(' | b')' | b'*' | b'+' | b'#' | b'%') => {
+            while i < bytes.len() && (b'!'..=b'/').contains(&bytes[i]) {
+                i += 1;
+            }
+            if i < bytes.len() && (b'0'..=b'~').contains(&bytes[i]) {
+                i += 1;
+            }
+        }
+        Some(b'0'..=b'~') => {
+            i += 1;
+        }
+        _ => {}
+    }
+    Some(i)
+}
+
+fn find_secret_token_end(after_prefix: &str) -> usize {
+    let mut pos = 0usize;
+    while pos < after_prefix.len() {
+        let rest = &after_prefix[pos..];
+        if let Some(esc_len) = skip_ansi_escape_prefix(rest) {
+            pos += esc_len;
+            continue;
+        }
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        if ch.is_whitespace() || matches!(ch, '\'' | '"' | ',' | ';' | ')' | ']' | '}') {
+            return pos;
+        }
+        pos += ch.len_utf8();
+    }
+    after_prefix.len()
 }
 
 /// Parses an emitted `.map.yaml` source map into structured entries (`G7`).
@@ -6491,6 +6633,65 @@ mod tests {
                 "scrub_and_strip_terminal_escapes leaked for {sample:?}: {stripped:?}"
             );
         }
+    }
+
+    #[test]
+    fn redact_secret_spans_closes_csi_semicolon_and_escape_chained_bearer_bypasses() {
+        for (raw, expected, tail) in [
+            (
+                "err: ghp_abc\x1b[31;1mdef999",
+                "err: [REDACTED:K-INV-12]",
+                "def999",
+            ),
+            (
+                "err: ghp_abc\u{009B}31;1mdef999",
+                "err: [REDACTED:K-INV-12]",
+                "def999",
+            ),
+            (
+                "err: Bearer \u{009B}31;1mtok_xyz888",
+                "err: [REDACTED:K-INV-12]",
+                "tok_xyz888",
+            ),
+            (
+                "err: sk_live_abc\x1b]0;title\x07def777",
+                "err: [REDACTED:K-INV-12]",
+                "def777",
+            ),
+        ] {
+            let s1 = redact_secret_spans(raw);
+            assert!(
+                !s1.contains(tail) && s1.contains("[REDACTED:K-INV-12]"),
+                "redact_secret_spans leaked {tail:?} for {raw:?}: {s1:?}"
+            );
+            let s2 = crate::inspect::scrub_and_strip_terminal_escapes(raw);
+            assert_eq!(s2, expected, "unexpected output for {raw:?}");
+        }
+        for (raw, tail) in [
+            (
+                "Authorization: Bearer \x1b[31mBearer real_secret",
+                "real_secret",
+            ),
+            (
+                "Authorization: Bearer \x1b[31m-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----",
+                "MIIE",
+            ),
+        ] {
+            let s1 = redact_secret_spans(raw);
+            assert!(
+                !s1.contains(tail) && s1.contains("[REDACTED:K-INV-12]"),
+                "redact_secret_spans leaked {tail:?} for {raw:?}: {s1:?}"
+            );
+            let s2 = crate::inspect::scrub_and_strip_terminal_escapes(raw);
+            assert!(
+                !s2.contains(tail) && s2.contains("[REDACTED:K-INV-12]"),
+                "scrub_and_strip_terminal_escapes leaked {tail:?} for {raw:?}: {s2:?}"
+            );
+        }
+        assert_eq!(
+            crate::inspect::scrub_and_strip_terminal_escapes("err: ghp_abc\x1b[0m ok"),
+            "err: [REDACTED:K-INV-12] ok"
+        );
     }
 
     #[test]
