@@ -401,13 +401,15 @@ pub(crate) fn validate_cli_path_components(path: &Path) -> Result<(), String> {
             let seg = raw_seg
                 .to_str()
                 .ok_or_else(|| "CLI path component must be valid UTF-8.".to_owned())?;
-            if seg.contains(':') || seg.ends_with(' ') || seg.ends_with('.') {
-                return Err(format!(
-                    "Unsafe colon, trailing dot, or space rejected: '{seg}'."
-                ));
-            }
-            if is_windows_reserved_device_name(seg) {
-                return Err(format!("Reserved Windows device name rejected: '{seg}'."));
+            for sub in seg.split(['/', '\\']) {
+                if sub.contains(':') || sub.ends_with(' ') || sub.ends_with('.') {
+                    return Err(format!(
+                        "Unsafe colon, trailing dot, or space rejected: '{seg}'."
+                    ));
+                }
+                if is_windows_reserved_device_name(sub) {
+                    return Err(format!("Reserved Windows device name rejected: '{seg}'."));
+                }
             }
         }
     }
@@ -587,7 +589,7 @@ fn contains_secret_prefix(text: &str) -> Option<&'static str> {
             if contains_bearer_prefix(text) {
                 return Some(prefix);
             }
-        } else if prefix == "-----BEGIN " {
+        } else if prefix == "-----BEGIN " || prefix.starts_with("SRX-") {
             if contains_ascii_case_insensitive(text, prefix) {
                 return Some(prefix);
             }
@@ -596,6 +598,20 @@ fn contains_secret_prefix(text: &str) -> Option<&'static str> {
         }
     }
     None
+}
+
+/// Detects `Secret<T>` tokens case-insensitively even when split by ANSI/C1 escapes or invisibles.
+pub(crate) fn contains_secret_type_token(raw: &str) -> bool {
+    contains_ascii_case_insensitive(raw, "secret")
+        || [
+            strip_terminal_escapes(raw),
+            strip_terminal_escapes_inner(raw, true),
+            strip_escapes_preserve_body(raw),
+            strip_escapes_preserve_body_inner(raw, true),
+            strip_controls_and_invisibles(raw),
+        ]
+        .iter()
+        .any(|s| contains_ascii_case_insensitive(s, "secret"))
 }
 
 /// Scans raw ASCII bytes and escape/bidi-stripped text against `K-INV-12` secret prefixes.
@@ -887,7 +903,7 @@ pub fn write_regular_atomic(
         let _ = fs::remove_file(&tmp);
         Diagnostic::path_unsafe(&label, format!("Failed stating temp file: {e}"))
     })?;
-    if !fmeta.file_type().is_file() {
+    if is_symlink_or_reparse(&fmeta) || !fmeta.file_type().is_file() {
         drop(file);
         let _ = fs::remove_file(&tmp);
         return Err(Diagnostic::path_unsafe(
@@ -1307,6 +1323,57 @@ mod tests {
                 scan_no_crypto_leaf(leaf, "out.sn").err().map(|d| d.code),
                 Some(DiagCode::AssetSecretLeak),
                 "scan_no_crypto_leaf missed {leaf:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn closes_case_insensitive_srx_secret_type_and_mixed_separator_cli_paths() {
+        for payload in [
+            "srx-pqc-sk1:lower_pqc_canary",
+            "Srx-Pqc-Wrap1:mixed_wrap_canary",
+            "srx-secret:lower_srx_canary",
+            "srx-\x1bsecret:esc_lower_canary",
+            "srx-\x1b[secret:csi_lower_canary",
+        ] {
+            assert_eq!(
+                scan_k_inv_12(payload.as_bytes(), "blob.bin")
+                    .err()
+                    .map(|d| d.code),
+                Some(DiagCode::AssetSecretLeak),
+                "scan_k_inv_12 missed {payload:?}"
+            );
+            assert_eq!(
+                sanitize_stderr_text(payload),
+                "[REDACTED:K-INV-12]",
+                "sanitize_stderr_text missed {payload:?}"
+            );
+        }
+
+        for token in [
+            "Secret<U32>",
+            "secret<U64>",
+            "Sec\x1bret<U32>",
+            "Sec\x1b[ret<U32>",
+            "Sec\u{009B}ret<U32>",
+            "Sec\u{200B}ret<U32>",
+        ] {
+            assert!(
+                contains_secret_type_token(token),
+                "contains_secret_type_token missed {token:?}"
+            );
+        }
+        assert!(!contains_secret_type_token("U32"));
+
+        for bad in [
+            r"dir\CON.toml",
+            r"dir\out.\sn.assets.toml",
+            r"dir\sub \sn.assets.toml",
+            r"dir\sn.assets.toml:ads",
+        ] {
+            assert!(
+                validate_cli_path_components(Path::new(bad)).is_err(),
+                "expected mixed-separator rejection for {bad:?}"
             );
         }
     }
