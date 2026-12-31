@@ -118,9 +118,14 @@ fn find_ignore_ascii_case(haystack: &str, needle: &str) -> Option<usize> {
     None
 }
 
-fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+fn skip_csi_sequence_inner(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    preserve_prefix_chars: bool,
+) {
+    let mut had_params_or_interm = false;
     while let Some(&c) = chars.peek() {
         if ('0'..='?').contains(&c) {
+            had_params_or_interm = true;
             let _ = chars.next();
         } else {
             break;
@@ -128,12 +133,14 @@ fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
     }
     while let Some(&c) = chars.peek() {
         if ('!'..='/').contains(&c) {
+            had_params_or_interm = true;
             let _ = chars.next();
         } else {
             break;
         }
     }
-    if let Some(&c) = chars.peek()
+    if (!preserve_prefix_chars || had_params_or_interm)
+        && let Some(&c) = chars.peek()
         && ('@'..='~').contains(&c)
     {
         let _ = chars.next();
@@ -152,9 +159,7 @@ fn skip_st_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, allow_
     }
 }
 
-/// Strips 7-bit ANSI and 8-bit C1 terminal escape sequences, `\r`, non-whitespace controls,
-/// and BiDi/invisible formatting characters while preserving `\n` and `\t`.
-pub fn strip_terminal_escapes(input: &str) -> String {
+fn strip_terminal_escapes_inner(input: &str, preserve_prefix_chars: bool) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
     while let Some(c) = chars.next() {
@@ -162,7 +167,7 @@ pub fn strip_terminal_escapes(input: &str) -> String {
             '\x1b' => match chars.peek().copied() {
                 Some('[') => {
                     let _ = chars.next();
-                    skip_csi_sequence(&mut chars);
+                    skip_csi_sequence_inner(&mut chars, preserve_prefix_chars);
                 }
                 Some(']') => {
                     let _ = chars.next();
@@ -186,13 +191,13 @@ pub fn strip_terminal_escapes(input: &str) -> String {
                         let _ = chars.next();
                     }
                 }
-                Some('0'..='~') => {
+                Some('0'..='~') if !preserve_prefix_chars => {
                     let _ = chars.next();
                 }
                 _ => {}
             },
             '\u{009B}' => {
-                skip_csi_sequence(&mut chars);
+                skip_csi_sequence_inner(&mut chars, preserve_prefix_chars);
             }
             '\u{009D}' => {
                 skip_st_sequence(&mut chars, true);
@@ -206,6 +211,31 @@ pub fn strip_terminal_escapes(input: &str) -> String {
         }
     }
     out
+}
+
+/// Strips 7-bit ANSI and 8-bit C1 terminal escape sequences, `\r`, non-whitespace controls,
+/// and BiDi/invisible formatting characters while preserving `\n` and `\t`.
+pub fn strip_terminal_escapes(input: &str) -> String {
+    strip_terminal_escapes_inner(input, false)
+}
+
+fn count_secret_prefixes(text: &str) -> usize {
+    let mut count = 0usize;
+    let mut cursor = 0usize;
+    while cursor < text.len() {
+        let rest = &text[cursor..];
+        if let Some((_, prefix_len)) =
+            match_secret_prefix(rest, is_bearer_word_boundary(text, cursor))
+        {
+            count += 1;
+            cursor += prefix_len;
+        } else if let Some(ch) = rest.chars().next() {
+            cursor += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    count
 }
 
 fn is_bearer_word_boundary(raw: &str, cursor: usize) -> bool {
@@ -303,7 +333,18 @@ fn redact_secrets_impl(input: &str, strip_plain: bool, max_bytes: Option<usize>)
                     };
                     pos += c.len_utf8();
                 }
-                out.push_str(&strip_terminal_escapes(&rest[..next_secret]));
+                let plain = &rest[..next_secret];
+                let strict = strip_terminal_escapes(plain);
+                if plain.contains('\x1b') || plain.contains('\u{009B}') {
+                    let soft = strip_terminal_escapes_inner(plain, true);
+                    if count_secret_prefixes(&soft) > count_secret_prefixes(&strict) {
+                        out.push_str(&soft);
+                    } else {
+                        out.push_str(&strict);
+                    }
+                } else {
+                    out.push_str(&strict);
+                }
                 cursor += next_secret;
             } else {
                 if let Some(limit) = max_bytes
@@ -528,7 +569,7 @@ pub(crate) fn read_regular_bytes_capped(path: &Path, max_bytes: u64) -> Result<V
     }
     let file = opts.open(path).map_err(|e| e.to_string())?;
     let fmeta = file.metadata().map_err(|e| e.to_string())?;
-    if !fmeta.file_type().is_file() {
+    if is_symlink_or_reparse(&fmeta) || !fmeta.file_type().is_file() {
         return Err(format!("path '{}' is not a regular file", path.display()));
     }
     #[cfg(unix)]
@@ -745,7 +786,7 @@ pub(crate) fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), Str
         let fmeta = file
             .metadata()
             .map_err(|e| format!("failed stating temp file '{}': {e}", tmp.display()))?;
-        if !fmeta.file_type().is_file() {
+        if is_symlink_or_reparse(&fmeta) || !fmeta.file_type().is_file() {
             return Err(format!(
                 "temp file '{}' is not a regular file",
                 tmp.display()
@@ -1375,5 +1416,31 @@ mod lib_hardening_tests {
                 "failed to redact {sample:?}: {out:?}"
             );
         }
+        for sample in [
+            "\x1b[31merr \x1bSRX-\x1b[31mSECRET:esc_csi_canary",
+            "\x1b[31merr \x1b[SRX-PQC-\x1b[31mSK1:csi_split_canary",
+            "\x1b[31merr \u{009B}SRX-PQC-\x1b[31mSK1:c1_csi_split_canary",
+            "\x1b[31merr \x1bghp_\x1b[31m1234567890_canary",
+            "\x1b[31merr \x1bBearer \x1b[31mjwt_esc_csi_canary",
+            "\x1b[31merr \x1b[Bearer \x1b[31mjwt_csi_split_canary",
+        ] {
+            let out = scrub_terminal_text(sample, 256, false);
+            assert_eq!(
+                out, "err [REDACTED:K-INV-12]",
+                "expected full redaction for {sample:?}, got {out:?}"
+            );
+        }
+        assert_eq!(
+            scrub_terminal_text(
+                "ghp_\x1b[31mfirst_canary \x1bSRX-\x1b[31mSECRET:second_canary",
+                256,
+                false
+            ),
+            "[REDACTED:K-INV-12] [REDACTED:K-INV-12]"
+        );
+        assert_eq!(
+            scrub_terminal_text("err \x1b7ok ghp_\x1b[31mbenign_esc_canary", 256, false),
+            "err ok [REDACTED:K-INV-12]"
+        );
     }
 }
