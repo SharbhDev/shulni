@@ -1295,7 +1295,11 @@ pub fn is_builtin_symbol(name: &str) -> bool {
 pub fn suggest_unknown_ident_hint(name: &str) -> Option<String> {
     match name {
         "_" => Some(
-            "Hint: '_' is a discard/match wildcard, not a value expression; pass a concrete variable, literal, or '0' instead."
+            "Hint: '_' is a match pattern only; rewrite 'let _ = expr' as 'let unused = expr' and replace every '_' read with that name."
+                .to_owned(),
+        ),
+        "Handle" => Some(
+            "Hint: 'Handle' is a type, not a value; pass a Handle<T> parameter or keep the Handle<T> returned by 'slab_acquire' or 'reactor_submit_io'."
                 .to_owned(),
         ),
         "Unit" => Some(
@@ -1967,7 +1971,7 @@ pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
                 .to_owned(),
         ),
         "yield_io" => Some(
-            "Hint: Shulni effects (! {Task}, ! {Entropy}, ! {Io}) are declared on fn signatures; call a local or 'extern fn' with that effect."
+            "Hint: declare '@trusted_extern @no_trap extern fn yield_io() -> Unit ! {Io}' at top level, then call 'yield_io()'."
                 .to_owned(),
         ),
         "unimplemented" | "todo" => Some(
@@ -2196,7 +2200,7 @@ pub fn suggest_stdlib_item_typo_hint(target_mod: &str, item: &str) -> Option<Str
             "Hint: use 'ArenaSlice' (type), 'arena_alloc_zeroed', or 'arena_remaining' instead of '{item}'."
         )),
         ("sn_sys::reactor", "yield_io") => Some(
-            "Hint: 'yield_io' is not a stdlib export; declare 'extern fn yield_io() -> Unit ! {Io}' at top level without a 'use' import."
+            "Hint: 'yield_io' is not a stdlib export; keep or declare 'extern fn yield_io() -> Unit ! {Io}' at top level and omit every 'use' import of that name."
                 .to_owned(),
         ),
         ("sn_base", "lock" | "LockGuard" | "unlock") => Some(
@@ -2301,6 +2305,16 @@ mod tests {
         let yield_io_hint =
             suggest_stdlib_item_typo_hint("sn_sys::reactor", "yield_io").unwrap_or_default();
         assert!(yield_io_hint.contains("extern fn yield_io() -> Unit ! {Io}"));
+        assert!(yield_io_hint.contains("omit every 'use' import"));
+
+        let yield_io_fn_hint = suggest_unknown_fn_hint("yield_io").unwrap_or_default();
+        assert!(yield_io_fn_hint.contains("extern fn yield_io() -> Unit ! {Io}"));
+
+        let underscore_hint = suggest_unknown_ident_hint("_").unwrap_or_default();
+        assert!(underscore_hint.contains("match pattern only"));
+
+        let handle_ident_hint = suggest_unknown_ident_hint("Handle").unwrap_or_default();
+        assert!(handle_ident_hint.contains("type, not a value"));
 
         let lock_new_hint = suggest_unknown_fn_hint("LockGuard::new").unwrap_or_default();
         assert!(lock_new_hint.contains("accept 'g: LockGuard'"));
@@ -2320,7 +2334,7 @@ mod tests {
         assert!(static_hint.contains("&mut"));
 
         let wild_hint = suggest_unknown_ident_hint("_").unwrap_or_default();
-        assert!(wild_hint.contains("discard/match wildcard"));
+        assert!(wild_hint.contains("match pattern only"));
 
         let prim_ident_hint = suggest_unknown_ident_hint("U32::MAX").unwrap_or_default();
         assert!(prim_ident_hint.contains("primitive 'U32' has no associated"));

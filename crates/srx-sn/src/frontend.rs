@@ -2678,12 +2678,18 @@ impl<'a> Parser<'a> {
             TokKind::Ident(name) if name == "false" => Expr::Bool(false, tok.span),
             TokKind::Ident(name) => return self.parse_path_expr(name, tok.span),
             other => {
+                let mut message = format!("Expected expression, found {other:?}.");
+                if matches!(other, TokKind::Star) {
+                    message.push_str(
+                        " Hint: Shulni has no '*' dereference; read the '&T' or '&mut T' parameter directly.",
+                    );
+                }
                 return Err(diag(
                     crate::catalog::DIAG_SYN_EXPR,
                     self.file,
                     tok.span,
                     "",
-                    &format!("Expected expression, found {other:?}."),
+                    &message,
                     FixKind::Mechanical,
                 ));
             }

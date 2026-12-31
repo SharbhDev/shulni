@@ -364,7 +364,7 @@ impl<'a> FloatCheck<'a> {
             crate::catalog::DIAG_IR_BOOL_TO_INT,
             span,
             format!(
-                "Implicit conversion from Bool to {to:?} is forbidden. Use 'if' to select an integer value."
+                "Implicit conversion from Bool to {to:?} is forbidden. Use 'if' to select an integer value. Hint: use 'if cond {{ 1 }} else {{ 0 }}'."
             ),
         );
     }

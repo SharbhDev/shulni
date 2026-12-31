@@ -4715,6 +4715,9 @@ fn check_expr(
                     if short_callee == "entropy_new" {
                         msg.push_str(" Hint: pass 'SiliconStepping::HostOs', or declare '@trusted_extern @no_trap extern fn rand_u64() -> U64 ! {Entropy}' for a fresh nonce.");
                     }
+                    if short_callee == "slab_acquire" {
+                        msg.push_str(" Hint: call 'slab_acquire(&mut pool)' with one '&mut SlabPool16' argument.");
+                    }
                     errs.push(make_diag(
                         crate::catalog::DIAG_IR_CALL_ARITY,
                         file,

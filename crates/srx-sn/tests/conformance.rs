@@ -9804,6 +9804,41 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
         "trap_add_u64",
     );
     check_hint(
+        "wildcard_read_hint",
+        "pub fn f() -> U32 ! {} { _ }\n",
+        "match pattern only",
+    );
+    check_hint(
+        "handle_value_hint",
+        "pub fn f() -> U32 ! {} { Handle }\n",
+        "type, not a value",
+    );
+    check_hint(
+        "yield_io_unknown_fn_hint",
+        "pub fn f() -> Unit ! {Io} { yield_io() }\n",
+        "extern fn yield_io() -> Unit ! {Io}",
+    );
+    check_hint(
+        "bool_to_int_hint",
+        "pub fn f(ok: Bool) -> U32 ! {} { ok }\n",
+        "if cond { 1 } else { 0 }",
+    );
+    check_hint(
+        "star_deref_hint",
+        "pub fn f(p: &U32) -> U32 ! {} { *p }\n",
+        "no '*' dereference",
+    );
+    check_pkg_hint(
+        "slab_acquire_arity_hint",
+        "use sn_base::lease::SlabPool16\nuse sn_base::lease::slab_acquire\npub fn f(pool: &mut SlabPool16) -> U32 ! {} { let _h = slab_acquire(pool, 0)\n 0 }\n",
+        "one '&mut SlabPool16' argument",
+    );
+    check_pkg_hint(
+        "yield_io_import_hint",
+        "use sn_sys::reactor::yield_io\npub fn f() -> Unit ! {Io} { yield_io() }\n",
+        "omit every 'use' import",
+    );
+    check_hint(
         "sn_inv_01_non_secret_param_hint",
         "fn consume(x: U64) -> U64 ! {} { x }\npub fn f(s: Secret<Bytes>) -> U64 ! {} { consume(s) }\n",
         "mark 'consume' with '@allow_secret'",
