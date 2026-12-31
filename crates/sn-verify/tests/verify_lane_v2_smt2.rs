@@ -1207,3 +1207,75 @@ pub fn mut_in_trapping_if(cond: Bool, x: U8) -> U8 ! {} requires x < 255 ensures
     }
     Ok(())
 }
+
+#[test]
+fn emit_smt2_while_break_havoc_and_match_no_dup_decls() -> Result<(), String> {
+    let src = "\
+pub fn buggy_while_break_div_zero(x: U8) -> U8 ! {} requires x == 0 {
+    let y: U8 = x
+    while (y + 1) < 5 {
+        y = 255
+        break
+    }
+    100 / (255 - y)
+}
+
+pub fn mut_in_trapping_match(o: Option<U8>, flag: Bool, x: U8) -> U8 ! {} requires x < 255 ensures result <= 255 {
+    let y: U8 = x
+    let _z: U8 = match o {
+        Some(_) => if flag {
+            y = 1
+            x + 1
+        } else {
+            y = 1
+            x + 1
+        },
+        None => if flag {
+            y = 2
+            x + 1
+        } else {
+            y = 2
+            x + 1
+        },
+    }
+    y
+}
+";
+    let report = emit_source_smt2("while_break_match.sn", src, TargetProfile::default(), false)
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    let div_obl = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "buggy_while_break_div_zero" && o.kind == ObligationKind::DivZero)
+        .ok_or("missing buggy_while_break_div_zero DivZero")?;
+    assert_valid_smt2(&div_obl.script);
+    assert!(
+        div_obl
+            .script
+            .contains("(= (bvsub (_ bv255 8) y__v1) (_ bv0 8))")
+            || div_obl
+                .script
+                .contains("(= (bvsub (_ bv255 8) y__v2) (_ bv0 8))"),
+        "post-loop DivZero must reference re-havoced y:\n{}",
+        div_obl.script
+    );
+
+    let match_obl = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "mut_in_trapping_match")
+        .ok_or("missing mut_in_trapping_match obligation")?;
+    assert_valid_smt2(&match_obl.script);
+    let mut seen_decls = std::collections::BTreeSet::new();
+    for line in match_obl.script.lines() {
+        if line.starts_with("(declare-const ") {
+            assert!(
+                seen_decls.insert(line),
+                "duplicate declare-const `{line}` in:\n{}",
+                match_obl.script
+            );
+        }
+    }
+    Ok(())
+}

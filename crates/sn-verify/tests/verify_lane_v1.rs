@@ -2283,8 +2283,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.49");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.46");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.50");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.47");
 
     let src = "\
 @trusted_extern
@@ -6963,5 +6963,50 @@ pub fn ok_or_guarded(x: U8) -> U8 ! {} ensures result == 1 {
         let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
         assert_eq!(f.verdict, VerifyVerdict::Proved, "{name}: {f:#?}");
     }
+    Ok(())
+}
+
+#[test]
+fn v1_compound_shift_assign_definite_trap_soundness() -> Result<(), String> {
+    let src = "\
+pub fn bad_shl_assign(x: U8, s: U8) -> U8 ! {} requires s == 8 ensures result == 1 {
+    let y: U8 = x
+    y <<= s
+    1
+}
+
+pub fn bad_shr_assign(x: U8, s: U8) -> U8 ! {} requires s == 8 ensures result == 1 {
+    let y: U8 = x
+    y >>= s
+    1
+}
+
+pub fn ok_shl_assign_guarded(x: U8, s: U8) -> U8 ! {} requires s < 8 ensures result == 1 {
+    let y: U8 = x
+    y <<= s
+    1
+}
+";
+    let rep = verify_source("v1_shift_assign_traps.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in ["bad_shl_assign", "bad_shr_assign"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(f.verdict, VerifyVerdict::Refuted, "{name}: {f:#?}");
+        let ens = f
+            .obligations
+            .iter()
+            .find(|o| o.kind == sn_verify::ObligationKind::Ensures)
+            .ok_or_else(|| format!("missing Ensures obligation for {name}"))?;
+        assert_eq!(
+            ens.status,
+            sn_verify::ObligationStatus::Unknown,
+            "expected Ensures Unknown after trapping shift assign in {name}: {f:#?}"
+        );
+    }
+    let ok = rep
+        .find_fn("ok_shl_assign_guarded")
+        .ok_or("missing ok_shl_assign_guarded")?;
+    assert_eq!(ok.verdict, VerifyVerdict::Proved, "{ok:#?}");
     Ok(())
 }

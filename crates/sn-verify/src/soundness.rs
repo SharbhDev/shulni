@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BATCH_SIZE: usize = 500;
-const CASE_KIND_COUNT: usize = 165;
+const CASE_KIND_COUNT: usize = 167;
 
 const PRELUDE_FN_COUNT: usize = 30;
 const PRELUDE: &str = "\
@@ -553,6 +553,8 @@ enum CaseKind {
     SafeEnsuresDisjIndexGuarded,
     BuggyShortCircuitAndAlwaysTrapEnsures,
     BuggyIfOpaqueCondBothTrapEnsures,
+    BuggyWhileBreakCondTrapDiv,
+    BuggyWhileBreakCondTrapEnsures,
 }
 
 impl CaseKind {
@@ -706,6 +708,8 @@ impl CaseKind {
                 | Self::BuggyMatchBothTrapEnsures
                 | Self::BuggyShortCircuitAndAlwaysTrapEnsures
                 | Self::BuggyIfOpaqueCondBothTrapEnsures
+                | Self::BuggyWhileBreakCondTrapDiv
+                | Self::BuggyWhileBreakCondTrapEnsures
                 | Self::BuggyEnsuresOverflowAdd
                 | Self::BuggyEnsuresMultiClauseOverflowLeak
         )
@@ -1485,7 +1489,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::BuggyV2BitwiseVacuousRequiresDiv,
             ),
         },
-        _ => match (idx / 16) % 45 {
+        _ => match (idx / 16) % 47 {
             0 => (
                 format!(
                     "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i <= {arr_len} {{\n    let a: [U64; {arr_len}] = [0; {arr_len}]\n    a[i]\n}}\n"
@@ -1750,11 +1754,23 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggyShortCircuitAndAlwaysTrapEnsures,
             ),
-            _ => (
+            44 => (
                 format!(
                     "pub fn {fn_name}(x: U8) -> U8 ! {{}} requires x == 255 ensures result == 1 {{\n    if opaque_coin(x) {{\n        let _a: U8 = x + 1\n    }} else {{\n        let _b: U8 = x + 1\n    }}\n    1\n}}\n"
                 ),
                 CaseKind::BuggyIfOpaqueCondBothTrapEnsures,
+            ),
+            45 => (
+                format!(
+                    "pub fn {fn_name}(x: U8) -> U8 ! {{}} requires x == 0 {{\n    let y: U8 = x\n    while (y + 1) < 5 {{\n        y = 255\n        break\n    }}\n    100 / (255 - y)\n}}\n"
+                ),
+                CaseKind::BuggyWhileBreakCondTrapDiv,
+            ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}(x: U8) -> U8 ! {{}} requires x == 0 ensures result < 255 {{\n    let y: U8 = x\n    while (y + 1) < 5 {{\n        y = 255\n        break\n    }}\n    y\n}}\n"
+                ),
+                CaseKind::BuggyWhileBreakCondTrapEnsures,
             ),
         },
     };
@@ -2231,7 +2247,7 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
     }
 
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    debug_assert_eq!(CASE_KIND_COUNT, 165);
+    debug_assert_eq!(CASE_KIND_COUNT, 167);
     Ok(SoundnessReport {
         total_programs: config.count,
         proved_programs: total_proved,

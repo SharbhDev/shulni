@@ -571,6 +571,84 @@ pub fn refine_function_with_v2_outcome(
         }
     }
 
+    if v1.verdict == VerifyVerdict::Proved {
+        if v1.obligations.is_empty() {
+            return V2RefineOutcome {
+                analysis: v1,
+                cacheable: true,
+            };
+        }
+        let proved_coords: BTreeSet<(&'static str, usize, usize)> = v1
+            .obligations
+            .iter()
+            .filter(|o| o.status == ObligationStatus::Proved)
+            .map(|o| (o.kind.as_str(), o.line, o.col))
+            .collect();
+        if proved_coords.is_empty() {
+            return V2RefineOutcome {
+                analysis: v1,
+                cacheable: true,
+            };
+        }
+        let smt_res = emit_function_smt2(module, func, Some(proved_coords));
+        if !smt_res.trap_checks.iter().any(Option::is_some) {
+            return V2RefineOutcome {
+                analysis: v1,
+                cacheable: true,
+            };
+        }
+        let mut had_transient_failure = false;
+        let mut downgraded: BTreeSet<(&'static str, usize, usize)> = BTreeSet::new();
+        for (idx, q) in smt_res.obligations.iter().enumerate() {
+            if let Some(Some(tc)) = smt_res.trap_checks.get(idx) {
+                match run_smt2_query(cvc5_bin, &tc.non_trapping_sat, rlimit, timeout_ms) {
+                    SolverAnswer::Sat(_) | SolverAnswer::Unknown => {}
+                    SolverAnswer::Unsat => {
+                        match run_smt2_query(cvc5_bin, &tc.base_path_sat, rlimit, timeout_ms) {
+                            SolverAnswer::Sat(_) => {
+                                downgraded.insert((q.kind.as_str(), q.line, q.col));
+                            }
+                            SolverAnswer::Unsat | SolverAnswer::Unknown => {}
+                            SolverAnswer::Timeout | SolverAnswer::Unavailable(_) => {
+                                had_transient_failure = true;
+                            }
+                        }
+                    }
+                    SolverAnswer::Timeout | SolverAnswer::Unavailable(_) => {
+                        had_transient_failure = true;
+                    }
+                }
+            }
+        }
+        if !downgraded.is_empty() {
+            for obl in &mut v1.obligations {
+                if obl.status == ObligationStatus::Proved
+                    && downgraded.contains(&(obl.kind.as_str(), obl.line, obl.col))
+                {
+                    obl.status = ObligationStatus::Unknown;
+                    obl.detail =
+                        "trapping arithmetic or bounds guard is unsatisfiable on a reachable path"
+                            .to_owned();
+                }
+            }
+            v1.proved = v1
+                .obligations
+                .iter()
+                .filter(|o| o.status == ObligationStatus::Proved)
+                .count();
+            v1.unknown = v1
+                .obligations
+                .iter()
+                .filter(|o| o.status == ObligationStatus::Unknown)
+                .count();
+            v1.verdict = VerifyVerdict::Unknown;
+        }
+        return V2RefineOutcome {
+            analysis: v1,
+            cacheable: !had_transient_failure,
+        };
+    }
+
     if v1.verdict != VerifyVerdict::Unknown {
         return V2RefineOutcome {
             analysis: v1,

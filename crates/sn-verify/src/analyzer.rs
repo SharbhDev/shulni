@@ -1509,7 +1509,13 @@ impl<'a> Analyzer<'a> {
                             Interval::top()
                         } else if matches!(
                             bop,
-                            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+                            BinOp::Add
+                                | BinOp::Sub
+                                | BinOp::Mul
+                                | BinOp::Div
+                                | BinOp::Rem
+                                | BinOp::Shl
+                                | BinOp::Shr
                         ) {
                             let (iv, _, traps) = env.eval_interval_checked(&compound, &self.consts);
                             if !env.unreachable && traps {

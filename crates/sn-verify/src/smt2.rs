@@ -1829,9 +1829,6 @@ impl<'a> SmtEmitter<'a> {
                     arm_records.push((arm_decls, arm_asserts, arm_guards));
                     collect_expr_mutated(&arm.expr, &self.mut_ref_env, &mut mutated);
                 }
-                for m in &mutated {
-                    ctx.havoc_prefix(m);
-                }
                 if !arms.is_empty()
                     && scrut_ty
                         .as_ref()
@@ -1848,6 +1845,9 @@ impl<'a> SmtEmitter<'a> {
                     ctx.next_ssa = ctx.next_ssa.max(cur_next_ssa);
                     ctx.next_fresh = ctx.next_fresh.max(cur_next_fresh);
                     ctx.push_trap_guard(disjoin_smt_bools(arm_conjs));
+                }
+                for m in &mutated {
+                    ctx.havoc_prefix(m);
                 }
             }
             Expr::If {
@@ -2214,11 +2214,14 @@ impl<'a> SmtEmitter<'a> {
                         b_ctx.asserts.push(c.clone());
                     }
                     let _ = self.walk_stmts(body, &mut b_ctx, false);
-                    if !stmts_contain_break(body)
-                        && !expr_contains_break(cond)
-                        && let Some(c) = c_smt
-                    {
-                        ctx.asserts.push(format!("(not {c})"));
+                    if !stmts_contain_break(body) && !expr_contains_break(cond) {
+                        if let Some(c) = c_smt {
+                            ctx.asserts.push(format!("(not {c})"));
+                        }
+                    } else {
+                        for m in &mutated {
+                            ctx.havoc_prefix(m);
+                        }
                     }
                 }
                 Stmt::Expr(expr) => {
