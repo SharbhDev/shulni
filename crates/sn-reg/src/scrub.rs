@@ -131,6 +131,86 @@ fn find_prefix_match(haystack: &str, prefix: &str) -> Option<usize> {
     }
 }
 
+fn skip_csi_bytes(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && (b'0'..=b'?').contains(&bytes[i]) {
+        i += 1;
+    }
+    while i < bytes.len() && (b'!'..=b'/').contains(&bytes[i]) {
+        i += 1;
+    }
+    if i < bytes.len() && (b'@'..=b'~').contains(&bytes[i]) {
+        i += 1;
+    }
+    i
+}
+
+fn skip_st_bytes(bytes: &[u8], mut i: usize, allow_bel: bool) -> usize {
+    while i < bytes.len() {
+        if allow_bel && bytes[i] == 0x07 {
+            return i + 1;
+        }
+        if bytes[i] == 0xC2 && bytes.get(i + 1) == Some(&0x9C) {
+            return i + 2;
+        }
+        if bytes[i] == 0x1B && bytes.get(i + 1) == Some(&b'\\') {
+            return i + 2;
+        }
+        i += 1;
+    }
+    i
+}
+
+fn skip_escape_in_secret_token(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    if bytes.first().copied() == Some(0xC2) {
+        return match bytes.get(1).copied() {
+            Some(0x9B) => Some(skip_csi_bytes(bytes, 2)),
+            Some(0x9D) => Some(skip_st_bytes(bytes, 2, true)),
+            Some(0x90 | 0x98 | 0x9E | 0x9F) => Some(skip_st_bytes(bytes, 2, false)),
+            _ => None,
+        };
+    }
+    if bytes.first().copied() != Some(0x1B) {
+        return None;
+    }
+    let next = match bytes.get(1).copied() {
+        Some(b'[') => skip_csi_bytes(bytes, 2),
+        Some(b']') => skip_st_bytes(bytes, 2, true),
+        Some(b'P' | b'X' | b'^' | b'_') => skip_st_bytes(bytes, 2, false),
+        Some(b'(' | b')' | b'*' | b'+' | b'#' | b'%') => {
+            let mut i = 2usize;
+            while i < bytes.len() && (b'!'..=b'/').contains(&bytes[i]) {
+                i += 1;
+            }
+            if i < bytes.len() && (b'0'..=b'~').contains(&bytes[i]) {
+                i += 1;
+            }
+            i
+        }
+        Some(b'0'..=b'~') => 2,
+        _ => 1,
+    };
+    Some(next)
+}
+
+fn find_secret_token_end(after_prefix: &str) -> usize {
+    let mut i = 0usize;
+    while i < after_prefix.len() {
+        if let Some(esc_len) = skip_escape_in_secret_token(&after_prefix[i..]) {
+            i += esc_len;
+            continue;
+        }
+        let Some(ch) = after_prefix[i..].chars().next() else {
+            break;
+        };
+        if ch.is_whitespace() || matches!(ch, '\'' | '"' | ',' | ';' | ')' | ']' | '}') {
+            return i;
+        }
+        i += ch.len_utf8();
+    }
+    after_prefix.len()
+}
+
 fn redact_secret_spans_impl(raw: &str, strip_plain: bool) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut next_match: Vec<Option<usize>> = SECRET_DIAGNOSTIC_PREFIXES
@@ -202,18 +282,21 @@ fn redact_secret_spans_impl(raw: &str, strip_plain: bool) -> String {
             } else {
                 rest.len()
             }
-        } else if prefix == "Bearer "
-            && (find_bearer_prefix(after_prefix).is_some_and(|(p, _)| p == 0)
-                || find_ascii_case_insensitive(after_prefix, "-----BEGIN ") == Some(0))
-        {
-            rel_start + prefix_len
+        } else if prefix == "Bearer " {
+            let mut esc_lead = 0usize;
+            while let Some(step) = skip_escape_in_secret_token(&after_prefix[esc_lead..]) {
+                esc_lead += step;
+            }
+            let after_lead = &after_prefix[esc_lead..];
+            if find_bearer_prefix(after_lead).is_some_and(|(p, _)| p == 0)
+                || find_ascii_case_insensitive(after_lead, "-----BEGIN ") == Some(0)
+            {
+                rel_start + prefix_len + esc_lead
+            } else {
+                rel_start + prefix_len + find_secret_token_end(after_prefix)
+            }
         } else {
-            let stop = after_prefix
-                .find(|c: char| {
-                    c.is_whitespace() || matches!(c, '\'' | '"' | ',' | ';' | ')' | ']' | '}')
-                })
-                .unwrap_or(after_prefix.len());
-            rel_start + prefix_len + stop
+            rel_start + prefix_len + find_secret_token_end(after_prefix)
         };
         out.push_str("[REDACTED:K-INV-12]");
         cursor += span_end_rel;
@@ -810,5 +893,76 @@ mod tests {
             scrub_and_strip_terminal_escapes("err \x1b7ok ghp_\x1b[31mbenign_esc_canary"),
             "err ok [REDACTED:K-INV-12]"
         );
+    }
+
+    #[test]
+    fn closes_embedded_escape_and_escaped_chained_bearer_bypasses() {
+        for (raw, expected) in [
+            ("err: ghp_abc\x1b[31;1mdef999", "err: [REDACTED:K-INV-12]"),
+            (
+                "err: ghp_abc\u{009B}31;1mdef999",
+                "err: [REDACTED:K-INV-12]",
+            ),
+            (
+                "err: Bearer \x1b[31;1mtok_xyz888",
+                "err: [REDACTED:K-INV-12]",
+            ),
+            (
+                "err: Bearer \u{009B}31;1mtok_xyz888",
+                "err: [REDACTED:K-INV-12]",
+            ),
+            (
+                "err: ghp_abc\x1b]0;title\x07def999",
+                "err: [REDACTED:K-INV-12]",
+            ),
+            (
+                "err: ghp_abc\u{009D}0;title\u{009C}def999",
+                "err: [REDACTED:K-INV-12]",
+            ),
+            ("err: ghp_abc\x1b)0def999", "err: [REDACTED:K-INV-12]"),
+            (
+                "err: ghp_abc\x1b[31;1mdef999; tail",
+                "err: [REDACTED:K-INV-12]; tail",
+            ),
+            ("err: ghp_abc\x1b[31 next", "err: [REDACTED:K-INV-12] next"),
+        ] {
+            assert_eq!(
+                scrub_secret_text(raw),
+                expected,
+                "scrub_secret_text mismatch for {raw:?}"
+            );
+            assert_eq!(
+                scrub_and_strip_terminal_escapes(raw),
+                expected,
+                "scrub_and_strip_terminal_escapes mismatch for {raw:?}"
+            );
+        }
+
+        assert_eq!(
+            scrub_and_strip_terminal_escapes("\u{009B}31 sk_live_c1_space"),
+            " [REDACTED:K-INV-12]"
+        );
+
+        for (sample, leak) in [
+            (
+                "Authorization: Bearer \x1b[31;1mBearer real_secret",
+                "real_secret",
+            ),
+            (
+                "Authorization: Bearer \x1b[31;1m-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----",
+                "MIIE",
+            ),
+        ] {
+            let s1 = scrub_secret_text(sample);
+            assert!(
+                !s1.contains(leak) && s1.contains("[REDACTED:K-INV-12]"),
+                "scrub_secret_text leaked {leak:?} in {s1:?}"
+            );
+            let s2 = scrub_and_strip_terminal_escapes(sample);
+            assert!(
+                !s2.contains(leak) && s2.contains("[REDACTED:K-INV-12]"),
+                "scrub_and_strip_terminal_escapes leaked {leak:?} in {s2:?}"
+            );
+        }
     }
 }
