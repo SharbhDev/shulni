@@ -1857,3 +1857,31 @@ fn cli_output_and_dir_flags_reject_windows_reserved_path_segments() -> Result<()
     }
     Ok(())
 }
+
+#[test]
+fn cli_input_paths_reject_blank_and_windows_reserved_segments() -> Result<(), String> {
+    use std::process::Command;
+
+    let bin = env!("CARGO_BIN_EXE_srx-sn");
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["check", "   "],
+        vec!["check", "CONIN$/main.sn"],
+        vec!["budget", "NUL.sn"],
+        vec!["graph", "CONOUT$/a.sn"],
+        vec!["fix-plan", "CON.sn"],
+    ];
+    for args in &cases {
+        let out = Command::new(bin)
+            .args(args)
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            out.status.code(),
+            Some(3),
+            "expected exit code 3 for args {args:?}, got {:?}: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    Ok(())
+}
