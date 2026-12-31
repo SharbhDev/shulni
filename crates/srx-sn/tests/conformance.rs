@@ -10796,3 +10796,88 @@ int main(void) {
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+/// A method call on a value passes `&self` when the impl takes `self` by
+/// reference (#402). The receiver can be a local, a field, a temporary, or an
+/// interface value, whose dispatcher also passes `&self` to each impl.
+#[test]
+fn method_call_on_a_value_borrows_a_reference_self() -> Result<(), String> {
+    let sn_src = "\
+pub struct Cell {
+    v: U32,
+}
+
+pub struct Wrapper {
+    c: Cell,
+}
+
+pub interface Slot {
+    fn get(self: &Self) -> U32 ! {}
+}
+
+impl Slot for Cell {
+    fn get(self: &Cell) -> U32 ! {} {
+        self.v
+    }
+}
+
+fn make() -> Cell ! {} {
+    Cell { v: 5 }
+}
+
+pub fn run() -> U32 ! {} {
+    let c: Cell = Cell { v: 7 }
+    let w: Wrapper = Wrapper { c: Cell { v: 11 } }
+    let s: Slot = Slot::Cell(Cell { v: 13 })
+    c.get() * 10000 + w.c.get() * 100 + s.get() + make().get()
+}
+";
+    let driver_c = r#"
+#include <stdio.h>
+#include "value_receiver.h"
+
+int main(void) {
+    printf("%u\n", (unsigned)sn_run());
+    return 0;
+}
+"#;
+    let run = compile_link_and_run_c11("value_receiver", sn_src, driver_c)?;
+    assert!(
+        run.status.success(),
+        "value_receiver failed ({:?}): {}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "71118");
+
+    if Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let ir = check_source("value_receiver.sn", sn_src).map_err(|e| format!("{e:?}"))?;
+        let w_art = srx_sn::wasm::emit_wasm(&ir, "value_receiver").map_err(|e| format!("{e:?}"))?;
+        let dir = temp_dir("value_receiver_wasm");
+        let wasm_path = dir.join("value_receiver.wasm");
+        fs::write(&wasm_path, &w_art.wasm_bytes).map_err(|e| e.to_string())?;
+        let js = format!(
+            "const fs = require('fs');\n\
+             const bytes = fs.readFileSync('{}');\n\
+             const inst = new WebAssembly.Instance(new WebAssembly.Module(bytes));\n\
+             const r = inst.exports.run();\n\
+             if (r !== 71118) throw new Error('expected 71118, got ' + r);\n",
+            wasm_path.to_string_lossy().replace('\\', "/")
+        );
+        let nr = Command::new("node")
+            .args(["-e", &js])
+            .output()
+            .map_err(|e| e.to_string())?;
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            nr.status.success(),
+            "WASM run failed: {}",
+            String::from_utf8_lossy(&nr.stderr)
+        );
+    }
+    Ok(())
+}

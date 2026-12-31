@@ -726,6 +726,23 @@ impl<'a> MonoCtx<'a> {
         }
     }
 
+    /// The `self` argument of a method call. `callee` can take `self` by
+    /// reference, and then a value receiver is borrowed.
+    fn self_arg(&self, callee: &str, receiver: &Expr, recv_ty: &Ty) -> Expr {
+        match self
+            .concrete_fn_sigs
+            .get(callee)
+            .and_then(|(p, _)| p.first())
+        {
+            Some(Ty::Ref { is_mut, .. }) if !matches!(recv_ty, Ty::Ref { .. }) => Expr::Borrow {
+                is_mut: *is_mut,
+                target: Box::new(receiver.clone()),
+                span: receiver.span(),
+            },
+            _ => receiver.clone(),
+        }
+    }
+
     fn lookup_impl_for_method(&self, receiver_ty: &Ty, method: &str) -> Option<(String, String)> {
         let m_ty = mangle_ty(receiver_ty);
         for (iface_name, impl_map) in &self.impls_by_iface {
@@ -973,7 +990,7 @@ impl<'a> MonoCtx<'a> {
                         depth,
                     );
                     let mut new_args = Vec::with_capacity(args.len() + 1);
-                    new_args.push((**receiver).clone());
+                    new_args.push(self.self_arg(&dispatch_name, receiver, &recv_ty));
                     new_args.extend(args.iter().cloned());
                     *expr = Expr::Call {
                         callee: dispatch_name,
@@ -996,7 +1013,7 @@ impl<'a> MonoCtx<'a> {
                                 .unwrap_or_else(|| Ty::Named("U64".to_owned()))
                         });
                     let mut new_args = Vec::with_capacity(args.len() + 1);
-                    new_args.push((**receiver).clone());
+                    new_args.push(self.self_arg(&impl_fn_name, receiver, &recv_ty));
                     new_args.extend(args.iter().cloned());
                     *expr = Expr::Call {
                         callee: impl_fn_name,
@@ -1775,7 +1792,23 @@ pub fn monomorphize_module(module: &Module) -> Result<Module, Vec<Diagnostic>> {
                 };
                 let bind = format!("sn_self_{idx}");
                 let mut call_args = Vec::with_capacity(params.len());
-                call_args.push(Expr::Ident(bind.clone(), im.span));
+                let self_arg = Expr::Ident(bind.clone(), im.span);
+                // The binding is a copy of the payload, so only a shared borrow of
+                // it is equivalent. A `&mut Self` dispatch stays a C type error.
+                let shared_self = ctx
+                    .concrete_fn_sigs
+                    .get(impl_fn)
+                    .and_then(|(p, _)| p.first())
+                    .is_some_and(|t| matches!(t, Ty::Ref { is_mut: false, .. }));
+                call_args.push(if shared_self {
+                    Expr::Borrow {
+                        is_mut: false,
+                        target: Box::new(self_arg),
+                        span: im.span,
+                    }
+                } else {
+                    self_arg
+                });
                 for p in params.iter().skip(1) {
                     call_args.push(Expr::Ident(p.name.clone(), im.span));
                 }
