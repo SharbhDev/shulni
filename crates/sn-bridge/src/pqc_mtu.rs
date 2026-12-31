@@ -267,6 +267,118 @@ fn normalize_for_canary_scan(input: &str) -> String {
     out
 }
 
+fn strip_non_escape_invisibles(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if is_invisible_or_format(ch) {
+            continue;
+        }
+        if ch.is_control()
+            && !matches!(ch, '\n' | '\t' | '\x1b' | '\x07')
+            && !('\u{0080}'..='\u{009F}').contains(&ch)
+        {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn skip_optional_osc_param_header(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    let mut probe = chars.clone();
+    let mut count = 0usize;
+    while let Some(&c) = probe.peek() {
+        if c.is_ascii_digit() {
+            let _ = probe.next();
+            count += 1;
+        } else if c == ';' {
+            for _ in 0..=count {
+                let _ = chars.next();
+            }
+            return;
+        } else {
+            return;
+        }
+    }
+}
+
+fn strip_escapes_preserve_body(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    skip_csi_sequence(&mut chars);
+                }
+                Some(']') => {
+                    let _ = chars.next();
+                    skip_optional_osc_param_header(&mut chars);
+                }
+                Some('P' | 'X' | '^' | '_' | '\\') => {
+                    let _ = chars.next();
+                }
+                Some(' '..='/') => {
+                    while let Some(&c) = chars.peek() {
+                        if (' '..='/').contains(&c) {
+                            let _ = chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    if let Some(&c) = chars.peek()
+                        && ('0'..='~').contains(&c)
+                    {
+                        let _ = chars.next();
+                    }
+                }
+                Some('0'..='~') => {
+                    let _ = chars.next();
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if ch == '\u{009B}' {
+            skip_csi_sequence(&mut chars);
+            continue;
+        }
+        if ch == '\u{009D}' {
+            skip_optional_osc_param_header(&mut chars);
+            continue;
+        }
+        if matches!(
+            ch,
+            '\u{0090}' | '\u{0098}' | '\u{009C}' | '\u{009E}' | '\u{009F}'
+        ) {
+            continue;
+        }
+        if ch == '\r'
+            || is_invisible_or_format(ch)
+            || (ch.is_control() && !matches!(ch, '\n' | '\t'))
+        {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn strip_controls_and_invisibles(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if ch == '\r'
+            || (ch.is_control() && !matches!(ch, '\n' | '\t'))
+            || is_invisible_or_format(ch)
+        {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
 fn parse_client_hello_handshake_key_share(handshake: &[u8]) -> Result<&[u8], BridgeStatus> {
     if handshake.len() < 4 || handshake[0] != 0x01 {
         return Err(BridgeStatus::SchemaUnsupported);
@@ -655,7 +767,15 @@ pub fn contains_secret_canary(text: &str) -> bool {
         return true;
     }
     let normalized = normalize_for_canary_scan(text);
-    contains_secret_canary_plain(&normalized)
+    if contains_secret_canary_plain(&normalized) {
+        return true;
+    }
+    let body_preserved = strip_escapes_preserve_body(text);
+    if contains_secret_canary_plain(&body_preserved) {
+        return true;
+    }
+    let controls_stripped = strip_controls_and_invisibles(text);
+    contains_secret_canary_plain(&controls_stripped)
 }
 
 fn push_plain(out: &mut String, chunk: &str, strip_plain: bool) {
@@ -822,7 +942,8 @@ fn scrub_telemetry_pass(raw: &str, strip_plain: bool) -> String {
 
 /// Scrubs `K-INV-12` canary prefixes and PEM blocks from telemetry strings.
 pub fn scrub_telemetry_record(raw: &str) -> String {
-    let first = scrub_telemetry_pass(raw, true);
+    let normalized = strip_non_escape_invisibles(raw);
+    let first = scrub_telemetry_pass(&normalized, true);
     scrub_telemetry_pass(&first, false)
 }
 
@@ -1469,5 +1590,45 @@ mod pqc_mtu_hardening_tests {
             Err(BridgeStatus::SchemaUnsupported)
         );
         Ok(())
+    }
+
+    #[test]
+    fn canary_and_scrub_block_osc_dcs_apc_swallow_and_esc_invisible_bypasses() {
+        let exact_redacted = [
+            "\x1b]0;sk_\u{200B}live_osc_canary\x07",
+            "\u{009D}0;Bearer\u{200B} c1_osc_bearer_canary\u{009C}",
+            "\u{009F}sk_\u{3164}live_c1_apc_canary\u{009C}",
+            "\x1bSRX-PQC-\u{200B}SK1:esc_inv_canary",
+            "\x1b[SRX-PQC-\u{200B}SK1:csi_inv_canary",
+            "\u{009B}Bearer\u{200B} c1_csi_inv_bearer",
+        ];
+        let swallowed = [
+            "SRX-PQC-\x1b]0;SK1:unterminated_osc_canary",
+            "\x1b_SRX-PQC-\x1b[31mSK1:apc_canary\x1b\\",
+            "gh\x1bPp_dcs_canary",
+        ];
+
+        for raw in exact_redacted.into_iter().chain(swallowed) {
+            assert!(contains_secret_canary(raw), "missed canary: {raw:?}");
+            let scrubbed = scrub_telemetry_record(raw);
+            assert!(
+                !contains_secret_canary(&scrubbed)
+                    && !scrubbed.contains("canary")
+                    && !scrubbed.contains("inv_bearer")
+                    && !scrubbed.contains('\x1b')
+                    && !scrubbed.contains('\x07')
+                    && !scrubbed.contains('\u{009C}'),
+                "canary or escape leaked in {scrubbed:?} from {raw:?}"
+            );
+        }
+        for raw in exact_redacted {
+            assert_eq!(
+                scrub_telemetry_record(raw),
+                TELEMETRY_REDACTED_TAG,
+                "expected exact redaction for {raw:?}"
+            );
+        }
+        assert!(!contains_secret_canary("\x1b]0;Window Title\x07ok"));
+        assert_eq!(scrub_telemetry_record("\x1b]0;Window Title\x07ok"), "ok");
     }
 }
