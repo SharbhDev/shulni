@@ -5655,8 +5655,12 @@ pub fn scrub_source_map_for_diagnostics(text: &str) -> Result<(), String> {
     }) {
         let stripped = crate::backend_common::strip_terminal_escapes(text);
         check_plain_no_secret_diagnostics(&stripped)?;
+        let soft_stripped = crate::backend_common::strip_terminal_escapes_inner(text, true);
+        check_plain_no_secret_diagnostics(&soft_stripped)?;
         let preserved = crate::backend_common::strip_escapes_preserve_body(text);
         check_plain_no_secret_diagnostics(&preserved)?;
+        let soft_preserved = crate::backend_common::strip_escapes_preserve_body_inner(text, true);
+        check_plain_no_secret_diagnostics(&soft_preserved)?;
         let controls_stripped = crate::backend_common::strip_controls_and_invisibles(text);
         check_plain_no_secret_diagnostics(&controls_stripped)?;
     }
@@ -5665,7 +5669,21 @@ pub fn scrub_source_map_for_diagnostics(text: &str) -> Result<(), String> {
 
 fn push_plain(out: &mut String, chunk: &str, strip_plain: bool) {
     if strip_plain {
-        out.push_str(&crate::backend_common::strip_terminal_escapes(chunk));
+        let strict = crate::backend_common::strip_terminal_escapes(chunk);
+        if chunk.contains('\x1b') || chunk.contains('\u{009B}') {
+            let soft = crate::backend_common::strip_terminal_escapes_inner(chunk, true);
+            let strict_hits = redact_secret_spans(&strict)
+                .matches("[REDACTED:K-INV-12]")
+                .count();
+            let soft_hits = redact_secret_spans(&soft)
+                .matches("[REDACTED:K-INV-12]")
+                .count();
+            if soft_hits > strict_hits {
+                out.push_str(&soft);
+                return;
+            }
+        }
+        out.push_str(&strict);
     } else {
         out.push_str(chunk);
     }
@@ -6400,6 +6418,29 @@ mod tests {
             ),
             "err [REDACTED:K-INV-12]"
         );
+        for sample in [
+            "sk\x1b[31m_\x1blive_bare_esc_canary",
+            "sk\x1b[31m_\x1b[live_bare_csi_canary",
+            "sk\x1b[31m_\u{009B}live_c1_csi_canary",
+            "-----be\x1b[31mg\x1bin private key-----pem_canary",
+            "sk_live_first_canary and sk\x1b[31m_\x1blive_second_canary",
+            "sk_live_first_canary and \x1b]0;sk_\u{200B}live_osc_second_canary\x07",
+        ] {
+            assert!(
+                scrub_source_map_for_diagnostics(sample).is_err(),
+                "scrub_source_map_for_diagnostics missed {sample:?}"
+            );
+            let scrubbed = crate::inspect::scrub_secret_text(sample);
+            assert!(
+                !scrubbed.contains("canary") && scrubbed.contains("[REDACTED:K-INV-12]"),
+                "scrub_secret_text leaked for {sample:?}: {scrubbed:?}"
+            );
+            let stripped = crate::inspect::scrub_and_strip_terminal_escapes(sample);
+            assert!(
+                !stripped.contains("canary") && stripped.contains("[REDACTED:K-INV-12]"),
+                "scrub_and_strip_terminal_escapes leaked for {sample:?}: {stripped:?}"
+            );
+        }
     }
 
     #[test]

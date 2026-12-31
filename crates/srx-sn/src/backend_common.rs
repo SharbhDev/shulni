@@ -225,9 +225,14 @@ pub(crate) const fn is_bidi_or_invisible(ch: char) -> bool {
     )
 }
 
-fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+fn skip_csi_sequence_inner(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    preserve_prefix_chars: bool,
+) {
+    let mut had_params_or_interm = false;
     while let Some(&c) = chars.peek() {
         if ('0'..='?').contains(&c) {
+            had_params_or_interm = true;
             let _ = chars.next();
         } else {
             break;
@@ -235,12 +240,14 @@ fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
     }
     while let Some(&c) = chars.peek() {
         if ('!'..='/').contains(&c) {
+            had_params_or_interm = true;
             let _ = chars.next();
         } else {
             break;
         }
     }
-    if let Some(&c) = chars.peek()
+    if (!preserve_prefix_chars || had_params_or_interm)
+        && let Some(&c) = chars.peek()
         && ('@'..='~').contains(&c)
     {
         let _ = chars.next();
@@ -259,9 +266,7 @@ fn skip_string_control_sequence(chars: &mut std::iter::Peekable<std::str::Chars<
     }
 }
 
-/// Strips 7-bit ANSI and 8-bit C1 terminal escape sequences, `\r`, non-whitespace controls,
-/// and BiDi/invisible formatting characters while preserving `\n` and `\t`.
-pub(crate) fn strip_terminal_escapes(raw: &str) -> String {
+pub(crate) fn strip_terminal_escapes_inner(raw: &str, preserve_prefix_chars: bool) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -269,7 +274,7 @@ pub(crate) fn strip_terminal_escapes(raw: &str) -> String {
             match chars.peek().copied() {
                 Some('[') => {
                     let _ = chars.next();
-                    skip_csi_sequence(&mut chars);
+                    skip_csi_sequence_inner(&mut chars, preserve_prefix_chars);
                 }
                 Some(']' | 'P' | 'X' | '^' | '_') => {
                     let _ = chars.next();
@@ -289,7 +294,7 @@ pub(crate) fn strip_terminal_escapes(raw: &str) -> String {
                         let _ = chars.next();
                     }
                 }
-                Some('0'..='~') => {
+                Some('0'..='~') if !preserve_prefix_chars => {
                     let _ = chars.next();
                 }
                 _ => {}
@@ -297,7 +302,7 @@ pub(crate) fn strip_terminal_escapes(raw: &str) -> String {
             continue;
         }
         if ch == '\u{009B}' {
-            skip_csi_sequence(&mut chars);
+            skip_csi_sequence_inner(&mut chars, preserve_prefix_chars);
             continue;
         }
         if matches!(
@@ -313,6 +318,12 @@ pub(crate) fn strip_terminal_escapes(raw: &str) -> String {
         out.push(ch);
     }
     out
+}
+
+/// Strips 7-bit ANSI and 8-bit C1 terminal escape sequences, `\r`, non-whitespace controls,
+/// and BiDi/invisible formatting characters while preserving `\n` and `\t`.
+pub(crate) fn strip_terminal_escapes(raw: &str) -> String {
+    strip_terminal_escapes_inner(raw, false)
 }
 
 pub(crate) fn strip_non_escape_invisibles(raw: &str) -> String {
@@ -350,7 +361,7 @@ fn skip_optional_osc_param_header(chars: &mut std::iter::Peekable<std::str::Char
     }
 }
 
-pub(crate) fn strip_escapes_preserve_body(raw: &str) -> String {
+pub(crate) fn strip_escapes_preserve_body_inner(raw: &str, preserve_prefix_chars: bool) -> String {
     let mut cleaned = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -358,7 +369,7 @@ pub(crate) fn strip_escapes_preserve_body(raw: &str) -> String {
             '\x1b' => match chars.peek().copied() {
                 Some('[') => {
                     let _ = chars.next();
-                    skip_csi_sequence(&mut chars);
+                    skip_csi_sequence_inner(&mut chars, preserve_prefix_chars);
                 }
                 Some(']') => {
                     let _ = chars.next();
@@ -381,13 +392,13 @@ pub(crate) fn strip_escapes_preserve_body(raw: &str) -> String {
                         let _ = chars.next();
                     }
                 }
-                Some('0'..='~') => {
+                Some('0'..='~') if !preserve_prefix_chars => {
                     let _ = chars.next();
                 }
                 _ => {}
             },
             '\u{009B}' => {
-                skip_csi_sequence(&mut chars);
+                skip_csi_sequence_inner(&mut chars, preserve_prefix_chars);
             }
             '\u{009D}' => {
                 skip_optional_osc_param_header(&mut chars);
@@ -399,6 +410,10 @@ pub(crate) fn strip_escapes_preserve_body(raw: &str) -> String {
         }
     }
     cleaned
+}
+
+pub(crate) fn strip_escapes_preserve_body(raw: &str) -> String {
+    strip_escapes_preserve_body_inner(raw, false)
 }
 
 pub(crate) fn strip_controls_and_invisibles(raw: &str) -> String {

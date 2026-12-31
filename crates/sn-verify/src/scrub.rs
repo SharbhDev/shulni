@@ -80,7 +80,21 @@ fn find_bearer_prefix(haystack: &str) -> Option<(usize, usize)> {
 
 fn push_plain(out: &mut String, chunk: &str, strip_plain: bool) {
     if strip_plain {
-        out.push_str(&strip_terminal_escapes(chunk));
+        let strict = strip_terminal_escapes(chunk);
+        if chunk.contains('\x1b') || chunk.contains('\u{009B}') {
+            let soft = strip_terminal_escapes_inner(chunk, true);
+            let strict_hits = redact_secret_spans(&strict)
+                .matches("[REDACTED:K-INV-12]")
+                .count();
+            let soft_hits = redact_secret_spans(&soft)
+                .matches("[REDACTED:K-INV-12]")
+                .count();
+            if soft_hits > strict_hits {
+                out.push_str(&soft);
+                return;
+            }
+        }
+        out.push_str(&strict);
     } else {
         out.push_str(chunk);
     }
@@ -195,14 +209,22 @@ fn redact_secret_spans_impl(raw: &str, strip_plain: bool) -> String {
     out
 }
 
-fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+fn skip_csi_sequence_inner(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    preserve_prefix_chars: bool,
+) {
+    let mut had_params_or_interm = false;
     while chars.peek().is_some_and(|c| ('0'..='?').contains(c)) {
+        had_params_or_interm = true;
         let _ = chars.next();
     }
     while chars.peek().is_some_and(|c| ('!'..='/').contains(c)) {
+        had_params_or_interm = true;
         let _ = chars.next();
     }
-    if chars.peek().is_some_and(|c| ('@'..='~').contains(c)) {
+    if (!preserve_prefix_chars || had_params_or_interm)
+        && chars.peek().is_some_and(|c| ('@'..='~').contains(c))
+    {
         let _ = chars.next();
     }
 }
@@ -222,9 +244,7 @@ fn skip_st_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, allow_
 fn redact_secret_spans(raw: &str) -> String {
     redact_secret_spans_impl(raw, false)
 }
-/// Strips 7-bit ANSI and 8-bit C1 terminal escape sequences, `\r`, non-whitespace controls,
-/// and BiDi/invisible formatting characters while preserving `\n` and `\t`.
-pub fn strip_terminal_escapes(raw: &str) -> String {
+fn strip_terminal_escapes_inner(raw: &str, preserve_prefix_chars: bool) -> String {
     let mut cleaned = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     while let Some(c) = chars.next() {
@@ -232,7 +252,7 @@ pub fn strip_terminal_escapes(raw: &str) -> String {
             '\x1b' => match chars.peek().copied() {
                 Some('[') => {
                     let _ = chars.next();
-                    skip_csi_sequence(&mut chars);
+                    skip_csi_sequence_inner(&mut chars, preserve_prefix_chars);
                 }
                 Some(']') => {
                     let _ = chars.next();
@@ -256,13 +276,13 @@ pub fn strip_terminal_escapes(raw: &str) -> String {
                         let _ = chars.next();
                     }
                 }
-                Some('0'..='~') => {
+                Some('0'..='~') if !preserve_prefix_chars => {
                     let _ = chars.next();
                 }
                 _ => {}
             },
             '\u{009B}' => {
-                skip_csi_sequence(&mut chars);
+                skip_csi_sequence_inner(&mut chars, preserve_prefix_chars);
             }
             '\u{009D}' => {
                 skip_st_sequence(&mut chars, true);
@@ -276,6 +296,12 @@ pub fn strip_terminal_escapes(raw: &str) -> String {
         }
     }
     cleaned
+}
+
+/// Strips 7-bit ANSI and 8-bit C1 terminal escape sequences, `\r`, non-whitespace controls,
+/// and BiDi/invisible formatting characters while preserving `\n` and `\t`.
+pub fn strip_terminal_escapes(raw: &str) -> String {
+    strip_terminal_escapes_inner(raw, false)
 }
 
 fn strip_non_escape_invisibles(raw: &str) -> String {
@@ -313,7 +339,7 @@ fn skip_optional_osc_param_header(chars: &mut std::iter::Peekable<std::str::Char
     }
 }
 
-fn strip_escapes_preserve_body(raw: &str) -> String {
+fn strip_escapes_preserve_body_inner(raw: &str, preserve_prefix_chars: bool) -> String {
     let mut cleaned = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -321,7 +347,7 @@ fn strip_escapes_preserve_body(raw: &str) -> String {
             '\x1b' => match chars.peek().copied() {
                 Some('[') => {
                     let _ = chars.next();
-                    skip_csi_sequence(&mut chars);
+                    skip_csi_sequence_inner(&mut chars, preserve_prefix_chars);
                 }
                 Some(']') => {
                     let _ = chars.next();
@@ -344,13 +370,13 @@ fn strip_escapes_preserve_body(raw: &str) -> String {
                         let _ = chars.next();
                     }
                 }
-                Some('0'..='~') => {
+                Some('0'..='~') if !preserve_prefix_chars => {
                     let _ = chars.next();
                 }
                 _ => {}
             },
             '\u{009B}' => {
-                skip_csi_sequence(&mut chars);
+                skip_csi_sequence_inner(&mut chars, preserve_prefix_chars);
             }
             '\u{009D}' => {
                 skip_optional_osc_param_header(&mut chars);
@@ -363,6 +389,10 @@ fn strip_escapes_preserve_body(raw: &str) -> String {
         }
     }
     cleaned
+}
+
+fn strip_escapes_preserve_body(raw: &str) -> String {
+    strip_escapes_preserve_body_inner(raw, false)
 }
 
 fn strip_controls_and_invisibles(raw: &str) -> String {
@@ -386,15 +416,26 @@ pub fn scrub_secret_text(raw: &str) -> String {
         .chars()
         .any(|c| (c.is_control() && !matches!(c, '\n' | '\t')) || is_disallowed_invisible(c))
     {
+        let base_hits = direct.matches("[REDACTED:K-INV-12]").count();
+        let mut best: Option<(usize, String)> = None;
         for candidate in [
             strip_terminal_escapes(&direct),
+            strip_terminal_escapes_inner(&direct, true),
             strip_escapes_preserve_body(&direct),
+            strip_escapes_preserve_body_inner(&direct, true),
             strip_controls_and_invisibles(&direct),
         ] {
             let redacted = redact_secret_spans(&candidate);
-            if redacted != candidate {
-                return redacted;
+            let hits = redacted.matches("[REDACTED:K-INV-12]").count();
+            if redacted != candidate
+                && hits > base_hits
+                && best.as_ref().is_none_or(|(best_hits, _)| hits > *best_hits)
+            {
+                best = Some((hits, redacted));
             }
+        }
+        if let Some((_, chosen)) = best {
+            return chosen;
         }
     }
     direct
@@ -646,6 +687,33 @@ mod tests {
         assert_eq!(
             scrub_and_strip_terminal_escapes("\x1b[31merr \x1bSRX-PQC-\u{200B}SK1:esc_inv_canary"),
             "err [REDACTED:K-INV-12]"
+        );
+    }
+
+    #[test]
+    fn closes_bare_esc_csi_split_and_multi_secret_partial_redaction_bypasses() {
+        for sample in [
+            "sk\x1b[31m_\x1blive_bare_esc_canary",
+            "sk\x1b[31m_\x1b[live_bare_csi_canary",
+            "sk\x1b[31m_\u{009B}live_c1_csi_canary",
+            "-----be\x1b[31mg\x1bin private key-----pem_canary",
+            "sk_live_first_canary and sk\x1b[31m_\x1blive_second_canary",
+            "sk_live_first_canary and \x1b]0;sk_\u{200B}live_osc_second_canary\x07",
+        ] {
+            let scrubbed = scrub_secret_text(sample);
+            assert!(
+                !scrubbed.contains("canary") && scrubbed.contains("[REDACTED:K-INV-12]"),
+                "scrub_secret_text leaked for {sample:?}: {scrubbed:?}"
+            );
+            let stripped = scrub_and_strip_terminal_escapes(sample);
+            assert!(
+                !stripped.contains("canary") && stripped.contains("[REDACTED:K-INV-12]"),
+                "scrub_and_strip_terminal_escapes leaked for {sample:?}: {stripped:?}"
+            );
+        }
+        assert_eq!(
+            super::strip_terminal_escapes("\x1b[31mclean\x1b[0m"),
+            "clean"
         );
     }
 }

@@ -158,15 +158,26 @@ pub fn scrub_secret_text(raw: &str) -> String {
         (c.is_control() && !matches!(c, '\n' | '\t'))
             || crate::backend_common::is_bidi_or_invisible(c)
     }) {
+        let base_hits = direct.matches("[REDACTED:K-INV-12]").count();
+        let mut best: Option<(usize, String)> = None;
         for candidate in [
             crate::backend_common::strip_terminal_escapes(&direct),
+            crate::backend_common::strip_terminal_escapes_inner(&direct, true),
             crate::backend_common::strip_escapes_preserve_body(&direct),
+            crate::backend_common::strip_escapes_preserve_body_inner(&direct, true),
             crate::backend_common::strip_controls_and_invisibles(&direct),
         ] {
             let redacted = c11::redact_secret_spans(&candidate);
-            if redacted != candidate {
-                return redacted;
+            let hits = redacted.matches("[REDACTED:K-INV-12]").count();
+            if redacted != candidate
+                && hits > base_hits
+                && best.as_ref().is_none_or(|(best_hits, _)| hits > *best_hits)
+            {
+                best = Some((hits, redacted));
             }
+        }
+        if let Some((_, chosen)) = best {
+            return chosen;
         }
     }
     direct

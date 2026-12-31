@@ -331,7 +331,7 @@ fn redact_forbidden_marker_spans(input: &str) -> String {
     out
 }
 
-fn contains_secret_material(text: &str) -> Option<&'static str> {
+fn contains_secret_material_plain(text: &str) -> Option<&'static str> {
     if find_bearer_prefix(text).is_some() {
         return Some("Bearer ");
     }
@@ -346,33 +346,59 @@ fn contains_secret_material(text: &str) -> Option<&'static str> {
     if inspect::scrub_secret_text(text) != text {
         return Some("K-INV-12");
     }
-    let stripped = crate::backend_common::strip_terminal_escapes(text);
-    if find_bearer_prefix(&stripped).is_some() {
-        return Some("Bearer ");
-    }
-    if let Some(marker) = FORBIDDEN_SECRET_MARKERS
-        .iter()
-        .copied()
-        .filter(|m| *m != "Bearer ")
-        .find(|marker| find_ignore_ascii_case(&stripped, marker).is_some())
-    {
+    None
+}
+
+fn contains_secret_material(text: &str) -> Option<&'static str> {
+    if let Some(marker) = contains_secret_material_plain(text) {
         return Some(marker);
     }
-    if inspect::scrub_secret_text(&stripped) != stripped {
-        return Some("K-INV-12");
+    if text.chars().any(|c| {
+        (c.is_control() && !matches!(c, '\n' | '\t'))
+            || crate::backend_common::is_bidi_or_invisible(c)
+    }) {
+        for candidate in [
+            crate::backend_common::strip_terminal_escapes(text),
+            crate::backend_common::strip_terminal_escapes_inner(text, true),
+            crate::backend_common::strip_escapes_preserve_body(text),
+            crate::backend_common::strip_escapes_preserve_body_inner(text, true),
+            crate::backend_common::strip_controls_and_invisibles(text),
+        ] {
+            if let Some(marker) = contains_secret_material_plain(&candidate) {
+                return Some(marker);
+            }
+        }
     }
     None
 }
 
 fn scrub_all_secret_markers(input: &str) -> String {
     let direct = redact_forbidden_marker_spans(&inspect::scrub_secret_text(input));
-    let stripped = crate::backend_common::strip_terminal_escapes(&direct);
-    let scrubbed_stripped = redact_forbidden_marker_spans(&inspect::scrub_secret_text(&stripped));
-    if scrubbed_stripped != stripped {
-        scrubbed_stripped
-    } else {
-        direct
+    if !direct.chars().any(|c| {
+        (c.is_control() && !matches!(c, '\n' | '\t'))
+            || crate::backend_common::is_bidi_or_invisible(c)
+    }) {
+        return direct;
     }
+    let base_hits = direct.matches("[REDACTED:").count();
+    let mut best: Option<(usize, String)> = None;
+    for candidate in [
+        crate::backend_common::strip_terminal_escapes(&direct),
+        crate::backend_common::strip_terminal_escapes_inner(&direct, true),
+        crate::backend_common::strip_escapes_preserve_body(&direct),
+        crate::backend_common::strip_escapes_preserve_body_inner(&direct, true),
+        crate::backend_common::strip_controls_and_invisibles(&direct),
+    ] {
+        let scrubbed = redact_forbidden_marker_spans(&inspect::scrub_secret_text(&candidate));
+        let hits = scrubbed.matches("[REDACTED:").count();
+        if scrubbed != candidate
+            && hits > base_hits
+            && best.as_ref().is_none_or(|(best_hits, _)| hits > *best_hits)
+        {
+            best = Some((hits, scrubbed));
+        }
+    }
+    best.map_or(direct, |(_, chosen)| chosen)
 }
 
 fn is_system_root_symlink(path: &Path) -> bool {
@@ -1718,6 +1744,11 @@ mod tests {
             "\x1b\nsk_live_bare_esc",
             "sk_\u{180B}live_mvs_secret",
             "-----BEGIN \u{1BCA0}PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----",
+            "sk\x1b[31m_\x1blive_bare_esc_split",
+            "sk\x1b[31m_\x1b[live_bare_csi_split",
+            "\x1b]0;Bearer\u{200B} osc_bearer_split\x07",
+            "\u{009F}SRX-PQC-\x1b[31mSK1:c1_apc_split\u{009C}",
+            "-----be\x1b[31mg\x1bin private key-----MIIE",
         ] {
             assert!(
                 contains_secret_material(sample).is_some(),
@@ -1732,6 +1763,9 @@ mod tests {
                 !scrubbed.contains("nf_secret")
                     && !scrubbed.contains("csi_newline")
                     && !scrubbed.contains("bare_esc")
+                    && !scrubbed.contains("bare_csi")
+                    && !scrubbed.contains("osc_bearer_split")
+                    && !scrubbed.contains("c1_apc_split")
                     && !scrubbed.contains("mvs_secret")
                     && !scrubbed.contains("MIIE"),
                 "leaked secret in {scrubbed:?} from {sample:?}"
