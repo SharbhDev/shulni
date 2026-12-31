@@ -859,7 +859,7 @@ fn search_directory_covers_docs_crates_gates_and_g2_with_zero_js() -> Result<(),
     let manifest_json =
         fs::read_to_string(out.join("build-manifest.json")).map_err(|e| e.to_string())?;
     assert!(manifest_json.contains("\"cli_commands\": 30"));
-    assert!(manifest_json.contains("\"diagnostics\": 125"));
+    assert!(manifest_json.contains("\"diagnostics\": 126"));
     assert!(
         sn_site::verify::verify_tier1_no_executable_scripts(
             std::path::Path::new("search/index.html"),
