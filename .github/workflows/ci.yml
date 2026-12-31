@@ -657,7 +657,28 @@ jobs:
           GOT_LPCE_GCC="$(sha256sum "${OUT}/lpce_gcc.c" | awk '{print $1}')"
           GOT_LPCE_CLANG="$(sha256sum "${OUT}/lpce_clang.c" | awk '{print $1}')"
           [[ "${GOT_LPCE_GCC}" == "${GOT_LPCE_CLANG}" && "${GOT_LPCE_GCC}" == "${WANT_LPCE}" ]]
-          echo "OK: zero-cargo-bootstrap verified (seed=${GOT_SEED:-committed}, selfhost=${GOT_SELFHOST}, pkg=${GOT_PKG_GCC}, verify=${GOT_VERIFY_GCC}, bridge=${GOT_BRIDGE_GCC}, lpce=${GOT_LPCE_GCC})."
+
+          "${OUT}/stage2b_gcc" check stdlib/sn-base/src/math.sn
+          "${OUT}/stage2b_clang" check stdlib/sn-base/src/math.sn
+          for manifest in compiler/srx-sn/sn.toml tools/sn-verify/sn.toml stdlib/sn-base/sn.toml stdlib/sn-bridge/sn.toml; do
+            "${OUT}/stage2b_gcc" pkg-check --profile host --locked "${manifest}"
+            "${OUT}/stage2b_clang" pkg-check --profile host --locked "${manifest}"
+          done
+          mkdir -p "${OUT}/native_pkg_gcc" "${OUT}/native_pkg_clang"
+          "${OUT}/stage2b_gcc" pkg-emit-c11 --profile host --locked --out-dir "${OUT}/native_pkg_gcc" compiler/srx-sn/sn.toml
+          "${OUT}/stage2b_clang" pkg-emit-c11 --profile host --locked --out-dir "${OUT}/native_pkg_clang" compiler/srx-sn/sn.toml
+          GOT_NPKG_GCC="$(sha256sum "${OUT}/native_pkg_gcc/srx_sn_compiler.c" | awk '{print $1}')"
+          GOT_NPKG_CLANG="$(sha256sum "${OUT}/native_pkg_clang/srx_sn_compiler.c" | awk '{print $1}')"
+          [[ "${GOT_NPKG_GCC}" == "${GOT_NPKG_CLANG}" ]]
+          gcc -std=c11 -Wall -Wextra -pedantic-errors -Werror -ffp-contract=off \
+            "${OUT}/native_pkg_gcc/srx_sn_compiler.c" "${OUT}/pkg_harness.c" -o "${OUT}/native_pkg_exec"
+          "${OUT}/native_pkg_exec"
+          set +e
+          SRX_SN_BACKEND=rust "${OUT}/stage2b_gcc" --version >/dev/null 2>&1 # adr-0009-rollback-test
+          RETIRED_RC=$?
+          set -e
+          [[ "${RETIRED_RC}" -eq 4 ]]
+          echo "OK: zero-cargo-bootstrap verified (seed=${GOT_SEED:-committed}, selfhost=${GOT_SELFHOST}, pkg=${GOT_PKG_GCC}, verify=${GOT_VERIFY_GCC}, bridge=${GOT_BRIDGE_GCC}, lpce=${GOT_LPCE_GCC}, npkg=${GOT_NPKG_GCC})."
 
   site-check:
     runs-on: ubuntu-latest

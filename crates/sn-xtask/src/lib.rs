@@ -11,6 +11,7 @@ pub mod cc_driver;
 pub mod changelog;
 pub mod compiler;
 pub mod compiler_ddc;
+pub mod compiler_native;
 pub mod compiler_seed;
 pub mod compiler_seed_scale;
 pub mod docs;

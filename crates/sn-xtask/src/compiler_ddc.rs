@@ -26,75 +26,7 @@ pub(crate) struct SelfhostStage2bDdcReport {
 
 /// Returns the standalone strict ISO `C11 ∩ C23` CLI driver appended to `stage0_selfhost.c`.
 pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
-    concat!(
-        "#include <stdio.h>\n",
-        "#include <stdlib.h>\n",
-        "#include <string.h>\n",
-        "\n",
-        "int main(int argc, char **argv) {\n",
-        "    srx_lex__SrcBuf_t *src = NULL;\n",
-        "    srx_lex__TokBuf_t *toks = NULL;\n",
-        "    srx_parse__AstBuf_t *ast = NULL;\n",
-        "    srx_emit__OutBuf_t *out = NULL;\n",
-        "    FILE *fin = NULL;\n",
-        "    FILE *fout = NULL;\n",
-        "    int ch = 0;\n",
-        "    uint32_t rc = 0u;\n",
-        "    if (argc == 2 && strcmp(argv[1], \"--version\") == 0) {\n",
-        "        puts(\"shulni stage0_min selfhost (ADR-0009)\");\n",
-        "        return 0;\n",
-        "    }\n",
-        "    if (argc != 5) return 2;\n",
-        "    if (strcmp(argv[1], \"emit-c11\") != 0 && strcmp(argv[1], \"emit-c23\") != 0) return 2;\n",
-        "    if (strcmp(argv[3], \"-o\") != 0) return 2;\n",
-        "    src = (srx_lex__SrcBuf_t *)calloc(1u, sizeof(*src));\n",
-        "    toks = (srx_lex__TokBuf_t *)calloc(1u, sizeof(*toks));\n",
-        "    ast = (srx_parse__AstBuf_t *)calloc(1u, sizeof(*ast));\n",
-        "    out = (srx_emit__OutBuf_t *)calloc(1u, sizeof(*out));\n",
-        "    if (!src || !toks || !ast || !out) {\n",
-        "        free(src); free(toks); free(ast); free(out);\n",
-        "        return 4;\n",
-        "    }\n",
-        "    fin = fopen(argv[2], \"rb\");\n",
-        "    if (!fin) {\n",
-        "        free(src); free(toks); free(ast); free(out);\n",
-        "        return 5;\n",
-        "    }\n",
-        "    while ((ch = fgetc(fin)) != EOF) {\n",
-        "        if ((size_t)src->len >= sizeof(src->bytes)) {\n",
-        "            fclose(fin); free(src); free(toks); free(ast); free(out);\n",
-        "            return 6;\n",
-        "        }\n",
-        "        src->bytes[src->len] = (uint8_t)ch;\n",
-        "        src->len += 1u;\n",
-        "    }\n",
-        "    fclose(fin);\n",
-        "    if (src->len == 0u) {\n",
-        "        free(src); free(toks); free(ast); free(out);\n",
-        "        return 6;\n",
-        "    }\n",
-        "    rc = sn_lex__lex_all(src, toks);\n",
-        "    if (rc == 0u) rc = sn_parse__parse_module(toks, ast);\n",
-        "    if (rc == 0u) rc = sn_check__check_module(ast);\n",
-        "    if (rc == 0u) rc = sn_emit__emit_c11_buf(src, ast, out);\n",
-        "    if (rc != 0u || out->overflow || out->len == 0u) {\n",
-        "        free(src); free(toks); free(ast); free(out);\n",
-        "        return 7;\n",
-        "    }\n",
-        "    fout = fopen(argv[4], \"wb\");\n",
-        "    if (!fout) {\n",
-        "        free(src); free(toks); free(ast); free(out);\n",
-        "        return 8;\n",
-        "    }\n",
-        "    if (fwrite(out->bytes, 1u, (size_t)out->len, fout) != (size_t)out->len) {\n",
-        "        fclose(fout); free(src); free(toks); free(ast); free(out);\n",
-        "        return 9;\n",
-        "    }\n",
-        "    fclose(fout);\n",
-        "    free(src); free(toks); free(ast); free(out);\n",
-        "    return 0;\n",
-        "}\n",
-    )
+    crate::compiler_native::stage0_selfhost_cli_driver_c_source()
 }
 
 /// Validates a Stage 2b self-emitted C source and appends the standalone CLI driver.
@@ -115,6 +47,9 @@ pub fn assemble_selfhost_stage0_seed_c(stage2b_c: &str) -> Result<String, String
         "/* Shulni Stage 0 self-hosted single-file bootstrap seed (ISO C11/C23, ADR-0009). Do not edit. */\n",
     );
     out.push_str("#define _CRT_SECURE_NO_WARNINGS 1\n");
+    out.push_str("#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)\n");
+    out.push_str("#define _POSIX_C_SOURCE 200809L\n");
+    out.push_str("#endif\n");
     out.push_str(stage2b_c);
     if !stage2b_c.ends_with('\n') {
         out.push('\n');

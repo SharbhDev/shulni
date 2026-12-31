@@ -40,6 +40,11 @@ pub enum CompilerAction {
         out_dir: PathBuf,
         budget_bytes: usize,
     },
+    BuildNative {
+        cc: Option<String>,
+        c_std: CStd,
+        out: Option<PathBuf>,
+    },
 }
 
 const MAX_TOKEN_BYTES: usize = 4_096;
@@ -74,6 +79,12 @@ pub fn print_usage() {
     );
     println!("       cargo xtask compiler studio-wasm [--out <dir>] [--budget-bytes <n>]");
     println!("  Emit DCE-pruned studio_wasm WASM and verify exact exports and budget (ADR-0009).");
+    println!(
+        "       cargo xtask compiler build-native [--cc <cc>] [--c-std <c11|c23>] [--out <path>]"
+    );
+    println!(
+        "  Build and smoke-test native self-hosted srx-sn from SeedScale::Selfhost (ADR-0009)."
+    );
 }
 
 fn parse_budget_bytes(raw: &str) -> Result<usize, String> {
@@ -372,10 +383,93 @@ fn parse_emit_seed_args(args: &[String]) -> Result<CompilerAction, String> {
     })
 }
 
+fn parse_build_native_args(args: &[String]) -> Result<CompilerAction, String> {
+    let mut cc: Option<String> = None;
+    let mut c_std: Option<CStd> = None;
+    let mut out: Option<PathBuf> = None;
+    let mut i = 1usize;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if let Some(val) = arg.strip_prefix("--cc=") {
+            if cc.is_some() {
+                return Err("Duplicate --cc flag for `compiler build-native`.".to_owned());
+            }
+            cc = Some(validate_token("--cc", val)?);
+            i += 1;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--c-std=") {
+            if c_std.is_some() {
+                return Err("Duplicate --c-std flag for `compiler build-native`.".to_owned());
+            }
+            c_std = Some(parse_c_std_flag("build-native", val)?);
+            i += 1;
+            continue;
+        }
+        if let Some(val) = arg.strip_prefix("--out=") {
+            if out.is_some() {
+                return Err("Duplicate --out flag for `compiler build-native`.".to_owned());
+            }
+            out = Some(PathBuf::from(validate_token("--out", val)?));
+            i += 1;
+            continue;
+        }
+        match arg {
+            "--cc" => {
+                if cc.is_some() {
+                    return Err("Duplicate --cc flag for `compiler build-native`.".to_owned());
+                }
+                let Some(val) = args.get(i + 1) else {
+                    return Err("Missing value for --cc.".to_owned());
+                };
+                cc = Some(validate_token("--cc", val)?);
+                i += 2;
+            }
+            "--c-std" => {
+                if c_std.is_some() {
+                    return Err("Duplicate --c-std flag for `compiler build-native`.".to_owned());
+                }
+                let Some(val) = args.get(i + 1) else {
+                    return Err("Missing value for --c-std.".to_owned());
+                };
+                c_std = Some(parse_c_std_flag("build-native", val)?);
+                i += 2;
+            }
+            "--out" => {
+                if out.is_some() {
+                    return Err("Duplicate --out flag for `compiler build-native`.".to_owned());
+                }
+                let Some(val) = args.get(i + 1) else {
+                    return Err("Missing value for --out.".to_owned());
+                };
+                out = Some(PathBuf::from(validate_token("--out", val)?));
+                i += 2;
+            }
+            "-h" | "--help" => {
+                if args.len() != 2 {
+                    return Err("Unexpected arguments alongside --help.".to_owned());
+                }
+                return Ok(CompilerAction::Help);
+            }
+            other => {
+                return Err(format!(
+                    "Unknown argument '{}' for `compiler build-native`.",
+                    sanitize_arg_for_err(other)
+                ));
+            }
+        }
+    }
+    Ok(CompilerAction::BuildNative {
+        cc,
+        c_std: c_std.unwrap_or(CStd::C11),
+        out,
+    })
+}
+
 pub fn parse_args(args: &[String]) -> Result<CompilerAction, String> {
     let Some(first) = args.first().map(String::as_str) else {
         return Err(
-            "Missing compiler subcommand (expected `build`, `emit-seed`, `ddc`, or `studio-wasm`)."
+            "Missing compiler subcommand (expected `build`, `build-native`, `emit-seed`, `ddc`, or `studio-wasm`)."
                 .to_owned(),
         );
     };
@@ -393,6 +487,9 @@ pub fn parse_args(args: &[String]) -> Result<CompilerAction, String> {
     }
     if first == "studio-wasm" {
         return parse_studio_wasm_args(args);
+    }
+    if first == "build-native" {
+        return parse_build_native_args(args);
     }
     if first != "build" {
         return Err(format!(
@@ -1013,6 +1110,16 @@ pub fn run(repo_root: &Path, raw_args: &[String]) -> Result<(), String> {
         CompilerAction::EmitSeed { scale, out } => {
             crate::compiler_seed::run_emit_seed(repo_root, &out, scale)
         }
+        CompilerAction::BuildNative { cc, c_std, out } => {
+            let bin = crate::compiler_native::build_native_compiler(
+                repo_root,
+                cc.as_deref(),
+                c_std,
+                out.as_deref(),
+            )?;
+            println!("Built and smoke-tested '{}'.", bin.display());
+            Ok(())
+        }
         CompilerAction::Build {
             cc,
             c_std,
@@ -1629,5 +1736,41 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn parses_compiler_build_native_args_and_rejects_bad_flags() {
+        use crate::cc_driver::CStd;
+        assert_eq!(
+            parse_args(&strs(&["build-native"])),
+            Ok(CompilerAction::BuildNative {
+                cc: None,
+                c_std: CStd::C11,
+                out: None,
+            })
+        );
+        assert_eq!(
+            parse_args(&strs(&[
+                "build-native",
+                "--cc",
+                "clang",
+                "--c-std=c23",
+                "--out",
+                "target/native/srx-sn",
+            ])),
+            Ok(CompilerAction::BuildNative {
+                cc: Some("clang".to_owned()),
+                c_std: CStd::C23,
+                out: Some(PathBuf::from("target/native/srx-sn")),
+            })
+        );
+        assert_eq!(
+            parse_args(&strs(&["build-native", "--help"])),
+            Ok(CompilerAction::Help)
+        );
+        assert!(parse_args(&strs(&["build-native", "--c-std=c++23"])).is_err());
+        assert!(parse_args(&strs(&["build-native", "--cc", "gcc", "--cc=clang"])).is_err());
+        assert!(parse_args(&strs(&["build-native", "--out", "-bad"])).is_err());
+        assert!(parse_args(&strs(&["build-native", "--unknown"])).is_err());
     }
 }
