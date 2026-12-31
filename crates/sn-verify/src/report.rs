@@ -130,7 +130,9 @@ pub fn sanitize_sarif_uri(raw: &str) -> String {
     let norm = cleaned.replace('\\', "/");
     let has_drive_prefix =
         norm.len() >= 2 && norm.as_bytes()[0].is_ascii_alphabetic() && norm.as_bytes()[1] == b':';
-    let is_file_scheme = norm.len() >= 5 && norm[..5].eq_ignore_ascii_case("file:");
+    let is_file_scheme = norm
+        .get(..5)
+        .is_some_and(|head| head.eq_ignore_ascii_case("file:"));
     let has_uri_scheme = norm.contains("://") || is_file_scheme;
     let has_home_prefix = norm == "~" || norm.starts_with("~/");
     let has_traversal = norm.split('/').any(is_dot_dot_segment);
@@ -158,9 +160,9 @@ pub fn sanitize_sarif_uri(raw: &str) -> String {
                         .split_once('/')
                         .map_or("", |(_, path_part)| path_part)
                 } else if is_file_scheme {
-                    &norm[5..]
+                    norm.get(5..).unwrap_or("")
                 } else if has_drive_prefix {
-                    &norm[2..]
+                    norm.get(2..).unwrap_or("")
                 } else if has_home_prefix {
                     norm.strip_prefix("~/").unwrap_or("")
                 } else {
@@ -717,5 +719,15 @@ mod tests {
         };
         assert!(to_attested_sarif(&rep, "lib.sn", &bad_nonce).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn sanitize_sarif_uri_handles_multibyte_utf8_at_byte_five_without_panicking() {
+        assert_eq!(sanitize_sarif_uri("ééé"), "ééé");
+        assert_eq!(sanitize_sarif_uri("😀a.sn"), "😀a.sn");
+        assert_eq!(
+            sanitize_sarif_uri("FILE:///home/dev/crates/demo/src/lib.sn"),
+            "crates/demo/src/lib.sn"
+        );
     }
 }
