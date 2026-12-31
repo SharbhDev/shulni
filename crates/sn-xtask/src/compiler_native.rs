@@ -359,9 +359,9 @@ pub fn build_native_compiler(
     let stamp = compute_native_stamp(repo_root, &tc.bin, c_std)?;
 
     let bin_ready = fs::symlink_metadata(&out_path)
-        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file());
+        .is_ok_and(|m| !crate::is_symlink_or_reparse(&m) && m.file_type().is_file());
     let stamp_match = fs::symlink_metadata(&stamp_path)
-        .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+        .is_ok_and(|m| !crate::is_symlink_or_reparse(&m) && m.file_type().is_file())
         && crate::read_regular_utf8_capped(&stamp_path, 4096).is_ok_and(|s| s == stamp);
     if bin_ready && stamp_match {
         return Ok(out_path);

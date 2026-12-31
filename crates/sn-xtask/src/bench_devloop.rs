@@ -357,7 +357,7 @@ fn validate_ftlc_bin(path: &Path) -> Result<PathBuf, String> {
                 continue;
             }
             if let Ok(meta) = fs::symlink_metadata(ancestor)
-                && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+                && (crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_dir())
             {
                 return Err(format!(
                     "ftlc binary ancestor '{}' must be a regular non-symlink directory",

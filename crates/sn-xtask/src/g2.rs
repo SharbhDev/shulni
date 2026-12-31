@@ -936,10 +936,12 @@ fn is_safe_regular_bin(path: &Path) -> Result<bool, String> {
             "Failed inspecting srx-sn binary '{}': {e}",
             sanitize_g2_token(&path.display().to_string())
         )),
-        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_file() => Err(format!(
-            "srx-sn binary '{}' must be a regular non-symlink file.",
-            sanitize_g2_token(&path.display().to_string())
-        )),
+        Ok(meta) if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_file() => {
+            Err(format!(
+                "srx-sn binary '{}' must be a regular non-symlink file.",
+                sanitize_g2_token(&path.display().to_string())
+            ))
+        }
         Ok(_) => Ok(true),
     }
 }

@@ -13,7 +13,8 @@ const MAX_CHANGELOG_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_FRAGMENT_BYTES: u64 = 512 * 1024;
 
 fn is_real_file(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+    fs::symlink_metadata(path)
+        .is_ok_and(|m| !crate::is_symlink_or_reparse(&m) && m.file_type().is_file())
 }
 
 fn is_forbidden_fragment_char(ch: char) -> bool {

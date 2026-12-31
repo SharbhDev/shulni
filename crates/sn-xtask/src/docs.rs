@@ -11,7 +11,8 @@ const MAX_DOC_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_DIR_ENTRIES: usize = 4096;
 
 fn is_real_file(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+    fs::symlink_metadata(path)
+        .is_ok_and(|m| !crate::is_symlink_or_reparse(&m) && m.file_type().is_file())
 }
 
 fn inspect_optional_regular_file(path: &Path, rel: &str, errors: &mut Vec<String>) -> bool {
@@ -22,7 +23,7 @@ fn inspect_optional_regular_file(path: &Path, rel: &str, errors: &mut Vec<String
         return false;
     }
     match fs::symlink_metadata(path) {
-        Ok(meta) if !meta.file_type().is_symlink() && meta.file_type().is_file() => true,
+        Ok(meta) if !crate::is_symlink_or_reparse(&meta) && meta.file_type().is_file() => true,
         Ok(_) => {
             errors.push(format!("{rel} must be a regular non-symlink file."));
             false
@@ -445,10 +446,10 @@ fn check_other_doc_authors(repo_root: &Path, errors: &mut Vec<String>) -> Result
             .map(to_posix)
             .unwrap_or_else(|_| to_posix(&path));
         match fs::symlink_metadata(&path) {
-            Ok(meta) if !meta.file_type().is_symlink() && meta.file_type().is_file() => {
+            Ok(meta) if !crate::is_symlink_or_reparse(&meta) && meta.file_type().is_file() => {
                 paths.push(path);
             }
-            Ok(meta) if meta.file_type().is_dir() && !meta.file_type().is_symlink() => {}
+            Ok(meta) if meta.file_type().is_dir() && !crate::is_symlink_or_reparse(&meta) => {}
             Ok(_) => {
                 errors.push(format!("{rel} must be a regular non-symlink file."));
             }
@@ -712,7 +713,7 @@ fn check_crate_versions(
     match fs::symlink_metadata(&crates_dir) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(format!("Failed inspecting crates/: {e}")),
-        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_dir() => {
+        Ok(meta) if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() => {
             return Err("crates/ must be a regular non-symlink directory".to_owned());
         }
         Ok(_) => {}
@@ -724,16 +725,15 @@ fn check_crate_versions(
             .strip_prefix(repo_root)
             .map(to_posix)
             .unwrap_or_else(|_| to_posix(&entry_path));
-        let ft = entry
-            .file_type()
+        let meta = fs::symlink_metadata(&entry_path)
             .map_err(|e| format!("Failed inspecting '{entry_rel}': {e}"))?;
-        if ft.is_symlink() {
+        if crate::is_symlink_or_reparse(&meta) {
             errors.push(format!(
                 "{entry_rel}: symlinked crate directory is forbidden."
             ));
             continue;
         }
-        if !ft.is_dir() {
+        if !meta.file_type().is_dir() {
             continue;
         }
         let cargo = entry_path.join("Cargo.toml");
@@ -767,7 +767,9 @@ fn check_root_configs(repo_root: &Path, errors: &mut Vec<String>) {
             continue;
         }
         match fs::symlink_metadata(&p) {
-            Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() && meta.len() > 0 => {
+            Ok(meta)
+                if !crate::is_symlink_or_reparse(&meta) && meta.is_file() && meta.len() > 0 =>
+            {
                 if *rel == ".srx/allowed_signers" {
                     let content = match read_regular_utf8_capped(&p, MAX_DOC_BYTES) {
                         Ok(c) => c,
@@ -814,7 +816,7 @@ fn check_sovereignty_guards(repo_root: &Path, errors: &mut Vec<String>) {
         errors.push(format!(".github/CODEOWNERS: unsafe parent path ({e})."));
     } else {
         match fs::symlink_metadata(&co_path) {
-            Ok(m) if !m.file_type().is_symlink() && m.is_file() => {
+            Ok(m) if !crate::is_symlink_or_reparse(&m) && m.is_file() => {
                 if let Ok(content) = read_regular_utf8_capped(&co_path, MAX_DOC_BYTES) {
                     let entries: Vec<&str> = content
                         .lines()
@@ -854,7 +856,7 @@ fn check_sovereignty_guards(repo_root: &Path, errors: &mut Vec<String>) {
         None
     } else {
         match fs::symlink_metadata(&reuse_path) {
-            Ok(m) if !m.file_type().is_symlink() && m.is_file() => {
+            Ok(m) if !crate::is_symlink_or_reparse(&m) && m.is_file() => {
                 match read_regular_utf8_capped(&reuse_path, MAX_DOC_BYTES) {
                     Ok(t) => {
                         let stripped: String = t
@@ -878,7 +880,7 @@ fn check_sovereignty_guards(repo_root: &Path, errors: &mut Vec<String>) {
                             errors.push(format!("crates/sn-base: unsafe path ({e})."));
                         } else {
                             match fs::symlink_metadata(&sn_base_dir) {
-                                Ok(meta) if !meta.file_type().is_symlink() => {
+                                Ok(meta) if !crate::is_symlink_or_reparse(&meta) => {
                                     if !stripped.contains("\"crates/sn-base/**\"") {
                                         errors.push(
                                             "REUSE.toml missing required LLVM-exception path \"crates/sn-base/**\"."
@@ -904,7 +906,7 @@ fn check_sovereignty_guards(repo_root: &Path, errors: &mut Vec<String>) {
                             }
                             match fs::symlink_metadata(&dir_path) {
                                 Ok(meta)
-                                    if !meta.file_type().is_symlink()
+                                    if !crate::is_symlink_or_reparse(&meta)
                                         && meta.file_type().is_dir() =>
                                 {
                                     if !stripped.contains(&needle) {
@@ -913,7 +915,7 @@ fn check_sovereignty_guards(repo_root: &Path, errors: &mut Vec<String>) {
                                         ));
                                     }
                                 }
-                                Ok(meta) if meta.file_type().is_symlink() => {
+                                Ok(meta) if crate::is_symlink_or_reparse(&meta) => {
                                     errors.push(format!(
                                         "{dir}/ must be a regular non-symlink directory."
                                     ));
@@ -946,7 +948,7 @@ fn check_sovereignty_guards(repo_root: &Path, errors: &mut Vec<String>) {
         match fs::symlink_metadata(&crates_dir) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => errors.push(format!("Cannot inspect crates/: {e}")),
-            Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_dir() => {
+            Ok(meta) if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() => {
                 errors.push("crates/ must be a regular non-symlink directory.".to_owned());
             }
             Ok(_) => match read_dir_bounded(&crates_dir, "crates/", MAX_DIR_ENTRIES) {
@@ -957,13 +959,13 @@ fn check_sovereignty_guards(repo_root: &Path, errors: &mut Vec<String>) {
                         let Some(n) = p.file_name().and_then(|s| s.to_str()) else {
                             continue;
                         };
-                        match entry.file_type() {
-                            Ok(ft) if ft.is_symlink() => {
+                        match fs::symlink_metadata(&p) {
+                            Ok(meta) if crate::is_symlink_or_reparse(&meta) => {
                                 errors.push(format!(
                                     "crates/{n}: symlinked crate directory is forbidden."
                                 ));
                             }
-                            Ok(ft) if ft.is_dir() => {
+                            Ok(meta) if meta.file_type().is_dir() => {
                                 let manifest = p.join("Cargo.toml");
                                 match fs::symlink_metadata(&manifest) {
                                     Ok(_) => names.push(n.to_owned()),
@@ -1023,7 +1025,7 @@ fn check_manifest_license(
         errors.push(format!("Cannot inspect {rel}."));
         return;
     };
-    if meta.file_type().is_symlink() || !meta.is_file() {
+    if crate::is_symlink_or_reparse(&meta) || !meta.is_file() {
         errors.push(format!("{rel} must be a regular non-symlink file."));
         return;
     }
@@ -1067,7 +1069,7 @@ fn check_no_shell_scripts(repo_root: &Path, errors: &mut Vec<String>) -> Result<
                 errors.push(format!("Cannot inspect {dir_name}/: {e}"));
                 continue;
             }
-            Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_dir() => {
+            Ok(meta) if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() => {
                 errors.push(format!(
                     "{dir_name}/ must be a regular non-symlink directory."
                 ));
@@ -1100,7 +1102,8 @@ fn check_research_artifacts(repo_root: &Path, errors: &mut Vec<String>) {
             continue;
         }
         match fs::symlink_metadata(&p) {
-            Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() && meta.len() > 0 => {}
+            Ok(meta)
+                if !crate::is_symlink_or_reparse(&meta) && meta.is_file() && meta.len() > 0 => {}
             _ => errors.push(format!("Missing or empty required research file '{rel}'.")),
         }
     }

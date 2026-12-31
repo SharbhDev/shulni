@@ -933,7 +933,8 @@ fn parse_done_counts(stdout: &str) -> (usize, usize) {
 const MAX_DIFF_PATH_BYTES: usize = 4_096;
 
 fn is_regular_non_symlink(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+    fs::symlink_metadata(path)
+        .is_ok_and(|m| !crate::is_symlink_or_reparse(&m) && m.file_type().is_file())
 }
 
 fn validate_srx_sn_bin(raw: &std::ffi::OsStr, label: &str) -> Result<PathBuf, String> {
@@ -3591,7 +3592,7 @@ pub fn guarded_pair(x: U32) -> Pair ! {} requires x > 0 else (Pair { a: 0, b: 0 
         let path = {
             let guard = TempDirGuard::create()?;
             let meta = fs::symlink_metadata(&guard.path).map_err(|e| e.to_string())?;
-            assert!(meta.file_type().is_dir() && !meta.file_type().is_symlink());
+            assert!(meta.file_type().is_dir() && !crate::is_symlink_or_reparse(&meta));
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;

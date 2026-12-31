@@ -622,7 +622,8 @@ pub fn parse_args(args: &[String]) -> Result<CompilerAction, String> {
 }
 
 pub(crate) fn is_regular_non_symlink(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+    fs::symlink_metadata(path)
+        .is_ok_and(|m| !crate::is_symlink_or_reparse(&m) && m.file_type().is_file())
 }
 
 pub(crate) fn reject_symlink_ancestors(dir: &Path) -> Result<(), String> {

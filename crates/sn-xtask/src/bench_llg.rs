@@ -336,7 +336,7 @@ fn collect_sn_depth(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) -> Result<
     let Ok(meta) = fs::symlink_metadata(dir) else {
         return Ok(());
     };
-    if meta.file_type().is_symlink() {
+    if crate::is_symlink_or_reparse(&meta) {
         return Ok(());
     }
     if meta.is_file() {
