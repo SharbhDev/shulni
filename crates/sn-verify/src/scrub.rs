@@ -196,11 +196,7 @@ fn redact_secret_spans_impl(raw: &str, strip_plain: bool) -> String {
         {
             rel_start + prefix_len
         } else {
-            let stop = after_prefix
-                .find(|c: char| {
-                    c.is_whitespace() || matches!(c, '\'' | '"' | ',' | ';' | ')' | ']' | '}')
-                })
-                .unwrap_or(after_prefix.len());
+            let stop = find_secret_token_end(after_prefix);
             rel_start + prefix_len + stop
         };
         out.push_str("[REDACTED:K-INV-12]");
@@ -243,6 +239,144 @@ fn skip_st_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, allow_
 
 fn redact_secret_spans(raw: &str) -> String {
     redact_secret_spans_impl(raw, false)
+}
+
+fn skip_ansi_escape_prefix(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    if bytes.first().copied() == Some(0xC2) {
+        match bytes.get(1).copied() {
+            Some(0x9B) => {
+                let mut i = 2usize;
+                while i < bytes.len() && (b'0'..=b'?').contains(&bytes[i]) {
+                    i += 1;
+                }
+                while i < bytes.len() && (b'!'..=b'/').contains(&bytes[i]) {
+                    i += 1;
+                }
+                if i < bytes.len() && (b'@'..=b'~').contains(&bytes[i]) {
+                    i += 1;
+                }
+                return Some(i);
+            }
+            Some(0x9D) => {
+                let mut i = 2usize;
+                while i < bytes.len() {
+                    if bytes[i] == 0x07 {
+                        i += 1;
+                        break;
+                    }
+                    if bytes[i] == 0xC2 && bytes.get(i + 1) == Some(&0x9C) {
+                        i += 2;
+                        break;
+                    }
+                    if bytes[i] == 0x1B && bytes.get(i + 1) == Some(&b'\\') {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+                return Some(i);
+            }
+            Some(0x90 | 0x98 | 0x9E | 0x9F) => {
+                let mut i = 2usize;
+                while i < bytes.len() {
+                    if bytes[i] == 0xC2 && bytes.get(i + 1) == Some(&0x9C) {
+                        i += 2;
+                        break;
+                    }
+                    if bytes[i] == 0x1B && bytes.get(i + 1) == Some(&b'\\') {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+                return Some(i);
+            }
+            _ => return None,
+        }
+    }
+    if bytes.first().copied() != Some(0x1B) {
+        return None;
+    }
+    let mut i = 1usize;
+    match bytes.get(i).copied() {
+        Some(b'[') => {
+            i += 1;
+            while i < bytes.len() && (b'0'..=b'?').contains(&bytes[i]) {
+                i += 1;
+            }
+            while i < bytes.len() && (b'!'..=b'/').contains(&bytes[i]) {
+                i += 1;
+            }
+            if i < bytes.len() && (b'@'..=b'~').contains(&bytes[i]) {
+                i += 1;
+            }
+        }
+        Some(b']') => {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == 0x07 {
+                    i += 1;
+                    break;
+                }
+                if bytes[i] == 0xC2 && bytes.get(i + 1) == Some(&0x9C) {
+                    i += 2;
+                    break;
+                }
+                if bytes[i] == 0x1B && bytes.get(i + 1) == Some(&b'\\') {
+                    i += 2;
+                    break;
+                }
+                i += 1;
+            }
+        }
+        Some(b'P' | b'X' | b'^' | b'_') => {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == 0xC2 && bytes.get(i + 1) == Some(&0x9C) {
+                    i += 2;
+                    break;
+                }
+                if bytes[i] == 0x1B && bytes.get(i + 1) == Some(&b'\\') {
+                    i += 2;
+                    break;
+                }
+                i += 1;
+            }
+        }
+        Some(b'(' | b')' | b'*' | b'+' | b'#' | b'%') => {
+            while i < bytes.len() && (b'!'..=b'/').contains(&bytes[i]) {
+                i += 1;
+            }
+            if i < bytes.len() && (b'0'..=b'~').contains(&bytes[i]) {
+                i += 1;
+            }
+        }
+        Some(b'0'..=b'~') => {
+            i += 1;
+        }
+        _ => {}
+    }
+    Some(i)
+}
+
+fn find_secret_token_end(after_prefix: &str) -> usize {
+    let mut pos = 0usize;
+    while pos < after_prefix.len() {
+        let rest = &after_prefix[pos..];
+        if let Some(esc_len) = skip_ansi_escape_prefix(rest) {
+            pos += esc_len;
+            continue;
+        }
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        if ch.is_whitespace() || matches!(ch, '\'' | '"' | ',' | ';' | ')' | ']' | '}') {
+            return pos;
+        }
+        pos += ch.len_utf8();
+    }
+    after_prefix.len()
 }
 fn strip_terminal_escapes_inner(raw: &str, preserve_prefix_chars: bool) -> String {
     let mut cleaned = String::with_capacity(raw.len());
@@ -714,6 +848,44 @@ mod tests {
         assert_eq!(
             super::strip_terminal_escapes("\x1b[31mclean\x1b[0m"),
             "clean"
+        );
+    }
+
+    #[test]
+    fn closes_csi_semicolon_token_truncation_bypasses() {
+        for (raw, expected, tail) in [
+            (
+                "err: ghp_abc\x1b[31;1mdef999",
+                "err: [REDACTED:K-INV-12]",
+                "def999",
+            ),
+            (
+                "err: ghp_abc\u{009B}31;1mdef999",
+                "err: [REDACTED:K-INV-12]",
+                "def999",
+            ),
+            (
+                "err: Bearer \u{009B}31;1mtok_xyz888",
+                "err: [REDACTED:K-INV-12]",
+                "tok_xyz888",
+            ),
+            (
+                "err: sk_live_abc\x1b]0;title\x07def777",
+                "err: [REDACTED:K-INV-12]",
+                "def777",
+            ),
+        ] {
+            let s1 = scrub_secret_text(raw);
+            assert!(
+                !s1.contains(tail) && s1.contains("[REDACTED:K-INV-12]"),
+                "scrub_secret_text leaked {tail:?} for {raw:?}: {s1:?}"
+            );
+            let s2 = scrub_and_strip_terminal_escapes(raw);
+            assert_eq!(s2, expected, "unexpected output for {raw:?}");
+        }
+        assert_eq!(
+            scrub_and_strip_terminal_escapes("err: ghp_abc\x1b[0m ok"),
+            "err: [REDACTED:K-INV-12] ok"
         );
     }
 }

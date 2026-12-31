@@ -148,9 +148,14 @@ pub fn has_control_or_invisible(s: &str) -> bool {
     s.chars().any(|c| c.is_control() || is_bidi_or_invisible(c))
 }
 
-fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+fn skip_csi_sequence_inner(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    preserve_prefix_chars: bool,
+) {
+    let mut had_params_or_interm = false;
     while let Some(&c) = chars.peek() {
         if ('0'..='?').contains(&c) {
+            had_params_or_interm = true;
             let _ = chars.next();
         } else {
             break;
@@ -158,12 +163,14 @@ fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
     }
     while let Some(&c) = chars.peek() {
         if (' '..='/').contains(&c) {
+            had_params_or_interm = true;
             let _ = chars.next();
         } else {
             break;
         }
     }
-    if let Some(&c) = chars.peek()
+    if (!preserve_prefix_chars || had_params_or_interm)
+        && let Some(&c) = chars.peek()
         && ('@'..='~').contains(&c)
     {
         let _ = chars.next();
@@ -185,8 +192,7 @@ fn skip_string_control_sequence(
     }
 }
 
-/// Strips ANSI/C1 escape sequences, `\r`, non-whitespace controls, and BiDi/invisible chars.
-pub fn strip_terminal_escapes(raw: &str) -> String {
+fn strip_terminal_escapes_inner(raw: &str, preserve_prefix_chars: bool) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -194,7 +200,7 @@ pub fn strip_terminal_escapes(raw: &str) -> String {
             match chars.peek().copied() {
                 Some('[') => {
                     let _ = chars.next();
-                    skip_csi_sequence(&mut chars);
+                    skip_csi_sequence_inner(&mut chars, preserve_prefix_chars);
                 }
                 Some(']') => {
                     let _ = chars.next();
@@ -217,7 +223,7 @@ pub fn strip_terminal_escapes(raw: &str) -> String {
                         let _ = chars.next();
                     }
                 }
-                Some('0'..='~') => {
+                Some('0'..='~') if !preserve_prefix_chars => {
                     let _ = chars.next();
                 }
                 _ => {}
@@ -225,7 +231,7 @@ pub fn strip_terminal_escapes(raw: &str) -> String {
             continue;
         }
         if ch == '\u{009B}' {
-            skip_csi_sequence(&mut chars);
+            skip_csi_sequence_inner(&mut chars, preserve_prefix_chars);
             continue;
         }
         if ch == '\u{009D}' {
@@ -247,9 +253,12 @@ pub fn strip_terminal_escapes(raw: &str) -> String {
     out
 }
 
-/// Strips CSI/ESC-nF sequences, `\r`, non-whitespace controls, and BiDi/invisible chars without
-/// swallowing bodies of string-control sequences (`OSC`/`DCS`/`APC`/`PM`/`SOS`).
-fn strip_escapes_preserve_body(raw: &str) -> String {
+/// Strips ANSI/C1 escape sequences, `\r`, non-whitespace controls, and BiDi/invisible chars.
+pub fn strip_terminal_escapes(raw: &str) -> String {
+    strip_terminal_escapes_inner(raw, false)
+}
+
+fn strip_escapes_preserve_body_inner(raw: &str, preserve_prefix_chars: bool) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -257,7 +266,7 @@ fn strip_escapes_preserve_body(raw: &str) -> String {
             match chars.peek().copied() {
                 Some('[') => {
                     let _ = chars.next();
-                    skip_csi_sequence(&mut chars);
+                    skip_csi_sequence_inner(&mut chars, preserve_prefix_chars);
                 }
                 Some(']' | 'P' | 'X' | '^' | '_') => {
                     let _ = chars.next();
@@ -275,7 +284,7 @@ fn strip_escapes_preserve_body(raw: &str) -> String {
                         let _ = chars.next();
                     }
                 }
-                Some('0'..='~') => {
+                Some('0'..='~') if !preserve_prefix_chars => {
                     let _ = chars.next();
                 }
                 _ => {}
@@ -283,7 +292,7 @@ fn strip_escapes_preserve_body(raw: &str) -> String {
             continue;
         }
         if ch == '\u{009B}' {
-            skip_csi_sequence(&mut chars);
+            skip_csi_sequence_inner(&mut chars, preserve_prefix_chars);
             continue;
         }
         if matches!(
@@ -301,6 +310,12 @@ fn strip_escapes_preserve_body(raw: &str) -> String {
         out.push(ch);
     }
     out
+}
+
+/// Strips CSI/ESC-nF sequences, `\r`, non-whitespace controls, and BiDi/invisible chars without
+/// swallowing bodies of string-control sequences (`OSC`/`DCS`/`APC`/`PM`/`SOS`).
+fn strip_escapes_preserve_body(raw: &str) -> String {
+    strip_escapes_preserve_body_inner(raw, false)
 }
 
 /// Strips non-whitespace controls and BiDi/invisible characters without consuming adjacent ASCII.
@@ -588,7 +603,9 @@ pub fn scan_k_inv_12(bytes: &[u8], path_label: &str) -> Result<(), Diagnostic> {
     let lossy = String::from_utf8_lossy(bytes);
     if contains_secret_prefix(&lossy).is_some()
         || contains_secret_prefix(&strip_terminal_escapes(&lossy)).is_some()
+        || contains_secret_prefix(&strip_terminal_escapes_inner(&lossy, true)).is_some()
         || contains_secret_prefix(&strip_escapes_preserve_body(&lossy)).is_some()
+        || contains_secret_prefix(&strip_escapes_preserve_body_inner(&lossy, true)).is_some()
         || contains_secret_prefix(&strip_controls_and_invisibles(&lossy)).is_some()
     {
         return Err(Diagnostic::secret_leak(
@@ -603,7 +620,9 @@ pub fn scan_k_inv_12(bytes: &[u8], path_label: &str) -> Result<(), Diagnostic> {
 pub fn scan_no_crypto_leaf(text: &str, path_label: &str) -> Result<(), Diagnostic> {
     let has_token = [
         strip_terminal_escapes(text),
+        strip_terminal_escapes_inner(text, true),
         strip_escapes_preserve_body(text),
+        strip_escapes_preserve_body_inner(text, true),
         strip_controls_and_invisibles(text),
     ]
     .iter()
@@ -629,7 +648,13 @@ pub fn sanitize_stderr_text(raw: &str) -> String {
         scan_end -= 1;
     }
     let slice = &raw[..scan_end];
-    if contains_secret_prefix(&strip_escapes_preserve_body(slice).replace('\n', " ")).is_some()
+    if contains_secret_prefix(&strip_terminal_escapes_inner(slice, true).replace('\n', " "))
+        .is_some()
+        || contains_secret_prefix(&strip_escapes_preserve_body(slice).replace('\n', " ")).is_some()
+        || contains_secret_prefix(
+            &strip_escapes_preserve_body_inner(slice, true).replace('\n', " "),
+        )
+        .is_some()
         || contains_secret_prefix(&strip_controls_and_invisibles(slice).replace('\n', " "))
             .is_some()
     {
@@ -1241,6 +1266,42 @@ mod tests {
             "\x1b]0;title\n@crypto_leaf",
             "\x1bP0;\n@CrYp\x1b[31mTo_LeAf",
             "\u{009D}0;\n\x1b@CrYp\u{200B}To_LeAf",
+        ] {
+            assert_eq!(
+                scan_no_crypto_leaf(leaf, "out.sn").err().map(|d| d.code),
+                Some(DiagCode::AssetSecretLeak),
+                "scan_no_crypto_leaf missed {leaf:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn closes_bare_esc_csi_split_secret_and_crypto_leaf_bypasses() {
+        for payload in [
+            "\x1bSRX-\x1b[31mSECRET:esc_csi_canary",
+            "\x1b[SRX-PQC-\x1b[31mSK1:csi_split_canary",
+            "gh\x1bp_topsecret123",
+            "gh\u{009B}p_c1split789",
+            "\x1bBearer \x1b[31mjwt_esc_csi_canary",
+        ] {
+            assert_eq!(
+                scan_k_inv_12(payload.as_bytes(), "blob.bin")
+                    .err()
+                    .map(|d| d.code),
+                Some(DiagCode::AssetSecretLeak),
+                "scan_k_inv_12 missed {payload:?}"
+            );
+            assert_eq!(
+                sanitize_stderr_text(payload),
+                "[REDACTED:K-INV-12]",
+                "sanitize_stderr_text missed {payload:?}"
+            );
+        }
+        assert_eq!(sanitize_stderr_text("\x1b[31mok\x1b[0m"), "ok");
+        for leaf in [
+            "\x1b@crypto_\x1b[31mleaf",
+            "\x1b[@crypto_\x1b[31mleaf",
+            "\u{009B}@crypto_\x1b[31mleaf",
         ] {
             assert_eq!(
                 scan_no_crypto_leaf(leaf, "out.sn").err().map(|d| d.code),
