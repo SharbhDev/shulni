@@ -1123,3 +1123,87 @@ pub fn bad_field_idx_ovf_ens(s: [BoxU8; 4], x: U8) -> U8 ! {} requires (x == 0) 
     }
     Ok(())
 }
+
+#[test]
+fn emit_smt2_shortcircuit_opaque_if_and_no_dup_decls() -> Result<(), String> {
+    let src = "\
+fn coin(x: U8) -> Bool ! {} {
+    x == 0
+}
+
+pub fn expr_stmt_and_always_trap(x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    (x == 255) && ((x + 1) > 0)
+    1
+}
+
+pub fn if_opaque_cond_both_trap(x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    if coin(x) {
+        let _a: U8 = x + 1
+    } else {
+        let _b: U8 = x + 1
+    }
+    1
+}
+
+pub fn mut_in_trapping_if(cond: Bool, x: U8) -> U8 ! {} requires x < 255 ensures result <= 255 {
+    let y: U8 = x
+    if cond {
+        y = x + 1
+    } else {
+        y = 0
+    }
+    y
+}
+";
+    let report = emit_source_smt2(
+        "shortcircuit_opaque_if.sn",
+        src,
+        TargetProfile::default(),
+        false,
+    )
+    .map_err(|d| format!("check failed: {d:?}"))?;
+
+    let and_obl = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "expr_stmt_and_always_trap" && o.kind == ObligationKind::Ensures)
+        .ok_or("missing expr_stmt_and_always_trap Ensures")?;
+    assert_valid_smt2(&and_obl.script);
+    assert!(
+        and_obl.script.contains("; No-overflow trap guards")
+            && and_obl.script.contains("(=> (= x (_ bv255 8))"),
+        "expr_stmt_and_always_trap must emit conditioned trap guard:\n{}",
+        and_obl.script
+    );
+
+    let if_obl = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "if_opaque_cond_both_trap" && o.kind == ObligationKind::Ensures)
+        .ok_or("missing if_opaque_cond_both_trap Ensures")?;
+    assert_valid_smt2(&if_obl.script);
+    assert!(
+        if_obl.script.contains("; No-overflow trap guards")
+            && if_obl.script.contains("(assert (or "),
+        "if_opaque_cond_both_trap must emit disjoined branch trap guards:\n{}",
+        if_obl.script
+    );
+
+    let mut_obl = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "mut_in_trapping_if")
+        .ok_or("missing mut_in_trapping_if obligation")?;
+    assert_valid_smt2(&mut_obl.script);
+    let mut seen_decls = std::collections::BTreeSet::new();
+    for line in mut_obl.script.lines() {
+        if line.starts_with("(declare-const ") {
+            assert!(
+                seen_decls.insert(line),
+                "duplicate declare-const `{line}` in:\n{}",
+                mut_obl.script
+            );
+        }
+    }
+    Ok(())
+}

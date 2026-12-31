@@ -1653,34 +1653,46 @@ impl<'a> SmtEmitter<'a> {
             Expr::Bin { op, lhs, rhs, span } => {
                 self.walk_expr(ctx, lhs);
                 match op {
-                    BinOp::And => {
+                    BinOp::And | BinOp::Or => {
                         let mut lhs_muts = BTreeSet::new();
                         collect_expr_mutated(lhs, &self.mut_ref_env, &mut lhs_muts);
+                        let base_decls = ctx.decls.len();
                         let mut refined = ctx.clone();
-                        if lhs_muts.is_empty()
+                        let cond_expr = if lhs_muts.is_empty()
                             && let Some(lt) = self.encode_expr(&mut refined, lhs)
                             && lt.sort == SmtSort::Bool
                         {
-                            refined.asserts.push(lt.expr);
-                        }
+                            let cond = if *op == BinOp::And {
+                                lt.expr
+                            } else {
+                                format!("(not {})", lt.expr)
+                            };
+                            refined.asserts.push(cond.clone());
+                            Some(cond)
+                        } else {
+                            None
+                        };
+                        let rhs_assert_start = refined.asserts.len();
+                        let rhs_guard_start = refined.trap_guards.len();
                         self.walk_expr(&mut refined, rhs);
-                        let mut rhs_muts = BTreeSet::new();
-                        collect_expr_mutated(rhs, &self.mut_ref_env, &mut rhs_muts);
-                        for m in &rhs_muts {
-                            ctx.havoc_prefix(m);
+                        if let Some(cond) = cond_expr {
+                            let new_guards = &refined.trap_guards[rhs_guard_start..];
+                            if !new_guards.is_empty() {
+                                ctx.decls
+                                    .extend(refined.decls[base_decls..].iter().cloned());
+                                ctx.declared_syms
+                                    .extend(refined.declared_syms.iter().cloned());
+                                ctx.next_ssa = ctx.next_ssa.max(refined.next_ssa);
+                                ctx.next_fresh = ctx.next_fresh.max(refined.next_fresh);
+                                let new_asserts = &refined.asserts[rhs_assert_start..];
+                                if !new_asserts.is_empty() {
+                                    let body = conjoin_smt_bools(new_asserts.to_vec());
+                                    ctx.asserts.push(format!("(=> {cond} {body})"));
+                                }
+                                let guard_body = conjoin_smt_bools(new_guards.to_vec());
+                                ctx.push_trap_guard(format!("(=> {cond} {guard_body})"));
+                            }
                         }
-                    }
-                    BinOp::Or => {
-                        let mut lhs_muts = BTreeSet::new();
-                        collect_expr_mutated(lhs, &self.mut_ref_env, &mut lhs_muts);
-                        let mut refined = ctx.clone();
-                        if lhs_muts.is_empty()
-                            && let Some(lt) = self.encode_expr(&mut refined, lhs)
-                            && lt.sort == SmtSort::Bool
-                        {
-                            refined.asserts.push(format!("(not {})", lt.expr));
-                        }
-                        self.walk_expr(&mut refined, rhs);
                         let mut rhs_muts = BTreeSet::new();
                         collect_expr_mutated(rhs, &self.mut_ref_env, &mut rhs_muts);
                         for m in &rhs_muts {
@@ -1876,23 +1888,21 @@ impl<'a> SmtEmitter<'a> {
                     (true, false) => *ctx = e_ctx,
                     (false, true) => *ctx = t_ctx,
                     (false, false) => {
+                        merge_branch_trap_guards(
+                            ctx,
+                            c_smt.as_deref(),
+                            base_decls,
+                            base_guards,
+                            &t_ctx,
+                            t_assert_start,
+                            &e_ctx,
+                            e_assert_start,
+                        );
                         let mut mutated = BTreeSet::new();
                         collect_mutated(then_body, &self.mut_ref_env, &mut mutated);
                         collect_mutated(else_body, &self.mut_ref_env, &mut mutated);
                         for m in &mutated {
                             ctx.havoc_prefix(m);
-                        }
-                        if let Some(ref c) = c_smt {
-                            merge_branch_trap_guards(
-                                ctx,
-                                c,
-                                base_decls,
-                                base_guards,
-                                &t_ctx,
-                                t_assert_start,
-                                &e_ctx,
-                                e_assert_start,
-                            );
                         }
                     }
                 }
@@ -2255,23 +2265,21 @@ impl<'a> SmtEmitter<'a> {
                             (true, false) => *ctx = e_ctx,
                             (false, true) => *ctx = t_ctx,
                             (false, false) => {
+                                merge_branch_trap_guards(
+                                    ctx,
+                                    c_smt.as_deref(),
+                                    base_decls,
+                                    base_guards,
+                                    &t_ctx,
+                                    t_assert_start,
+                                    &e_ctx,
+                                    e_assert_start,
+                                );
                                 let mut mutated = BTreeSet::new();
                                 collect_mutated(then_body, &self.mut_ref_env, &mut mutated);
                                 collect_mutated(else_body, &self.mut_ref_env, &mut mutated);
                                 for m in &mutated {
                                     ctx.havoc_prefix(m);
-                                }
-                                if let Some(ref c) = c_smt {
-                                    merge_branch_trap_guards(
-                                        ctx,
-                                        c,
-                                        base_decls,
-                                        base_guards,
-                                        &t_ctx,
-                                        t_assert_start,
-                                        &e_ctx,
-                                        e_assert_start,
-                                    );
                                 }
                             }
                         }
@@ -3010,7 +3018,7 @@ fn disjoin_smt_bools(mut guards: Vec<String>) -> String {
 #[allow(clippy::too_many_arguments)]
 fn merge_branch_trap_guards(
     ctx: &mut FnCtx,
-    cond_expr: &str,
+    cond_expr: Option<&str>,
     base_decls: usize,
     base_guards: usize,
     t_ctx: &FnCtx,
@@ -3019,6 +3027,28 @@ fn merge_branch_trap_guards(
     e_assert_start: usize,
 ) {
     let t_new_guards = &t_ctx.trap_guards[base_guards..];
+    let e_new_guards = &e_ctx.trap_guards[base_guards..];
+    let Some(cond_expr) = cond_expr else {
+        if !t_new_guards.is_empty() && !e_new_guards.is_empty() {
+            ctx.decls.extend(t_ctx.decls[base_decls..].iter().cloned());
+            ctx.decls.extend(e_ctx.decls[base_decls..].iter().cloned());
+            ctx.declared_syms
+                .extend(t_ctx.declared_syms.iter().cloned());
+            ctx.declared_syms
+                .extend(e_ctx.declared_syms.iter().cloned());
+            ctx.next_ssa = ctx.next_ssa.max(t_ctx.next_ssa).max(e_ctx.next_ssa);
+            ctx.next_fresh = ctx.next_fresh.max(t_ctx.next_fresh).max(e_ctx.next_fresh);
+            let mut t_terms = t_ctx.asserts[t_assert_start..].to_vec();
+            t_terms.extend(t_new_guards.iter().cloned());
+            let mut e_terms = e_ctx.asserts[e_assert_start..].to_vec();
+            e_terms.extend(e_new_guards.iter().cloned());
+            ctx.push_trap_guard(disjoin_smt_bools(vec![
+                conjoin_smt_bools(t_terms),
+                conjoin_smt_bools(e_terms),
+            ]));
+        }
+        return;
+    };
     if !t_new_guards.is_empty() {
         ctx.decls.extend(t_ctx.decls[base_decls..].iter().cloned());
         ctx.declared_syms
@@ -3033,7 +3063,6 @@ fn merge_branch_trap_guards(
         let guard_body = conjoin_smt_bools(t_new_guards.to_vec());
         ctx.push_trap_guard(format!("(=> {cond_expr} {guard_body})"));
     }
-    let e_new_guards = &e_ctx.trap_guards[base_guards..];
     if !e_new_guards.is_empty() {
         ctx.decls.extend(e_ctx.decls[base_decls..].iter().cloned());
         ctx.declared_syms

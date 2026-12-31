@@ -4710,3 +4710,114 @@ pub fn ok_req_disj_idx(a: [U8; 4], i: U8) -> U8 ! {} requires (i == 4) || (a[i] 
     }
     Ok(())
 }
+
+#[test]
+fn v2_live_shortcircuit_and_opaque_if_trap_guards_soundness() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let src = "\
+fn coin(x: U8) -> Bool ! {} {
+    x == 0
+}
+
+pub fn expr_stmt_and_always_trap(x: U8) -> U8 ! {} requires (x & 255) == 255 ensures (result & 1) == 1 {
+    (x == 255) && ((x + 1) > 0)
+    1
+}
+
+pub fn expr_stmt_and_always_trap_plain(x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    (x == 255) && ((x + 1) > 0)
+    1
+}
+
+pub fn expr_stmt_or_always_trap(x: U8) -> U8 ! {} requires (x & 255) == 255 ensures (result & 1) == 1 {
+    (x != 255) || ((x + 1) > 0)
+    1
+}
+
+pub fn if_opaque_cond_both_trap(x: U8) -> U8 ! {} requires (x & 255) == 255 ensures (result & 1) == 1 {
+    if coin(x) {
+        let _a: U8 = x + 1
+    } else {
+        let _b: U8 = x + 1
+    }
+    1
+}
+
+pub fn let_if_opaque_cond_both_trap(x: U8) -> U8 ! {} requires (x & 255) == 255 ensures (result & 1) == 1 {
+    let _v: U8 = if coin(x) {
+        x + 1
+    } else {
+        x + 1
+    }
+    1
+}
+
+pub fn ok_expr_stmt_and_guarded(x: U8) -> U8 ! {} ensures result == 1 {
+    (x < 255) && ((x + 1) > 0)
+    1
+}
+
+pub fn ok_expr_stmt_or_guarded(x: U8) -> U8 ! {} ensures result == 1 {
+    (x == 255) || ((x + 1) > 0)
+    1
+}
+
+pub fn ok_if_opaque_one_branch_trap(x: U8) -> U8 ! {} requires (x & 255) == 255 ensures (result & 1) == 1 {
+    if coin(x) {
+        let _a: U8 = x + 1
+    } else {
+        let _b: U8 = 1
+    }
+    1
+}
+
+pub fn ok_mut_in_trapping_if(x: U8) -> U8 ! {} requires x < 255 ensures result <= 255 {
+    let y: U8 = x
+    if x < 255 {
+        y = x + 1
+    } else {
+        y = 0
+    }
+    y
+}
+";
+    let rep =
+        verify_source("v2_shortcircuit_opaque_if.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+
+    for name in [
+        "expr_stmt_and_always_trap",
+        "expr_stmt_and_always_trap_plain",
+        "expr_stmt_or_always_trap",
+        "if_opaque_cond_both_trap",
+        "let_if_opaque_cond_both_trap",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected V2 not Proved for {name}, got {f:#?}"
+        );
+    }
+
+    for name in [
+        "ok_expr_stmt_and_guarded",
+        "ok_expr_stmt_or_guarded",
+        "ok_if_opaque_one_branch_trap",
+        "ok_mut_in_trapping_if",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected V2 Proved for {name}, got {f:#?}"
+        );
+    }
+    Ok(())
+}

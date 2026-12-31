@@ -2283,8 +2283,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.48");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.45");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.49");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.46");
 
     let src = "\
 @trusted_extern
@@ -6881,6 +6881,87 @@ pub fn ok_guarded_idx_ens(a: [U8; 4], i: U8) -> U8 ! {} requires i < 4 ensures (
         let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
         assert_eq!(f.verdict, VerifyVerdict::Proved, "{name}: {f:#?}");
         assert!(!f.vacuous, "expected vacuous=false for {name}: {f:#?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn v1_shortcircuit_and_opaque_if_definite_trap_soundness() -> Result<(), String> {
+    let src = "\
+fn coin(x: U8) -> Bool ! {} {
+    x == 0
+}
+
+pub fn let_and_always_trap(x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    let _b: Bool = (x == 255) && ((x + 1) > 0)
+    1
+}
+
+pub fn let_or_always_trap(x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    let _b: Bool = (x != 255) || ((x + 1) > 0)
+    1
+}
+
+pub fn expr_stmt_and_always_trap(x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    (x == 255) && ((x + 1) > 0)
+    1
+}
+
+pub fn expr_stmt_or_always_trap(x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    (x != 255) || ((x + 1) > 0)
+    1
+}
+
+pub fn vac_and_rhs_oob(a: [U8; 2], x: U8) -> U8 ! {} requires x == 2 requires (x == 2) && (a[x + 1] > 0) ensures result == 0 {
+    0
+}
+
+pub fn vac_or_rhs_trap(x: U8) -> U8 ! {} requires x == 255 requires (x != 255) || ((x + 1) > 0) ensures result == 0 {
+    0
+}
+
+pub fn if_opaque_cond_both_trap(x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    if coin(x) {
+        let _a: U8 = x + 1
+    } else {
+        let _b: U8 = x + 1
+    }
+    1
+}
+
+pub fn ok_and_guarded(x: U8) -> U8 ! {} ensures result == 1 {
+    let _b: Bool = (x < 255) && ((x + 1) > 0)
+    1
+}
+
+pub fn ok_or_guarded(x: U8) -> U8 ! {} ensures result == 1 {
+    let _b: Bool = (x == 255) || ((x + 1) > 0)
+    1
+}
+";
+    let rep = verify_source("v1_shortcircuit_traps.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "let_and_always_trap",
+        "let_or_always_trap",
+        "expr_stmt_and_always_trap",
+        "expr_stmt_or_always_trap",
+        "if_opaque_cond_both_trap",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(f.verdict, VerifyVerdict::Unknown, "{name}: {f:#?}");
+    }
+
+    for name in ["vac_and_rhs_oob", "vac_or_rhs_trap"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(f.verdict, VerifyVerdict::Unknown, "{name}: {f:#?}");
+        assert!(f.vacuous, "expected vacuous=true for {name}: {f:#?}");
+    }
+
+    for name in ["ok_and_guarded", "ok_or_guarded"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(f.verdict, VerifyVerdict::Proved, "{name}: {f:#?}");
     }
     Ok(())
 }

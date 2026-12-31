@@ -1193,10 +1193,42 @@ impl RelEnv {
                         }
                     }
                 }
-                let child_traps = if matches!(op, BinOp::And | BinOp::Or) {
-                    l_traps
-                } else {
-                    l_traps || r_traps
+                let child_traps = match op {
+                    BinOp::And => {
+                        if l_traps {
+                            true
+                        } else if !self.unreachable {
+                            let mut f_env = self.clone();
+                            f_env.refine_cond(lhs, false, consts);
+                            if f_env.unreachable {
+                                let mut t_env = self.clone();
+                                t_env.refine_cond(lhs, true, consts);
+                                t_env.eval_interval_checked(rhs, consts).2
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                    BinOp::Or => {
+                        if l_traps {
+                            true
+                        } else if !self.unreachable {
+                            let mut t_env = self.clone();
+                            t_env.refine_cond(lhs, true, consts);
+                            if t_env.unreachable {
+                                let mut f_env = self.clone();
+                                f_env.refine_cond(lhs, false, consts);
+                                f_env.eval_interval_checked(rhs, consts).2
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                    _ => l_traps || r_traps,
                 };
                 if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
                     let ty_iv = self

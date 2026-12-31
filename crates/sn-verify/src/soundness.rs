@@ -15,9 +15,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BATCH_SIZE: usize = 500;
-const CASE_KIND_COUNT: usize = 163;
+const CASE_KIND_COUNT: usize = 165;
 
-const PRELUDE_FN_COUNT: usize = 29;
+const PRELUDE_FN_COUNT: usize = 30;
 const PRELUDE: &str = "\
 const CONST_M8: U8 = ~0
 const CONST_S5: I64 = 5
@@ -215,6 +215,10 @@ fn shadow_const_in_callee_ensures(x: U64) -> U64 ! {} ensures result == CONST_K1
 
 fn ret_zero_if_u8_zero(x: U8) -> U8 ! {} requires x > 0 else 0 ensures result == 1 {
     1
+}
+
+fn opaque_coin(x: U8) -> Bool ! {} {
+    x == 0
 }
 ";
 
@@ -547,6 +551,8 @@ enum CaseKind {
     BuggyEnsuresIndexOvfAdd,
     BuggyV2RequiresIndexOobVacuous,
     SafeEnsuresDisjIndexGuarded,
+    BuggyShortCircuitAndAlwaysTrapEnsures,
+    BuggyIfOpaqueCondBothTrapEnsures,
 }
 
 impl CaseKind {
@@ -698,6 +704,8 @@ impl CaseKind {
                 | Self::BuggyGuardMutByValEnsuresDiv
                 | Self::BuggyIfBothTrapEnsures
                 | Self::BuggyMatchBothTrapEnsures
+                | Self::BuggyShortCircuitAndAlwaysTrapEnsures
+                | Self::BuggyIfOpaqueCondBothTrapEnsures
                 | Self::BuggyEnsuresOverflowAdd
                 | Self::BuggyEnsuresMultiClauseOverflowLeak
         )
@@ -1477,7 +1485,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::BuggyV2BitwiseVacuousRequiresDiv,
             ),
         },
-        _ => match (idx / 16) % 43 {
+        _ => match (idx / 16) % 45 {
             0 => (
                 format!(
                     "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i <= {arr_len} {{\n    let a: [U64; {arr_len}] = [0; {arr_len}]\n    a[i]\n}}\n"
@@ -1730,11 +1738,23 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::SafeEnsuresDisjIndexGuarded,
             ),
-            _ => (
+            42 => (
                 format!(
                     "pub fn {fn_name}(a: U8) -> U64 ! {{}} {{\n    let m = a / 2\n    m << 8\n}}\n"
                 ),
                 CaseKind::BuggyDivConstShiftDiv,
+            ),
+            43 => (
+                format!(
+                    "pub fn {fn_name}(x: U8) -> U8 ! {{}} requires x == 255 ensures result == 1 {{\n    (x == 255) && ((x + 1) > 0)\n    1\n}}\n"
+                ),
+                CaseKind::BuggyShortCircuitAndAlwaysTrapEnsures,
+            ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}(x: U8) -> U8 ! {{}} requires x == 255 ensures result == 1 {{\n    if opaque_coin(x) {{\n        let _a: U8 = x + 1\n    }} else {{\n        let _b: U8 = x + 1\n    }}\n    1\n}}\n"
+                ),
+                CaseKind::BuggyIfOpaqueCondBothTrapEnsures,
             ),
         },
     };
@@ -1957,6 +1977,8 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
                                 | CaseKind::BuggyV2RequiresIndexOobVacuous
                                 | CaseKind::BuggyIfBothTrapEnsures
                                 | CaseKind::BuggyMatchBothTrapEnsures
+                                | CaseKind::BuggyShortCircuitAndAlwaysTrapEnsures
+                                | CaseKind::BuggyIfOpaqueCondBothTrapEnsures
                         )
                     {
                         let ans =
@@ -1984,7 +2006,10 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
                     }
                     if matches!(
                         *kind,
-                        CaseKind::BuggyIfBothTrapEnsures | CaseKind::BuggyMatchBothTrapEnsures
+                        CaseKind::BuggyIfBothTrapEnsures
+                            | CaseKind::BuggyMatchBothTrapEnsures
+                            | CaseKind::BuggyShortCircuitAndAlwaysTrapEnsures
+                            | CaseKind::BuggyIfOpaqueCondBothTrapEnsures
                     ) {
                         let v2_cfg = VerifyConfig {
                             lane: VerifyLane::V2,
@@ -1993,7 +2018,12 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
                             timeout_ms: config.timeout_ms,
                             ..VerifyConfig::default()
                         };
-                        let v2_rep = verify_source(&format!("{fn_name}.sn"), fn_src, &v2_cfg)
+                        let check_src = if *kind == CaseKind::BuggyIfOpaqueCondBothTrapEnsures {
+                            format!("{PRELUDE}\n{fn_src}")
+                        } else {
+                            (*fn_src).to_owned()
+                        };
+                        let v2_rep = verify_source(&format!("{fn_name}.sn"), &check_src, &v2_cfg)
                             .map_err(|d| format!("batch {batch_idx} v2 failed: {d:?}"))?;
                         let v2_fn = v2_rep
                             .find_fn(fn_name)
@@ -2201,7 +2231,7 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
     }
 
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    debug_assert_eq!(CASE_KIND_COUNT, 163);
+    debug_assert_eq!(CASE_KIND_COUNT, 165);
     Ok(SoundnessReport {
         total_programs: config.count,
         proved_programs: total_proved,

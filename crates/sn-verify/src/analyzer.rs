@@ -269,10 +269,45 @@ impl<'a> Analyzer<'a> {
             | Expr::Unary { expr: target, .. }
             | Expr::Try(target, _) => self.expr_has_definite_oob_index(env, target),
             Expr::Bin {
-                op: BinOp::And | BinOp::Or,
+                op: BinOp::And,
                 lhs,
+                rhs,
                 ..
-            } => self.expr_has_definite_oob_index(env, lhs),
+            } => {
+                if self.expr_has_definite_oob_index(env, lhs) {
+                    return true;
+                }
+                if !env.unreachable {
+                    let mut f_env = env.clone();
+                    f_env.refine_cond(lhs, false, &self.consts);
+                    if f_env.unreachable {
+                        let mut t_env = env.clone();
+                        t_env.refine_cond(lhs, true, &self.consts);
+                        return self.expr_has_definite_oob_index(&t_env, rhs);
+                    }
+                }
+                false
+            }
+            Expr::Bin {
+                op: BinOp::Or,
+                lhs,
+                rhs,
+                ..
+            } => {
+                if self.expr_has_definite_oob_index(env, lhs) {
+                    return true;
+                }
+                if !env.unreachable {
+                    let mut t_env = env.clone();
+                    t_env.refine_cond(lhs, true, &self.consts);
+                    if t_env.unreachable {
+                        let mut f_env = env.clone();
+                        f_env.refine_cond(lhs, false, &self.consts);
+                        return self.expr_has_definite_oob_index(&f_env, rhs);
+                    }
+                }
+                false
+            }
             Expr::Bin { lhs, rhs, .. } => {
                 self.expr_has_definite_oob_index(env, lhs)
                     || self.expr_has_definite_oob_index(env, rhs)
@@ -1934,6 +1969,13 @@ impl<'a> Analyzer<'a> {
                             self.rebind_mutated_prefix(&mut refined, m);
                         }
                         let _ = self.eval_expr(&mut refined, rhs);
+                        if lhs_muts.is_empty() && refined.definite_trap && !env.unreachable {
+                            let mut f_env = env.clone();
+                            f_env.refine_cond(lhs, false, &self.consts);
+                            if f_env.unreachable {
+                                env.definite_trap = true;
+                            }
+                        }
                         let mut rhs_muts = BTreeSet::new();
                         collect_expr_mutated(rhs, &self.mut_ref_env, &mut rhs_muts);
                         for m in &rhs_muts {
@@ -1951,6 +1993,13 @@ impl<'a> Analyzer<'a> {
                             self.rebind_mutated_prefix(&mut refined, m);
                         }
                         let _ = self.eval_expr(&mut refined, rhs);
+                        if lhs_muts.is_empty() && refined.definite_trap && !env.unreachable {
+                            let mut t_env = env.clone();
+                            t_env.refine_cond(lhs, true, &self.consts);
+                            if t_env.unreachable {
+                                env.definite_trap = true;
+                            }
+                        }
                         let mut rhs_muts = BTreeSet::new();
                         collect_expr_mutated(rhs, &self.mut_ref_env, &mut rhs_muts);
                         for m in &rhs_muts {
