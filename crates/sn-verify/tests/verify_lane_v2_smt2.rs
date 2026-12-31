@@ -1077,3 +1077,49 @@ pub fn bad_shl_ens(x: U8, s: U8) -> U8 ! {} ensures ((x << s) == 0) || (s < 8) {
     );
     Ok(())
 }
+
+#[test]
+fn smt2_index_field_and_handle_emit_bounds_and_subexpr_trap_guards() -> Result<(), String> {
+    let src = "\
+pub struct BoxU8 {
+    x: U8,
+}
+
+pub fn bad_idx_ovf_ens(a: [U8; 4], x: U8) -> U8 ! {} requires (x == 0) || (x == 255) ensures (a[x + 1] == 0) || true {
+    0
+}
+
+pub fn bad_field_idx_ovf_ens(s: [BoxU8; 4], x: U8) -> U8 ! {} requires (x == 0) || (x == 255) ensures (s[x + 1].x == 0) || true {
+    0
+}
+";
+    let report = emit_source_smt2(
+        "index_field_guards.sn",
+        src,
+        TargetProfile::default(),
+        false,
+    )
+    .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in ["bad_idx_ovf_ens", "bad_field_idx_ovf_ens"] {
+        let obl = report
+            .obligations
+            .iter()
+            .find(|o| o.fn_name == name && o.kind == ObligationKind::Ensures)
+            .ok_or_else(|| format!("missing {name} Ensures"))?;
+        assert_valid_smt2(&obl.script);
+        assert!(
+            obl.script.contains("(assert (not (and ")
+                && obl.script.contains("(bvuge (bvadd ")
+                && obl.script.contains("(bvult "),
+            "{name} must conjoin both overflow and bounds guards inside (not (and ...)):\n{}",
+            obl.script
+        );
+        assert!(
+            !obl.script.contains("; No-overflow trap guards"),
+            "{name} must not emit ensures trap guard as body guard:\n{}",
+            obl.script
+        );
+    }
+    Ok(())
+}

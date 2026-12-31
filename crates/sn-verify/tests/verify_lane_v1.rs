@@ -2283,8 +2283,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.47");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.44");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.48");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.45");
 
     let src = "\
 @trusted_extern
@@ -6797,6 +6797,87 @@ pub fn ok_and_add_safe(x: U8) -> U8 ! {} requires x == 0 && (x + 1) > 0 ensures 
     }
 
     for name in ["ok_disj_div", "ok_and_div_safe", "ok_and_add_safe"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(f.verdict, VerifyVerdict::Proved, "{name}: {f:#?}");
+        assert!(!f.vacuous, "expected vacuous=false for {name}: {f:#?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn v1_index_field_and_method_trapping_requires_and_ensures_soundness() -> Result<(), String> {
+    let src = "\
+pub struct BoxU8 {
+    x: U8,
+}
+
+pub fn vac_idx_oob(a: [U8; 4], i: U8) -> U8 ! {} requires i == 4 requires a[i] == 0 ensures result == 0 {
+    0
+}
+
+pub fn vac_idx_oob_and(a: [U8; 4], i: U8) -> U8 ! {} requires i == 4 && a[i] == 0 ensures result == 0 {
+    0
+}
+
+pub fn vac_idx_ovf(a: [U8; 4], x: U8) -> U8 ! {} requires x == 255 requires a[x + 1] == 0 ensures result == 0 {
+    0
+}
+
+pub fn vac_field_idx_oob(s: [BoxU8; 4], i: U8) -> U8 ! {} requires i == 4 requires s[i].x == 0 ensures result == 0 {
+    0
+}
+
+pub fn body_handle_idx_ovf_if(hs: [Handle<U64>; 4], x: U8) -> U8 ! {} requires x == 255 ensures result == 1 {
+    if hs[x + 1].index() == 0 {
+        return 1
+    }
+    1
+}
+
+pub fn bad_field_idx_ovf_ens(s: [BoxU8; 4], x: U8) -> U8 ! {} requires (x == 0) || (x == 255) ensures (s[x + 1].x == 0) || true {
+    0
+}
+
+pub fn bad_arr_idx_ovf_ens(a: [U8; 4], x: U8) -> U8 ! {} requires (x == 0) || (x == 255) ensures (a[x + 1] == 0) || true {
+    0
+}
+
+pub fn ok_disj_req_idx(a: [U8; 4], i: U8) -> U8 ! {} requires (i == 4) || (a[i] == 0) ensures result == 0 {
+    0
+}
+
+pub fn ok_and_req_idx(a: [U8; 4], i: U8) -> U8 ! {} requires i < 4 && a[i] == 0 ensures result == 0 {
+    0
+}
+
+pub fn ok_guarded_idx_ens(a: [U8; 4], i: U8) -> U8 ! {} requires i < 4 ensures (a[i] == 0) || true {
+    0
+}
+";
+    let rep = verify_source("v1_index_traps.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "vac_idx_oob",
+        "vac_idx_oob_and",
+        "vac_idx_ovf",
+        "vac_field_idx_oob",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(f.verdict, VerifyVerdict::Unknown, "{name}: {f:#?}");
+        assert!(f.vacuous, "expected vacuous=true for {name}: {f:#?}");
+    }
+
+    for name in [
+        "bad_arr_idx_ovf_ens",
+        "bad_field_idx_ovf_ens",
+        "body_handle_idx_ovf_if",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(f.verdict, VerifyVerdict::Unknown, "{name}: {f:#?}");
+    }
+
+    for name in ["ok_disj_req_idx", "ok_and_req_idx", "ok_guarded_idx_ens"] {
         let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
         assert_eq!(f.verdict, VerifyVerdict::Proved, "{name}: {f:#?}");
         assert!(!f.vacuous, "expected vacuous=false for {name}: {f:#?}");

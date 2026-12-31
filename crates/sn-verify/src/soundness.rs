@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BATCH_SIZE: usize = 500;
-const CASE_KIND_COUNT: usize = 160;
+const CASE_KIND_COUNT: usize = 163;
 
 const PRELUDE_FN_COUNT: usize = 29;
 const PRELUDE: &str = "\
@@ -544,6 +544,9 @@ enum CaseKind {
     SafeEnsuresGuardedAdd,
     BuggyV2RequiresDivZeroVacuous,
     BuggyV2RequiresShiftOobVacuous,
+    BuggyEnsuresIndexOvfAdd,
+    BuggyV2RequiresIndexOobVacuous,
+    SafeEnsuresDisjIndexGuarded,
 }
 
 impl CaseKind {
@@ -604,6 +607,8 @@ impl CaseKind {
                 | Self::BuggyV2BitwiseVacuousRequiresDiv
                 | Self::BuggyV2RequiresDivZeroVacuous
                 | Self::BuggyV2RequiresShiftOobVacuous
+                | Self::BuggyEnsuresIndexOvfAdd
+                | Self::BuggyV2RequiresIndexOobVacuous
                 | Self::BuggySignedShlU64EqDiv
                 | Self::BuggySignedShrArithmeticBranchDiv
                 | Self::BuggyCondMutContradictionDiv
@@ -1472,7 +1477,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::BuggyV2BitwiseVacuousRequiresDiv,
             ),
         },
-        _ => match (idx / 16) % 40 {
+        _ => match (idx / 16) % 43 {
             0 => (
                 format!(
                     "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i <= {arr_len} {{\n    let a: [U64; {arr_len}] = [0; {arr_len}]\n    a[i]\n}}\n"
@@ -1707,6 +1712,24 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggyV2RequiresShiftOobVacuous,
             ),
+            39 => (
+                format!(
+                    "pub fn {fn_name}(a: [U8; 4], x: U8) -> U8 ! {{}} requires (x == 0) || (x == 255) ensures (a[x + 1] == 0) || true {{\n    0\n}}\n"
+                ),
+                CaseKind::BuggyEnsuresIndexOvfAdd,
+            ),
+            40 => (
+                format!(
+                    "pub fn {fn_name}(a: [U8; 4], i: U8) -> U8 ! {{}} requires (i & 255) == 4 requires a[i] == 0 ensures result == 0 {{\n    0\n}}\n"
+                ),
+                CaseKind::BuggyV2RequiresIndexOobVacuous,
+            ),
+            41 => (
+                format!(
+                    "pub fn {fn_name}(a: [U8; 4], i: U8) -> U8 ! {{}} requires i < 4 ensures (a[i] == 0) || true {{\n    0\n}}\n"
+                ),
+                CaseKind::SafeEnsuresDisjIndexGuarded,
+            ),
             _ => (
                 format!(
                     "pub fn {fn_name}(a: U8) -> U64 ! {{}} {{\n    let m = a / 2\n    m << 8\n}}\n"
@@ -1804,6 +1827,11 @@ fn append_driver_call(drv: &mut String, idx: usize, name: &str, kind: CaseKind) 
         CaseKind::SafeEnsuresGuardedAdd => {
             drv.push_str(&format!(
                 "    sink ^= (uint64_t)sn_{name}(0u);\n    sink ^= (uint64_t)sn_{name}(254u);\n"
+            ));
+        }
+        CaseKind::SafeEnsuresDisjIndexGuarded => {
+            drv.push_str(&format!(
+                "    {{\n        srx_arr_u8_4_t arr_{idx} = {{{{0u, 1u, 2u, 3u}}}};\n        sink ^= (uint64_t)sn_{name}(arr_{idx}, 0u);\n        sink ^= (uint64_t)sn_{name}(arr_{idx}, 3u);\n    }}\n"
             ));
         }
         _ => {}
@@ -1926,6 +1954,7 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
                             CaseKind::BuggyV2BitwiseVacuousRequiresDiv
                                 | CaseKind::BuggyV2RequiresDivZeroVacuous
                                 | CaseKind::BuggyV2RequiresShiftOobVacuous
+                                | CaseKind::BuggyV2RequiresIndexOobVacuous
                                 | CaseKind::BuggyIfBothTrapEnsures
                                 | CaseKind::BuggyMatchBothTrapEnsures
                         )
@@ -1983,6 +2012,7 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
                         CaseKind::BuggyV2BitwiseVacuousRequiresDiv
                             | CaseKind::BuggyV2RequiresDivZeroVacuous
                             | CaseKind::BuggyV2RequiresShiftOobVacuous
+                            | CaseKind::BuggyV2RequiresIndexOobVacuous
                     ) {
                         let v2_cfg = VerifyConfig {
                             lane: VerifyLane::V2,
@@ -2171,7 +2201,7 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
     }
 
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    debug_assert_eq!(CASE_KIND_COUNT, 160);
+    debug_assert_eq!(CASE_KIND_COUNT, 163);
     Ok(SoundnessReport {
         total_programs: config.count,
         proved_programs: total_proved,

@@ -4620,3 +4620,93 @@ pub fn ok_and_req_div(x: U8) -> U8 ! {} requires (x != 0) && ((10 / x) == 2) ens
     }
     Ok(())
 }
+
+#[test]
+fn v2_live_index_field_and_handle_trap_guards_soundness() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let src = "\
+pub struct BoxU8 {
+    x: U8,
+}
+
+pub fn vac_idx_oob_bw(a: [U8; 4], i: U8) -> U8 ! {} requires (i & 255) == 4 requires a[i] == 0 ensures result == 0 {
+    0
+}
+
+pub fn vac_idx_ovf_bw(a: [U8; 4], x: U8) -> U8 ! {} requires (x & 255) == 255 requires a[x + 1] == 0 ensures result == 0 {
+    0
+}
+
+pub fn vac_field_idx_oob_bw(s: [BoxU8; 4], i: U8) -> U8 ! {} requires (i & 255) == 4 requires s[i].x == 0 ensures result == 0 {
+    0
+}
+
+pub fn bad_idx_ovf_ens(a: [U8; 4], x: U8) -> U8 ! {} requires (x == 0) || (x == 255) ensures (a[x + 1] == 0) || true {
+    0
+}
+
+pub fn bad_field_idx_ovf_ens(s: [BoxU8; 4], x: U8) -> U8 ! {} requires (x == 0) || (x == 255) ensures (s[x + 1].x == 0) || true {
+    0
+}
+
+pub fn body_handle_idx_ovf_if(hs: [Handle<U64>; 4], x: U8) -> U8 ! {} requires (x & 255) == 255 ensures result == 1 {
+    if hs[x + 1].index() == 0 {
+        return 1
+    }
+    1
+}
+
+pub fn ok_disj_idx_ens(a: [U8; 4], i: U8) -> U8 ! {} ensures (i >= 4) || ((a[i] == 0) || true) {
+    0
+}
+
+pub fn ok_req_guarded_idx_ens(a: [U8; 4], i: U8) -> U8 ! {} requires i < 4 ensures (a[i] == 0) || true {
+    0
+}
+
+pub fn ok_req_disj_idx(a: [U8; 4], i: U8) -> U8 ! {} requires (i == 4) || (a[i] == 0) ensures result == 0 {
+    0
+}
+";
+    let rep = verify_source("v2_index_traps.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+
+    for name in ["vac_idx_oob_bw", "vac_idx_ovf_bw", "vac_field_idx_oob_bw"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(f.verdict, VerifyVerdict::Unknown, "{name}: {f:#?}");
+        assert!(f.vacuous, "expected vacuous=true for {name}: {f:#?}");
+    }
+
+    for name in [
+        "bad_idx_ovf_ens",
+        "bad_field_idx_ovf_ens",
+        "body_handle_idx_ovf_if",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected V2 not Proved for {name}, got {f:#?}"
+        );
+    }
+
+    for name in [
+        "ok_disj_idx_ens",
+        "ok_req_guarded_idx_ens",
+        "ok_req_disj_idx",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected V2 Proved for {name}, got {f:#?}"
+        );
+    }
+    Ok(())
+}

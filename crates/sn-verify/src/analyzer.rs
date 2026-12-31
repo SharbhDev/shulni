@@ -230,7 +230,9 @@ impl<'a> Analyzer<'a> {
             self.refine_plain_requires_expr(env, rhs, trap_marks_unreachable);
             return;
         }
-        if env.eval_interval_checked(expr, &self.consts).2 {
+        if env.eval_interval_checked(expr, &self.consts).2
+            || self.expr_has_definite_oob_index(env, expr)
+        {
             if trap_marks_unreachable {
                 env.unreachable = true;
                 return;
@@ -238,6 +240,54 @@ impl<'a> Analyzer<'a> {
             env.definite_trap = true;
         }
         env.refine_cond(expr, true, &self.consts);
+    }
+
+    fn expr_has_definite_oob_index(&self, env: &RelEnv, expr: &Expr) -> bool {
+        match expr {
+            Expr::Index { target, index, .. } => {
+                if self.expr_has_definite_oob_index(env, target)
+                    || self.expr_has_definite_oob_index(env, index)
+                {
+                    return true;
+                }
+                let len = self
+                    .resolve_ty(target)
+                    .or_else(|| self.infer_expr_ty(target))
+                    .and_then(|t| match unwrap_ref_ty(&t) {
+                        IrTy::Array(_, n) => Some(*n),
+                        _ => None,
+                    });
+                if let Some(n) = len {
+                    let (iv, _, traps) = env.eval_interval_checked(index, &self.consts);
+                    let n_i = i128::try_from(n).unwrap_or(i128::MAX / 4);
+                    return traps || (!iv.is_empty() && (iv.hi < 0 || iv.lo >= n_i));
+                }
+                false
+            }
+            Expr::Field { target, .. }
+            | Expr::Borrow { target, .. }
+            | Expr::Unary { expr: target, .. }
+            | Expr::Try(target, _) => self.expr_has_definite_oob_index(env, target),
+            Expr::Bin {
+                op: BinOp::And | BinOp::Or,
+                lhs,
+                ..
+            } => self.expr_has_definite_oob_index(env, lhs),
+            Expr::Bin { lhs, rhs, .. } => {
+                self.expr_has_definite_oob_index(env, lhs)
+                    || self.expr_has_definite_oob_index(env, rhs)
+            }
+            Expr::Call { args, .. } => args
+                .iter()
+                .any(|a| self.expr_has_definite_oob_index(env, a)),
+            Expr::MethodCall { receiver, args, .. } => {
+                self.expr_has_definite_oob_index(env, receiver)
+                    || args
+                        .iter()
+                        .any(|a| self.expr_has_definite_oob_index(env, a))
+            }
+            _ => false,
+        }
     }
 
     fn eval_requires_contracts(&mut self, mut env: RelEnv) -> RelEnv {

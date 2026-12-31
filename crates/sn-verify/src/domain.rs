@@ -936,7 +936,7 @@ impl RelEnv {
                     )
                 }
             }
-            Expr::Field { .. } => {
+            Expr::Field { target, .. } => {
                 if let Some(path) = expr_to_path(expr) {
                     (
                         self.interval_of(&path),
@@ -944,8 +944,19 @@ impl RelEnv {
                         false,
                     )
                 } else {
-                    (Interval::top(), None, false)
+                    let (_, _, t_traps) = self.eval_interval_checked(target, consts);
+                    (Interval::top(), None, t_traps)
                 }
+            }
+            Expr::Index { target, index, .. } => {
+                let (_, _, t_traps) = self.eval_interval_checked(target, consts);
+                let (_, _, i_traps) = self.eval_interval_checked(index, consts);
+                (Interval::top(), None, t_traps || i_traps)
+            }
+            Expr::MethodCall { receiver, args, .. } => {
+                let r_traps = self.eval_interval_checked(receiver, consts).2;
+                let a_traps = args.iter().any(|a| self.eval_interval_checked(a, consts).2);
+                (Interval::top(), None, r_traps || a_traps)
             }
             Expr::Unary {
                 op, expr: inner, ..
@@ -1998,6 +2009,12 @@ impl RelEnv {
                         .any(|a| self.expr_may_trap_inner(a, consts, allow_checked_index));
                 }
                 false
+            }
+            Expr::MethodCall { receiver, args, .. } => {
+                self.expr_may_trap_inner(receiver, consts, allow_checked_index)
+                    || args
+                        .iter()
+                        .any(|a| self.expr_may_trap_inner(a, consts, allow_checked_index))
             }
             _ => false,
         }

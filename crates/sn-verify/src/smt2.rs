@@ -928,7 +928,7 @@ impl<'a> SmtEmitter<'a> {
                     None
                 }
             }
-            Expr::Field { .. } => {
+            Expr::Field { target, .. } => {
                 if let Some(p) = expr_to_path(expr) {
                     let (sym, sort) = ctx.ssa.get(&p)?;
                     return Some(EncTerm {
@@ -938,6 +938,9 @@ impl<'a> SmtEmitter<'a> {
                     });
                 }
                 if self.expr_has_mutation(expr) {
+                    return None;
+                }
+                if !self.collect_non_scalar_trap_guards(ctx, target) {
                     return None;
                 }
                 let ty = self.resolve_expr_ty(ctx, expr)?;
@@ -977,6 +980,9 @@ impl<'a> SmtEmitter<'a> {
                 if self.expr_has_mutation(receiver) {
                     return None;
                 }
+                if !self.collect_non_scalar_trap_guards(ctx, receiver) {
+                    return None;
+                }
                 let u32_sort = SmtSort::Bv {
                     bits: 32,
                     signed: false,
@@ -993,9 +999,16 @@ impl<'a> SmtEmitter<'a> {
                     return None;
                 }
                 let tgt = self.resolve_expr_ty(ctx, target)?;
-                let IrTy::Array(elem, _) = unwrap_ref_ty(&tgt) else {
+                let IrTy::Array(elem, len) = unwrap_ref_ty(&tgt) else {
                     return None;
                 };
+                if !self.collect_non_scalar_trap_guards(ctx, target) {
+                    return None;
+                }
+                let idx_t = self.encode_expr(ctx, index)?;
+                if let Some(guard) = bv_bounds_no_trap_guard(&idx_t, *len) {
+                    ctx.push_trap_guard(guard);
+                }
                 let sort = SmtSort::from_ir_ty(elem)?;
                 let sym = ctx.fresh_anon("arr_elem", sort);
                 Some(EncTerm {
@@ -1579,6 +1592,40 @@ impl<'a> SmtEmitter<'a> {
         }
     }
 
+    fn collect_non_scalar_trap_guards(&self, ctx: &mut FnCtx, expr: &Expr) -> bool {
+        match expr {
+            Expr::Ident(_, _) | Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) => true,
+            Expr::Borrow { target, .. } | Expr::Field { target, .. } => {
+                self.collect_non_scalar_trap_guards(ctx, target)
+            }
+            Expr::Index { target, index, .. } => {
+                if self.expr_has_mutation(target)
+                    || self.expr_has_mutation(index)
+                    || !self.collect_non_scalar_trap_guards(ctx, target)
+                {
+                    return false;
+                }
+                let Some(len) =
+                    self.resolve_expr_ty(ctx, target)
+                        .and_then(|t| match unwrap_ref_ty(&t) {
+                            IrTy::Array(_, n) => Some(*n),
+                            _ => None,
+                        })
+                else {
+                    return false;
+                };
+                let Some(idx_t) = self.encode_expr(ctx, index) else {
+                    return false;
+                };
+                if let Some(guard) = bv_bounds_no_trap_guard(&idx_t, len) {
+                    ctx.push_trap_guard(guard);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn walk_expr(&mut self, ctx: &mut FnCtx, expr: &Expr) {
         match expr {
             Expr::Index {
@@ -1595,6 +1642,13 @@ impl<'a> SmtEmitter<'a> {
                         _ => None,
                     });
                 self.emit_bounds(ctx, len, index, span.line, span.col);
+                if !self.expr_has_mutation(index)
+                    && let Some(n) = len
+                    && let Some(idx_t) = self.encode_expr(ctx, index)
+                    && let Some(guard) = bv_bounds_no_trap_guard(&idx_t, n)
+                {
+                    ctx.push_trap_guard(guard);
+                }
             }
             Expr::Bin { op, lhs, rhs, span } => {
                 self.walk_expr(ctx, lhs);
@@ -2822,6 +2876,35 @@ fn bv_shift_no_trap_guard(lhs_bits: u32, rt: &EncTerm) -> Option<String> {
     } else {
         format!("(bvult {} {width_bv})", rt.expr)
     })
+}
+
+/// Exact `QF_BV` no-trap predicate for array bounds checks.
+fn bv_bounds_no_trap_guard(idx_t: &EncTerm, len: usize) -> Option<String> {
+    let SmtSort::Bv { bits, signed } = idx_t.sort else {
+        return None;
+    };
+    if bits == 0 || bits > 64 {
+        return None;
+    }
+    let len_u128 = u128::try_from(len).unwrap_or(u128::MAX);
+    if signed {
+        let signed_max = 1u128 << (bits - 1);
+        let zero = bv_lit_i128(0, bits);
+        if len_u128 >= signed_max {
+            Some(format!("(bvsge {} {zero})", idx_t.expr))
+        } else {
+            let len_bv = bv_lit_u128(len_u128, bits);
+            Some(format!(
+                "(and (bvsge {} {zero}) (bvslt {} {len_bv}))",
+                idx_t.expr, idx_t.expr
+            ))
+        }
+    } else if bits < 128 && len_u128 >= (1u128 << bits) {
+        None
+    } else {
+        let len_bv = bv_lit_u128(len_u128, bits);
+        Some(format!("(bvult {} {len_bv})", idx_t.expr))
+    }
 }
 
 /// Exact `QF_BV` no-overflow predicate for trapping `+`, `-`, and `*`.
