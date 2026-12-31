@@ -149,9 +149,9 @@ impl<'a> LineIndex<'a> {
         let start_col = self.column(start_line, start);
         let end_col = self.column(end_line, end);
         (
-            u32::try_from(start_line).unwrap_or(0),
+            u32::try_from(start_line).unwrap_or(u32::MAX),
             start_col,
-            u32::try_from(end_line).unwrap_or(0),
+            u32::try_from(end_line).unwrap_or(u32::MAX),
             end_col.max(start_col),
         )
     }

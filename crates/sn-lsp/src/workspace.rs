@@ -263,16 +263,7 @@ fn collect_pkg_recursive(
             }
             candidate
         } else {
-            if dep.path.trim().is_empty()
-                || dep.path.contains('\\')
-                || dep.path.contains(':')
-                || dep.path.starts_with('/')
-                || Path::new(&dep.path).is_absolute()
-                || dep
-                    .path
-                    .chars()
-                    .any(|c| c.is_control() || crate::scrub::is_disallowed_invisible(c))
-            {
+            if !manifest_local::is_safe_relative_dep_path(&dep.path) {
                 continue;
             }
             let dep_dir = root_dir.join(&dep.path);
