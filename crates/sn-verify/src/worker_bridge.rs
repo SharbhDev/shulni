@@ -80,9 +80,62 @@ fn is_bad_path_char(ch: char) -> bool {
     ch.is_control() || is_disallowed_invisible(ch)
 }
 
+fn is_windows_reserved_device_name(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg).trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
+            | "COM0"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT0"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+pub(crate) fn has_unsafe_path_segment(path: &Path) -> bool {
+    for comp in path.components() {
+        if let std::path::Component::Normal(os) = comp
+            && let Some(seg) = os.to_str()
+            && (seg.contains(':')
+                || seg.starts_with(' ')
+                || seg.ends_with(' ')
+                || seg.ends_with('.')
+                || seg
+                    .chars()
+                    .any(|c| matches!(c, '<' | '>' | '|' | '?' | '*' | '"'))
+                || is_windows_reserved_device_name(seg))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn validate_wire_path(raw: &str, label: &str) -> Result<PathBuf, String> {
-    if raw.trim().is_empty() {
-        return Err(format!("empty {label}"));
+    if raw.trim().is_empty() || raw != raw.trim() {
+        return Err(format!("empty or untrimmed {label}"));
     }
     if raw.len() > MAX_WORKER_PATH_BYTES {
         return Err(format!(
@@ -94,7 +147,13 @@ fn validate_wire_path(raw: &str, label: &str) -> Result<PathBuf, String> {
             "{label} must not contain control or invisible characters"
         ));
     }
-    Ok(PathBuf::from(raw))
+    let path = PathBuf::from(raw);
+    if has_unsafe_path_segment(&path) {
+        return Err(format!(
+            "{label} contains an unsafe Windows device name, wildcard, ADS colon, or trailing dot/space"
+        ));
+    }
+    Ok(path)
 }
 
 fn encode_opt_path(out: &mut String, key: &str, path: &Option<PathBuf>) {
@@ -183,6 +242,9 @@ fn lane_from_wire(raw: &str) -> Result<VerifyLane, String> {
 
 /// Writes one `Content-Length`-framed UTF-8 JSON message.
 pub fn write_framed_message<W: Write>(writer: &mut W, payload: &str) -> Result<(), String> {
+    if payload.is_empty() {
+        return Err("worker frame payload must not be empty".to_owned());
+    }
     if payload.len() > MAX_FRAME_BYTES {
         return Err(format!(
             "worker frame exceeds maximum size ({MAX_FRAME_BYTES} bytes)"
@@ -858,5 +920,31 @@ mod tests {
             normalize_exec_path(PathBuf::from("/usr/bin/worker")),
             PathBuf::from("/usr/bin/worker")
         );
+    }
+
+    #[test]
+    fn write_framed_message_rejects_empty_payload_and_wire_path_rejects_unsafe_segments() {
+        let mut out = Vec::new();
+        assert!(write_framed_message(&mut out, "").is_err());
+
+        assert!(validate_wire_path("crates/demo/src/lib.sn", "path").is_ok());
+        for bad in [
+            " leading.sn",
+            "trailing.sn ",
+            "dir/CON.sn",
+            "dir/NUL",
+            "dir/COM0.sn",
+            "dir/CONIN$",
+            "dir/file*.sn",
+            "dir/file?.sn",
+            "dir/file|a.sn",
+            "dir/file.sn.",
+            "dir/ads:stream.sn",
+        ] {
+            assert!(
+                validate_wire_path(bad, "path").is_err(),
+                "expected validate_wire_path rejection for {bad:?}"
+            );
+        }
     }
 }
