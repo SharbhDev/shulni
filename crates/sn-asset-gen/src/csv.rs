@@ -199,10 +199,7 @@ fn parse_unquoted_field(
 }
 
 fn parse_col_type(raw: &str, path: &str) -> Result<ColType, Diagnostic> {
-    if crate::security::strip_terminal_escapes(raw)
-        .to_ascii_lowercase()
-        .contains("secret")
-    {
+    if crate::security::contains_secret_type_token(raw) {
         return Err(Diagnostic::secret_leak(
             path,
             "Secret<T> columns are forbidden in static CSV assets (SN-INV-01).",
@@ -246,7 +243,7 @@ fn parse_header_row(row: &[CsvField], path: &str) -> Result<Vec<CsvCol>, Diagnos
     let mut seen = BTreeSet::new();
     let mut cols = Vec::with_capacity(row.len());
     for field in row {
-        if field.value.contains("Secret") {
+        if crate::security::contains_secret_type_token(&field.value) {
             return Err(Diagnostic::secret_leak(
                 path,
                 "Secret<T> columns are forbidden in static CSV assets (SN-INV-01).",
@@ -617,5 +614,23 @@ mod tests {
             );
         }
         assert!(lower_csv(&spec(256), b"id:U32,delta:I64\n0,0\n").is_ok());
+    }
+
+    #[test]
+    fn rejects_bare_esc_csi_split_and_lowercase_secret_columns_as_secret_leak() {
+        for raw_ty in [
+            "Sec\x1bret<U32>",
+            "Sec\x1b[ret<U32>",
+            "Sec\u{009B}ret<U32>",
+            "secret<U32>",
+        ] {
+            assert_eq!(
+                parse_col_type(raw_ty, "assets/routes.csv")
+                    .err()
+                    .map(|d| d.code),
+                Some(DiagCode::AssetSecretLeak),
+                "expected AssetSecretLeak for {raw_ty:?}"
+            );
+        }
     }
 }

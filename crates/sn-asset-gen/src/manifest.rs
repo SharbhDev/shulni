@@ -269,6 +269,12 @@ fn is_under_src_gen(rel: &str) -> bool {
 }
 
 pub fn parse_manifest(src: &str, path_label: &str) -> Result<AssetsManifest, Diagnostic> {
+    if src.len() > MAX_MANIFEST_BYTES {
+        return Err(Diagnostic::rodata_cap(
+            path_label,
+            format!("Manifest exceeds {MAX_MANIFEST_BYTES} byte limit."),
+        ));
+    }
     let text = src.strip_prefix('\u{FEFF}').map_or(src, |_| "");
     if text.is_empty() && src.starts_with('\u{FEFF}') {
         return Err(Diagnostic::invalid_spec(
@@ -698,5 +704,10 @@ max_rodata_bytes = 1024
                 "expected rejection for case-aliased src {case_src:?}"
             );
         }
+        let oversized = "#".repeat(MAX_MANIFEST_BYTES + 1);
+        assert_eq!(
+            parse_manifest(&oversized, "m").err().map(|d| d.code),
+            Some(DiagCode::AssetRodataCap)
+        );
     }
 }
