@@ -401,9 +401,14 @@ fn find_ignore_ascii_case(haystack: &str, needle: &str) -> Option<usize> {
     None
 }
 
-fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+fn skip_csi_sequence_inner(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    preserve_prefix_chars: bool,
+) {
+    let mut had_params_or_interm = false;
     while let Some(&c) = chars.peek() {
         if ('0'..='?').contains(&c) {
+            had_params_or_interm = true;
             let _ = chars.next();
         } else {
             break;
@@ -411,12 +416,14 @@ fn skip_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
     }
     while let Some(&c) = chars.peek() {
         if ('!'..='/').contains(&c) {
+            had_params_or_interm = true;
             let _ = chars.next();
         } else {
             break;
         }
     }
-    if let Some(&c) = chars.peek()
+    if (!preserve_prefix_chars || had_params_or_interm)
+        && let Some(&c) = chars.peek()
         && ('@'..='~').contains(&c)
     {
         let _ = chars.next();
@@ -435,7 +442,7 @@ fn skip_st_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, allow_
     }
 }
 
-fn strip_terminal_escapes(raw: &str) -> String {
+fn strip_terminal_escapes_inner(raw: &str, preserve_prefix_chars: bool) -> String {
     let mut cleaned = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     while let Some(c) = chars.next() {
@@ -443,7 +450,7 @@ fn strip_terminal_escapes(raw: &str) -> String {
             '\x1b' => match chars.peek().copied() {
                 Some('[') => {
                     let _ = chars.next();
-                    skip_csi_sequence(&mut chars);
+                    skip_csi_sequence_inner(&mut chars, preserve_prefix_chars);
                 }
                 Some(']') => {
                     let _ = chars.next();
@@ -467,13 +474,13 @@ fn strip_terminal_escapes(raw: &str) -> String {
                         let _ = chars.next();
                     }
                 }
-                Some('0'..='~') => {
+                Some('0'..='~') if !preserve_prefix_chars => {
                     let _ = chars.next();
                 }
                 _ => {}
             },
             '\u{009B}' => {
-                skip_csi_sequence(&mut chars);
+                skip_csi_sequence_inner(&mut chars, preserve_prefix_chars);
             }
             '\u{009D}' => {
                 skip_st_sequence(&mut chars, true);
@@ -487,6 +494,10 @@ fn strip_terminal_escapes(raw: &str) -> String {
         }
     }
     cleaned
+}
+
+fn strip_terminal_escapes(raw: &str) -> String {
+    strip_terminal_escapes_inner(raw, false)
 }
 
 fn is_bearer_word_boundary(raw: &str, cursor: usize) -> bool {
@@ -514,6 +525,24 @@ fn match_secret_prefix(rest: &str, allow_bearer: bool) -> Option<(&'static str, 
         .filter(|prefix| *prefix != "Bearer ")
         .find(|prefix| starts_with_ignore_ascii_case(rest, prefix))
         .map(|prefix| (prefix, prefix.len()))
+}
+
+fn push_plain_stripped(out: &mut String, chunk: &str) {
+    let strict = strip_terminal_escapes(chunk);
+    if chunk.contains('\x1b') || chunk.contains('\u{009B}') {
+        let soft = strip_terminal_escapes_inner(chunk, true);
+        let strict_hits = redact_secrets_impl(&strict, false)
+            .matches(REDACTED_TAG)
+            .count();
+        let soft_hits = redact_secrets_impl(&soft, false)
+            .matches(REDACTED_TAG)
+            .count();
+        if soft_hits > strict_hits {
+            out.push_str(&soft);
+            return;
+        }
+    }
+    out.push_str(&strict);
 }
 
 fn redact_secrets_impl(input: &str, strip_plain: bool) -> String {
@@ -576,7 +605,7 @@ fn redact_secrets_impl(input: &str, strip_plain: bool) -> String {
                     };
                     pos += c.len_utf8();
                 }
-                redacted.push_str(&strip_terminal_escapes(&rest[..next_secret]));
+                push_plain_stripped(&mut redacted, &rest[..next_secret]);
                 cursor += next_secret;
             } else {
                 redacted.push(ch);
@@ -1123,5 +1152,19 @@ mod tests {
                 "failed to redact {sample:?}: {out:?}"
             );
         }
+        for sample in [
+            "sk\x1b[31m_\x1blive_bare_esc_canary",
+            "sk\x1b[31m_\x1b[live_bare_csi_canary",
+            "sk\x1b[31m_\u{009B}live_c1_csi_canary",
+            "-----be\x1b[31mg\x1bin private key-----pem_canary",
+            "SRX-PQC-\x1b[31m\x1bSK1:bare_esc_canary",
+        ] {
+            let out = sanitize_terminal_text(sample);
+            assert!(
+                !out.contains("canary") && out.contains("[REDACTED:K-INV-12]"),
+                "failed to redact bare ESC/CSI split {sample:?}: {out:?}"
+            );
+        }
+        assert_eq!(strip_terminal_escapes("\x1b[31mclean\x1b[0m"), "clean");
     }
 }
