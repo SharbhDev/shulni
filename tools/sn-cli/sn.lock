@@ -42,7 +42,7 @@ imports = ["sn_base::crypto"]
 [[module]]
 name = "sn_sys::reactor"
 path = "sn_sys/src/reactor.sn"
-sha256 = "ce012846b423172def58d050fceba6f2d72051750b6b903368c0912dab0ba927"
+sha256 = "de8c0ac1161b325175a0ab4c548fcc72cc8e4872192b9deb6802459c79b90873"
 imports = ["sn_base::lease"]
 
 [[module]]

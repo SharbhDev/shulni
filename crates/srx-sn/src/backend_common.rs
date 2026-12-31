@@ -820,10 +820,12 @@ pub(crate) fn int_range_fits_float(lo: i128, hi: i128, to: &IrTy) -> bool {
     lo >= -limit && hi <= limit
 }
 
-/// Returns `true` when `e` holds only integer literals and integer operators.
+/// Returns `true` when `e` holds only integer literals and integer operators,
+/// also through an `if` or `match` whose values are all literal-only.
 /// Such a value has no declared type, so it takes the type of the other operand.
 pub(crate) fn is_int_literal_expr(e: &Expr) -> bool {
     use crate::frontend::{BinOp, UnOp};
+    let tail = |b: &[Stmt]| matches!(b.last(), Some(Stmt::Expr(t)) if is_int_literal_expr(t));
     match e {
         Expr::Int(..) => true,
         Expr::Unary {
@@ -847,24 +849,15 @@ pub(crate) fn is_int_literal_expr(e: &Expr) -> bool {
             ) && is_int_literal_expr(lhs)
                 && is_int_literal_expr(rhs)
         }
-        _ => false,
-    }
-}
-
-/// Returns `true` when an `if` or `match` arm value comes only from integer
-/// literals, also through a nested `if` or `match` (an `else if` chain).
-pub(crate) fn is_literal_arm(e: &Expr) -> bool {
-    let tail = |b: &[Stmt]| matches!(b.last(), Some(Stmt::Expr(t)) if is_literal_arm(t));
-    match e {
         Expr::If {
             then_body,
             else_body,
             ..
         } => tail(then_body) && tail(else_body),
         Expr::Match { arms, .. } => {
-            !arms.is_empty() && arms.iter().all(|a| is_literal_arm(&a.expr))
+            !arms.is_empty() && arms.iter().all(|a| is_int_literal_expr(&a.expr))
         }
-        _ => is_int_literal_expr(e),
+        _ => false,
     }
 }
 

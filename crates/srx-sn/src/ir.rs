@@ -3666,7 +3666,7 @@ fn infer_ir_arm_value_ty(
         (Expr::Ident(..), IrTy::Ref { inner, .. }) => *inner,
         (_, ty) => ty,
     };
-    (ty, crate::backend_common::is_literal_arm(tail))
+    (ty, crate::backend_common::is_int_literal_expr(tail))
 }
 
 /// The value of an `if` block: its tail, typed in the scope of the block.
@@ -8201,7 +8201,9 @@ impl<'a> NoTrapCtx<'a> {
         }
         // A literal expression such as `~3` or `0 - 4` is negative in a signed
         // type and large in an unsigned type, so its range is unknown here.
-        if crate::backend_common::is_int_literal_expr(e)
+        // The `if` and `match` arms below take the range of each branch.
+        if !matches!(e, Expr::If { .. } | Expr::Match { .. })
+            && crate::backend_common::is_int_literal_expr(e)
             && crate::backend_common::literal_value(e).is_none_or(|v| v < 0)
         {
             return None;

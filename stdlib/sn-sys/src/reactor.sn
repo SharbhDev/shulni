@@ -234,7 +234,7 @@ fn out_fds_contains(out_fds: &[U32; 16], len: U32, target: U32) -> Bool ! {} {
 
 @no_trap
 fn reactor_mark_expired_drains(r: &mut CoreReactor16, now_ns: U64) -> U32 ! {} {
-    let marked = 0
+    let marked: U32 = 0
     for idx in 0..16 {
         let lease = r.lease_raws[idx]
         if r.slot_states[idx] == SLOT_DRAINING && lease.is_valid() && now_ns >= r.cancel_deadlines_ns[idx] {
@@ -386,7 +386,7 @@ pub fn reactor_sweep_stuck_drains_capped(r: &mut CoreReactor16, now_ns: U64, out
     } else {
         max_out
     }
-    let written = 0
+    let written: U32 = 0
     for idx in 0..16 {
         if r.slot_states[idx] == SLOT_ESCALATED_PENDING {
             let fd = r.fd_ids[idx]
@@ -407,7 +407,7 @@ pub fn reactor_sweep_stuck_drains_capped(r: &mut CoreReactor16, now_ns: U64, out
 @no_trap
 pub fn reactor_sweep_stuck_drains(r: &mut CoreReactor16, now_ns: U64, out_fds: &mut [U32; 16]) -> U32 ! {} {
     let _marked = reactor_mark_expired_drains(r, now_ns)
-    let written = 0
+    let written: U32 = 0
     for idx in 0..16 {
         if r.slot_states[idx] == SLOT_ESCALATED_PENDING {
             let fd = r.fd_ids[idx]
@@ -427,7 +427,7 @@ pub fn reactor_sweep_stuck_drains(r: &mut CoreReactor16, now_ns: U64, out_fds: &
 
 @no_trap
 pub fn reactor_complete_escalated_fd(r: &mut CoreReactor16, fd_id: U32) -> U32 ! {} {
-    let released = 0
+    let released: U32 = 0
     for idx in 0..16 {
         let st = r.slot_states[idx]
         let is_esc = st == SLOT_ESCALATED_PENDING || st == SLOT_ESCALATED_REPORTED

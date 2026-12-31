@@ -226,11 +226,13 @@ impl<'a> FloatCheck<'a> {
     /// Reports a literal operand of `&`, `|`, or `^` that the type of the other
     /// operand does not hold.
     fn bit_operands(&mut self, lhs: &Expr, rhs: &Expr, lt: &IrTy, rt: &IrTy) {
-        use crate::backend_common::is_literal_arm;
         if !is_ir_int(lt) || !is_ir_int(rt) {
             return;
         }
-        let (literal, ty) = match (is_literal_arm(lhs), is_literal_arm(rhs)) {
+        let (literal, ty) = match (
+            crate::backend_common::is_int_literal_expr(lhs),
+            crate::backend_common::is_int_literal_expr(rhs),
+        ) {
             (true, false) => (lhs, rt),
             (false, true) => (rhs, lt),
             _ => return,
@@ -252,7 +254,7 @@ impl<'a> FloatCheck<'a> {
         );
         let w = crate::backend_common::arith_int_ty(lt, ll, rt, rl);
         for (operand, lit) in [(lhs, ll), (rhs, rl)] {
-            let v = self.env().int_val(operand);
+            let v = self.env().operand_val(operand);
             self.arith_operand(v, lit, &w, span);
         }
     }
@@ -437,7 +439,7 @@ impl<'a> FloatCheck<'a> {
         }
         let bit_literal = matches!(bin_op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor)
             && is_ir_int(&value_ty)
-            && crate::backend_common::is_literal_arm(value);
+            && crate::backend_common::is_int_literal_expr(value);
         let value_can_widen = matches!(
             bin_op,
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::BitOr | BinOp::BitXor
@@ -466,14 +468,15 @@ impl<'a> FloatCheck<'a> {
                     self.expr(e, tail_ty);
                     value = self.tail_val(e);
                 }
-                _ => self.stmt(st),
+                _ => self.stmt(st, stmts.get(i + 1..).unwrap_or_default()),
             }
         }
         self.pop_scope();
         value
     }
 
-    fn stmt(&mut self, st: &Stmt) {
+    /// Walks `st`. `rest` is the part of the block that follows it.
+    fn stmt(&mut self, st: &Stmt, rest: &[Stmt]) {
         match st {
             Stmt::Let {
                 name, ty, value, ..
@@ -484,7 +487,7 @@ impl<'a> FloatCheck<'a> {
                     Some(declared) => (declared, None),
                     None => {
                         let inferred = self.ty(value);
-                        let binding = self.env().let_binding(value, &inferred);
+                        let binding = self.env().let_binding(name, value, &inferred, rest);
                         (inferred, binding)
                     }
                 };

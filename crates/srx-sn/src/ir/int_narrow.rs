@@ -21,17 +21,20 @@
 //! are the explicit way to narrow a value. Arithmetic wraps in the type of
 //! its operands, and a literal operand takes the type of the other operand.
 //!
-//! The pass reports only values with an exact declared type: a parameter, an
-//! annotated `let`, a `const`, a function or `extern fn` result, and fields,
+//! The pass reports only values with an exact type: a parameter, an annotated
+//! `let`, a `const`, a function or `extern fn` result, a `Handle` accessor, a
+//! `let` of literals (`U64` or `I64`, as both backends store it), and fields,
 //! elements, and `?` payloads of these values. A value that the IR type
-//! inference only guesses (an unannotated `let` of a literal, a unit enum
-//! variant, a method call) is not checked.
+//! inference only guesses (a unit enum variant, another method call) is not
+//! checked.
 
 use super::int_range::{IntVal, bin_val, int_bounds, typed_join};
-use super::{IrTy, IrTypeCtx, SpanKey, infer_ir_expr_ty, is_ir_int, span_key};
+use super::{
+    IrTy, IrTypeCtx, SpanKey, collect_mutated_roots_stmts, infer_ir_expr_ty, is_ir_int, span_key,
+};
 use crate::backend_common::{IntBuiltin, is_int_literal_expr};
 use crate::frontend::{BinOp, Expr, Stmt, UnOp};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What the pass knows about a local binding beyond its scope type.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,6 +43,8 @@ pub(super) enum Binding {
     Inexact,
     /// The value range of a `for` variable.
     Range(IntVal),
+    /// The value range of a `let` of literals that the function does not change.
+    Literal(IntVal),
 }
 
 /// The scopes of one function body, as `FloatCheck` walks them.
@@ -65,7 +70,7 @@ impl Env<'_> {
         match e {
             Expr::Ident(name, _) => match self.local(name) {
                 Some((ty, None)) => Some(ty.clone()),
-                Some((_, Some(Binding::Range(v)))) => v.ty.clone(),
+                Some((_, Some(Binding::Range(v) | Binding::Literal(v)))) => v.ty.clone(),
                 Some((_, Some(Binding::Inexact))) => None,
                 None => self.ty_ctx.consts_ty.get(name).cloned(),
             },
@@ -121,7 +126,7 @@ impl Env<'_> {
         match e {
             Expr::Int(n, _) => Some(IntVal::range((*n).into(), (*n).into())),
             Expr::Ident(name, _) => match self.local(name) {
-                Some((_, Some(Binding::Range(v)))) => Some(v.clone()),
+                Some((_, Some(Binding::Range(v) | Binding::Literal(v)))) => Some(v.clone()),
                 _ => IntVal::of_ty(self.exact_ty(e)?),
             },
             Expr::Unary { op, expr, .. } => {
@@ -150,7 +155,7 @@ impl Env<'_> {
                 | BinOp::BitXor
                 | BinOp::Shl
                 | BinOp::Shr => {
-                    let (l, r) = (self.int_val(lhs), self.int_val(rhs));
+                    let (l, r) = (self.operand_val(lhs), self.operand_val(rhs));
                     match (&l, &r) {
                         (Some(known), None) => self.beside_unknown(*op, known, rhs),
                         // A shift has the type of its left operand.
@@ -169,6 +174,16 @@ impl Env<'_> {
                 | BinOp::And
                 | BinOp::Or => None,
             },
+            // The `Handle` accessors are the methods that the IR knows the type of.
+            Expr::MethodCall {
+                receiver, method, ..
+            } => {
+                let recv = strip_refs(infer_ir_expr_ty(receiver, self.scopes, self.ty_ctx));
+                (matches!(recv, IrTy::Handle(_))
+                    && matches!(method.as_str(), "index" | "generation"))
+                .then(|| IntVal::of_ty(IrTy::U32))
+                .flatten()
+            }
             Expr::Field { .. } | Expr::Index { .. } | Expr::Call { .. } | Expr::Try(..) => {
                 IntVal::of_ty(self.exact_ty(e)?)
             }
@@ -176,7 +191,6 @@ impl Env<'_> {
             // The whole value matters when an operator or a `let` reads it.
             Expr::If { .. } | Expr::Match { .. } => self.arm_vals.get(&span_key(e.span())).cloned(),
             Expr::Loop { .. }
-            | Expr::MethodCall { .. }
             | Expr::Bool(..)
             | Expr::Str(..)
             | Expr::Borrow { .. }
@@ -184,6 +198,16 @@ impl Env<'_> {
             | Expr::ArrayRepeat { .. }
             | Expr::StructLit { .. } => None,
         }
+    }
+
+    /// The value of an operand. A literal-only `if` or `match` has no value at
+    /// its own sink, but an operator reads each of its branch values.
+    pub(super) fn operand_val(&self, e: &Expr) -> Option<IntVal> {
+        self.int_val(e).or_else(|| {
+            is_int_literal_expr(e)
+                .then(|| self.literal_range(e))
+                .flatten()
+        })
     }
 
     /// The value of `op` on `known` and on `other`, an integer operand whose
@@ -204,8 +228,32 @@ impl Env<'_> {
         IntVal::of_ty(ty)
     }
 
-    /// The fact for an unannotated `let` whose scope type is `scope_ty`.
-    pub(super) fn let_binding(&self, value: &Expr, scope_ty: &IrTy) -> Option<Binding> {
+    /// The fact for an unannotated `let` of `name` whose scope type is
+    /// `scope_ty`. `rest` is the part of the block that follows the `let`.
+    pub(super) fn let_binding(
+        &self,
+        name: &str,
+        value: &Expr,
+        scope_ty: &IrTy,
+        rest: &[Stmt],
+    ) -> Option<Binding> {
+        if self.is_literal_value(value) {
+            // Both backends keep the value in the scope type, so the scope type
+            // is exact. A value that never changes also keeps its range.
+            if !is_ir_int(scope_ty) {
+                return None;
+            }
+            let mut mutated = BTreeSet::new();
+            collect_mutated_roots_stmts(rest, &mut mutated);
+            if mutated.contains(name) {
+                return None;
+            }
+            let range = self.literal_range(value)?;
+            return Some(Binding::Literal(IntVal {
+                ty: Some(scope_ty.clone()),
+                ..range
+            }));
+        }
         let exact = if is_ir_int(scope_ty) {
             self.int_val(value)
                 .is_some_and(|v| v.ty.as_ref() == Some(scope_ty))
@@ -215,9 +263,64 @@ impl Env<'_> {
         (!exact).then_some(Binding::Inexact)
     }
 
+    /// Whether the value of `e` comes only from integer literals: directly,
+    /// through a `let` of literals, or inside an array, `Some`, `Ok`, or `Err`.
+    fn is_literal_value(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Ident(name, _) => {
+                matches!(self.local(name), Some((_, Some(Binding::Literal(_)))))
+            }
+            Expr::Unary { expr, .. } => self.is_literal_value(expr),
+            Expr::Bin { lhs, rhs, .. } => self.is_literal_value(lhs) && self.is_literal_value(rhs),
+            // The first element gives the array its type.
+            Expr::ArrayLit(elems, _) => elems.first().is_some_and(|x| self.is_literal_value(x)),
+            Expr::ArrayRepeat { value, .. } => self.is_literal_value(value),
+            Expr::Call { callee, args, .. } => {
+                matches!(callee.as_str(), "Some" | "Ok" | "Err")
+                    && args.iter().all(|a| self.is_literal_value(a))
+            }
+            _ => is_int_literal_expr(e),
+        }
+    }
+
+    /// The range of an integer value that comes only from literals.
+    fn literal_range(&self, e: &Expr) -> Option<IntVal> {
+        let tail = |b: &[Stmt]| match b.last() {
+            Some(Stmt::Expr(t)) => self.literal_range(t),
+            _ => None,
+        };
+        let hull = |a: IntVal, b: IntVal| IntVal::range(a.lo.min(b.lo), a.hi.max(b.hi));
+        match e {
+            Expr::If {
+                then_body,
+                else_body,
+                ..
+            } => Some(hull(tail(then_body)?, tail(else_body)?)),
+            Expr::Match { arms, .. } => arms
+                .iter()
+                .map(|a| self.literal_range(&a.expr))
+                .collect::<Option<Vec<_>>>()?
+                .into_iter()
+                .reduce(hull),
+            Expr::Bin { op, lhs, rhs, .. } => {
+                bin_val(*op, self.literal_range(lhs), self.literal_range(rhs))
+            }
+            _ => self.int_val(e),
+        }
+    }
+
     /// The fact for the variable of `for _ in start..end`.
     pub(super) fn for_binding(&self, start: &Expr, end: &Expr) -> Binding {
-        match (self.int_val(start), self.int_val(end)) {
+        // A `let` of literals bounds the loop as the literals do.
+        let bound = |e: &Expr| {
+            let v = self.int_val(e)?;
+            Some(if self.is_literal_value(e) {
+                IntVal::range(v.lo, v.hi)
+            } else {
+                v
+            })
+        };
+        match (bound(start), bound(end)) {
             (Some(s), Some(e)) if s.is_literal() && e.is_literal() => match e.hi.checked_sub(1) {
                 Some(hi) => Binding::Range(IntVal::range(s.lo, s.lo.max(hi))),
                 None => Binding::Inexact,
@@ -229,8 +332,7 @@ impl Env<'_> {
 
     /// The fact for a `match` arm binding of `scrutinee`.
     pub(super) fn arm_binding(&self, scrutinee: &Expr) -> Option<Binding> {
-        self.exact_ty(scrutinee)
-            .is_none()
+        (!self.is_literal_value(scrutinee) && self.exact_ty(scrutinee).is_none())
             .then_some(Binding::Inexact)
     }
 

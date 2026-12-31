@@ -1344,13 +1344,19 @@ fn an_operand_of_unknown_value_keeps_the_narrowing_check() {
         "w | (if c { 1 } else { 2 })",
         "w >> (if c { 1 } else { 2 })",
         "let y = w & ~3\n    y",
-        "let k = 3\n    w + k",
     ] {
         let src = one_fn("w: U16, c: Bool) -> U8", body);
         assert_eq!(codes(&src), ["IR_INT_NARROW"], "{src}");
         let wide = one_fn("w: U16, c: Bool) -> U16", body);
         assert!(codes(&wide).is_empty(), "{wide}: {:?}", codes(&wide));
     }
+    // `k` holds a `U64`, so the sum computes in `U64` and can pass `U16`.
+    for ret in ["U8", "U16"] {
+        let src = one_fn(&format!("w: U16) -> {ret}"), "let k = 3\n    w + k");
+        assert_eq!(codes(&src), ["IR_INT_NARROW"], "{src}");
+    }
+    let src = one_fn("w: U16) -> U64", "let k = 3\n    w + k");
+    assert!(codes(&src).is_empty(), "{src}: {:?}", codes(&src));
     // A non-negative operand of `&` bounds the result.
     let src = one_fn("x: U8) -> U8", "x & ~3");
     assert!(codes(&src).is_empty(), "{src}: {:?}", codes(&src));
@@ -1531,4 +1537,97 @@ fn bit_operation_literals_must_fit_the_operand_type() {
         let src = one_fn(sig, body);
         assert!(codes(&src).is_empty(), "{src}: {:?}", codes(&src));
     }
+}
+
+/// An unannotated `let` of literals holds a `U64` or `I64` value in both
+/// backends, so a narrower sink must see that value (#396).
+#[test]
+fn an_unannotated_literal_let_keeps_the_narrowing_check() {
+    const SIG: &str = "b: U8, c: Bool, o: Option<U8>) -> U8";
+    for body in [
+        "let x = 200\n    x + 100",
+        "let x = 200 + 100\n    x",
+        "let x = -1\n    x",
+        "let x = if c { 200 } else { 100 }\n    x + 100",
+        "let x = match o {\n        Some(v) => 200,\n        None => 100,\n    }\n    x + 100",
+        "let a = [200]\n    a[0] + 100",
+        "let a = [200; 2]\n    a[1] + 100",
+        "let o = Some(300)\n    match o {\n        Some(v) => v,\n        None => 0,\n    }",
+        "let x = 200\n    let y = x\n    y + 100",
+        "let x = 0\n    x = 300\n    x",
+        "let x = 200\n    x += 100\n    x",
+        "let x = 0\n    while c {\n        x = 300\n    }\n    x",
+        "let x = 200\n    x + b",
+        "let k = 5\n    b + k",
+    ] {
+        let src = one_fn(SIG, body);
+        assert_eq!(codes(&src), ["IR_INT_NARROW"], "{src}");
+    }
+    // A value that the `let` keeps and that fits needs no conversion.
+    for body in [
+        "let x = 200\n    x",
+        "let x = 200\n    x - 100",
+        "let x = 200\n    let y = x\n    y",
+        "let x = if c { 200 } else { 100 }\n    x",
+        "let x = 1\n    x = 2\n    b",
+        "let n = 10\n    let s: U8 = 0\n    for k in 0..n {\n        s = k\n    }\n    s",
+        "let a = [0; 4]\n    a[b] = 1\n    b",
+    ] {
+        let src = one_fn(SIG, body);
+        assert!(codes(&src).is_empty(), "{src}: {:?}", codes(&src));
+    }
+    // A `let` that changes later still holds each value that fits `U64`.
+    let src = one_fn("c: Bool) -> U64", "let x = 0\n    x = 300\n    x");
+    assert!(codes(&src).is_empty(), "{src}: {:?}", codes(&src));
+}
+
+/// The `Handle` accessors return `U32`, so a narrower sink rejects them (#398).
+#[test]
+fn a_handle_accessor_keeps_the_narrowing_check() {
+    const SRC: &str = "pub struct P {\n    v: U8,\n}\n";
+    for method in ["index", "generation"] {
+        let body = format!("let h: Handle<P> = handle_new(300, 1)\n    h.{method}()");
+        let narrow = format!("{SRC}{}", one_fn(") -> U8", &body));
+        assert_eq!(codes(&narrow), ["IR_INT_NARROW"], "{narrow}");
+        let wide = format!("{SRC}{}", one_fn(") -> U32", &body));
+        assert!(codes(&wide).is_empty(), "{wide}: {:?}", codes(&wide));
+    }
+}
+
+/// An `if` or `match` with only literal values is a literal-only operand, so
+/// the operator computes in the type of the other operand (#397).
+#[test]
+fn a_literal_only_branch_operand_takes_the_type_of_the_other_operand() -> Result<(), String> {
+    let src = "pub fn l_if(c: U8, w: U8) -> U8 ! {} {
+    (if c > 0 { 200 } else { 100 }) + w
+}
+pub fn l_match(c: U8, w: U8) -> U8 ! {} {
+    w + (match c {
+        0 => 100,
+        _ => 200,
+    })
+}
+";
+    let u8t = INT_TYS.iter().position(|t| t.0 == "u8").unwrap_or(0);
+    let mut cases = Vec::new();
+    for f in ["l_if", "l_match"] {
+        cases.push((f.to_owned(), u8t, vec![1, 100], None));
+        cases.push((f.to_owned(), u8t, vec![0, 100], Some(200)));
+        cases.push((f.to_owned(), u8t, vec![1, 55], Some(255)));
+    }
+    assert_backends("literal_branch", src, &cases)?;
+    for body in [
+        "w + (if c { 300 } else { 1 })",
+        "(if c { 200 } else { 100 }) + 100",
+        "let x = (if c { 200 } else { 100 }) + 100\n    x",
+    ] {
+        let src = one_fn("c: Bool, w: U8) -> U8", body);
+        let want = if body.starts_with("let") {
+            "IR_INT_NARROW"
+        } else {
+            "IR_INT_RANGE"
+        };
+        assert_eq!(codes(&src), [want], "{src}");
+    }
+    Ok(())
 }
