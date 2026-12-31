@@ -115,8 +115,11 @@ const fn unix_o_nonblock() -> i32 {
     }
 }
 
+const MAX_SEAM_NAME_BYTES: usize = 128;
+
 fn validate_seam_filename(name: &str) -> Result<(), String> {
     if name.is_empty()
+        || name.len() > MAX_SEAM_NAME_BYTES
         || name == "."
         || name == ".."
         || name.starts_with('-')
@@ -125,7 +128,12 @@ fn validate_seam_filename(name: &str) -> Result<(), String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
     {
-        return Err(format!("Unsafe seam_name rejected: '{name}'."));
+        let mut end = name.len().min(MAX_SEAM_NAME_BYTES);
+        while end > 0 && !name.is_char_boundary(end) {
+            end -= 1;
+        }
+        let safe_preview = crate::pqc_mtu::scrub_telemetry_record(&name[..end]);
+        return Err(format!("Unsafe seam_name rejected: '{safe_preview}'."));
     }
     Ok(())
 }
@@ -289,7 +297,7 @@ fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), String> {
         let meta = file
             .metadata()
             .map_err(|e| format!("Failed stating temp file '{}': {e}", tmp.display()))?;
-        if !meta.file_type().is_file() {
+        if is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
             return Err(format!(
                 "Temp file '{}' is not a regular file.",
                 tmp.display()
@@ -857,6 +865,22 @@ mod tests {
         };
         let emitted = emit_seam(&spec)?;
         assert!(emitted.c11_header.contains("typedef struct srx_slice {"));
+        Ok(())
+    }
+
+    #[test]
+    fn validate_seam_filename_caps_length_and_scrubs_error_output() -> Result<(), String> {
+        let exact = "a".repeat(MAX_SEAM_NAME_BYTES);
+        let over = "a".repeat(MAX_SEAM_NAME_BYTES + 1);
+        assert!(validate_seam_filename(&exact).is_ok());
+        assert!(validate_seam_filename(&over).is_err());
+
+        let err = validate_seam_filename("bad/\x1b[31mghp_secret123")
+            .err()
+            .ok_or_else(|| "expected unsafe seam_name error".to_owned())?;
+        assert!(!err.contains("secret123"));
+        assert!(!err.contains('\x1b'));
+        assert!(err.contains(crate::pqc_mtu::TELEMETRY_REDACTED_TAG));
         Ok(())
     }
 }
