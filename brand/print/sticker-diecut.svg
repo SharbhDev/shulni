@@ -1,18 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300" width="300" height="300" role="img" aria-label="Shulni die-cut sticker artwork with 3 mm bleed and cut contour">
-  <g id="artwork">
-    <rect x="10" y="10" width="280" height="280" rx="64" fill="#08241A" />
-    <g transform="translate(22 22)">
-      <path d="M126 142 C100 120 76 96 58 68 C70 108 92 138 120 158 Z" fill="#10B981" />
-      <path d="M124 166 C98 152 78 134 66 114 C78 144 98 168 124 180 Z" fill="#047857" />
-      <g fill="#ECFDF5">
-        <path d="M148 34 L158 68 L151.5 64 L151.5 198 L148 218 L144.5 198 L144.5 64 L138 68 Z" />
-        <path d="M152 114 C172 114 184 102 186 82 L188 58 L175 78 C174 96 166 106 152 106 Z" />
-        <rect x="137" y="106" width="22" height="6" rx="3" />
-        <path d="M116 134 C120 156 132 169 148 169 C164 169 176 156 180 134 C179 160 166 177 148 177 C130 177 117 160 116 134 Z" />
-      </g>
-    </g>
-  </g>
-  <g id="cut-contour">
-    <rect x="22" y="22" width="256" height="256" rx="54" fill="none" stroke="#EC008C" stroke-width="0.5" />
-  </g>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300" width="300" height="300" role="img" aria-label="Die-cut sticker artwork with bleed and cut contour"><g id="artwork"><rect x="10" y="10" width="280" height="280" rx="64" fill="#08241A" /><g transform="translate(22 22)"><g fill="#ECFDF5">
+    <path d="M116 146 C86 124 58 98 34 68 C50 112 74 144 108 164 Z" />
+    <path d="M112 168 C82 154 60 136 44 114 C60 148 82 174 112 186 Z" />
+    <path d="M116 190 C94 182 78 172 66 158 C78 182 96 196 120 204 Z" />
+    <path d="M148 34 L178 62 L178 192 L148 220 L118 192 L118 62 Z" />
+    <path d="M104 134 C108 158 120 172 138 172 C156 172 168 158 172 134 C170 162 156 180 138 180 C120 180 106 162 104 134 Z" />
+  </g></g></g><g id="cut-contour"><rect x="22" y="22" width="256" height="256" rx="54" fill="none" stroke="#EC008C" stroke-width="0.5" /></g></svg>

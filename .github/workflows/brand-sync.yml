@@ -1,0 +1,94 @@
+name: brand-sync
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "brand/**"
+      - ".github/workflows/brand-sync.yml"
+  pull_request:
+    paths:
+      - "brand/**"
+      - ".github/workflows/brand-sync.yml"
+  workflow_dispatch:
+  repository_dispatch:
+    types: [sharbh-brand-updated]
+
+concurrency:
+  group: brand-sync-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check-brand:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Read pinned brand tool commit
+        id: pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin="$(awk '/^tool_commit:/ { gsub(/["'\''[:space:]]/, "", $2); print $2; exit }' brand/manifest.yaml)"
+          echo "$pin" | grep -Eq '^[0-9a-f]{40}$'
+          echo "tool_commit=${pin}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached brand verifier binary
+        id: brand-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .srx-brand-bin
+          key: srx-brand-${{ steps.pin.outputs.tool_commit }}-${{ runner.os }}
+
+      - name: Install stable Rust toolchain
+        if: steps.brand-cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Checkout pinned brand verifier source
+        if: steps.brand-cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: Tantrh/sharbh
+          ref: ${{ steps.pin.outputs.tool_commit }}
+          path: .srx-brand-src
+          persist-credentials: false
+          sparse-checkout: |
+            tools/srx-brand
+
+      - name: Build pinned brand verifier binary
+        if: steps.brand-cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          SRX_BRAND_COMMIT: ${{ steps.pin.outputs.tool_commit }}
+        run: |
+          set -euo pipefail
+          cargo build --release --manifest-path .srx-brand-src/tools/srx-brand/Cargo.toml
+          mkdir -p .srx-brand-bin
+          if [ -f .srx-brand-src/tools/srx-brand/target/release/srx-brand.exe ]; then
+            cp .srx-brand-src/tools/srx-brand/target/release/srx-brand.exe .srx-brand-bin/srx-brand.exe
+          else
+            cp .srx-brand-src/tools/srx-brand/target/release/srx-brand .srx-brand-bin/srx-brand
+          fi
+
+      - name: Verify brand manifest and derived assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f .srx-brand-bin/srx-brand.exe ]; then
+            BIN=.srx-brand-bin/srx-brand.exe
+          else
+            BIN=.srx-brand-bin/srx-brand
+          fi
+          test "$("$BIN" --print-commit)" = "${{ steps.pin.outputs.tool_commit }}"
+          "$BIN" check --allow-untracked --repo .

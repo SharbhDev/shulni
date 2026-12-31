@@ -43,6 +43,7 @@ rustc-ice-*.txt
 
 # Local gitignored scratch workspace for cargo xtask learn (not an OS sandbox)
 .srx/learn-scratch/
+.srx/brand-drafts/
 
 # Local generated rust-analyzer external target directory (never commit host paths)
 .vscode/settings.json

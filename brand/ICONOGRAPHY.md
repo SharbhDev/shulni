@@ -56,3 +56,22 @@ Platform-sized exports live in [brand/social/README.md](./social/README.md). Des
 | `[STALE]` | `status_warn` (`#FDE68A`) | Stale `@fn:k` `edit-CAS` lease or `K > 4` batch rejection (exit `2`). |
 | `[PQC-SEAL]` | `emblem_primary` (`#059669`) | `SN-INV-01` affine `Secret<T>` check or external `-fno-lto` archive verified. |
 | `[HOLD]` | `status_info` (`#5EEAD4`) | Human approval required (`signature_widening`, `capability_change`, `pqc_unsafe`). |
+
+## Generated Assets
+
+<!-- srx:brand:start:inventory_assets -->
+| Path | Size | Bytes | SHA-256 |
+| :--- | :--- | ---: | :--- |
+| `brand/assets/apple-touch-icon.png` | 180x180 | 26542 | `94f486922cb3` |
+| `brand/assets/favicon-32x32.png` | 32x32 | 1685 | `c7ba2206f251` |
+| `brand/assets/favicon.ico` | 32x32 | 1707 | `7de0f3651100` |
+| `brand/assets/foundry-hero.jpg` | 1344x756 | 75926 | `94c4e40b9f10` |
+| `brand/assets/icon.jpg` | 512x512 | 37578 | `11ba68b8f400` |
+| `brand/assets/lockup-dark.svg` | vector | 25020 | `5b41a892fea6` |
+| `brand/assets/lockup-light.svg` | vector | 25021 | `d8653bbf75f6` |
+| `brand/assets/mark-light.svg` | vector | 1068 | `c2f9243729b7` |
+| `brand/assets/mark.svg` | vector | 1068 | `2ea06f039df9` |
+| `brand/assets/mono.svg` | vector | 590 | `346096256a52` |
+| `brand/assets/social-banner.jpg` | 1200x630 | 69204 | `47409686c1d4` |
+| `brand/assets/social-preview.png` | 1280x640 | 312038 | `319ae448ade3` |
+<!-- srx:brand:end:inventory_assets -->

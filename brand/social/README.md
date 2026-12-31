@@ -8,6 +8,20 @@
 
 This directory stores platform-sized social media assets for **Shulni (`sn`)** across X, YouTube, Instagram, Threads, and LinkedIn.
 
+## Generated Social Kit
+
+<!-- srx:brand:start:inventory_social -->
+| Path | Size | Channel Key | Register | Bytes |
+| :--- | :--- | :--- | :--- | ---: |
+| `brand/social/avatar-mark-512.png` | 512x512 | active | A | 137515 |
+| `brand/social/linkedin-banner-foundry.jpg` | 1584x396 | active | A | 41332 |
+| `brand/social/og-foundry-1200x630.jpg` | 1200x630 | active | A | 76956 |
+| `brand/social/x-header-foundry.jpg` | 1500x500 | active | A | 54440 |
+| `brand/social/youtube-banner-foundry.jpg` | 2560x1440 | active | A | 158604 |
+<!-- srx:brand:end:inventory_social -->
+
+## Legacy / Curated Assets
+
 | Platform | File | Format and Size | Channel Key | Register | Usage |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | X | `x-avatar.png` | PNG, `400×400` | `bio_x` | `Register B (pending Register A export)` | Profile avatar (`icon.jpg`). |

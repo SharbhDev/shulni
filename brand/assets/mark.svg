@@ -1,68 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Shulni geometric mark: left emerald wing blades, right-biased Trishula, and upright crescent moon">
-  <defs>
-    <linearGradient id="shulni-bg" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#0B241A" />
-      <stop offset="100%" stop-color="#05130D" />
-    </linearGradient>
-    <linearGradient id="shulni-rim" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#6EE7B7" stop-opacity="0.72" />
-      <stop offset="50%" stop-color="#047857" stop-opacity="0.75" />
-      <stop offset="100%" stop-color="#0B241A" stop-opacity="0.65" />
-    </linearGradient>
-    <radialGradient id="shulni-glow" cx="50%" cy="48%" r="46%">
-      <stop offset="0%" stop-color="#10B981" stop-opacity="0.24" />
-      <stop offset="58%" stop-color="#047857" stop-opacity="0.10" />
-      <stop offset="100%" stop-color="#05130D" stop-opacity="0" />
-    </radialGradient>
-    <linearGradient id="shulni-wing" x1="15%" y1="0%" x2="90%" y2="100%">
-      <stop offset="0%" stop-color="#A7F3D0" />
-      <stop offset="46%" stop-color="#10B981" />
-      <stop offset="100%" stop-color="#047857" />
-    </linearGradient>
-    <linearGradient id="shulni-steel" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#FFFFFF" />
-      <stop offset="55%" stop-color="#E2E8F0" />
-      <stop offset="100%" stop-color="#64748B" />
-    </linearGradient>
-    <linearGradient id="shulni-crescent" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#FFFFFF" />
-      <stop offset="100%" stop-color="#E2E8F0" />
-    </linearGradient>
-  </defs>
-
-  <!-- Sculpted emerald-obsidian squircle tile -->
-  <rect x="12" y="12" width="232" height="232" rx="54" fill="url(#shulni-bg)" stroke="url(#shulni-rim)" stroke-width="2" />
-  <rect x="16" y="16" width="224" height="224" rx="50" fill="url(#shulni-glow)" />
-
-  <!-- Subtle top inner glass specular highlight -->
-  <path d="M66 15 H190" stroke="#6EE7B7" stroke-opacity="0.42" stroke-width="1.5" stroke-linecap="round" />
-
-  <!-- Left two swept emerald eagle-wing blades -->
-  <g fill="url(#shulni-wing)">
-    <path d="M126 142 C100 120 76 96 58 68 C70 108 92 138 120 158 Z" />
-    <path d="M124 166 C98 152 78 134 66 114 C78 144 98 168 124 180 Z" opacity="0.90" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Shulni geometric mark">
+  <rect x="12" y="12" width="232" height="232" rx="54" fill="#08241A" stroke="#08241A" stroke-width="3" />
+  <g>
+    <path d="M116 146 C86 124 58 98 34 68 C50 112 74 144 108 164 Z" fill="#6EE7B7" />
+    <path d="M112 168 C82 154 60 136 44 114 C60 148 82 174 112 186 Z" fill="#10B981" />
+    <path d="M116 190 C94 182 78 172 66 158 C78 182 96 196 120 204 Z" fill="#047857" />
+    <path d="M148 34 L178 62 L178 192 L148 220 L118 192 L118 62 Z" fill="#0F2F23" />
+    <path d="M148 48 L156 80 L151 76 L151 190 L148 206 L145 190 L145 76 L140 80 Z" fill="#ECFDF5" />
+    <path d="M144 118 C128 118 118 108 116 90 L114 70 L124 88 C126 102 132 110 144 110 Z" fill="#ECFDF5" />
+    <path d="M152 118 C168 118 178 108 180 90 L182 70 L172 88 C170 102 164 110 152 110 Z" fill="#ECFDF5" />
+    <path d="M104 134 C108 158 120 172 138 172 C156 172 168 158 172 134 C170 162 156 180 138 180 C120 180 106 162 104 134 Z" fill="#ECFDF5" />
   </g>
-
-  <!-- Right-biased brushed-steel Trishula (x=148 center, single right outer tine) -->
-  <g fill="url(#shulni-steel)">
-    <!-- Vertical tapered shaft and diamond spear tip -->
-    <path d="M148 34 L158 68 L151.5 64 L151.5 198 L148 218 L144.5 198 L144.5 64 L138 68 Z" />
-    <!-- Single sweeping right outer trident tine -->
-    <path d="M152 114 C172 114 184 102 186 82 L188 58 L175 78 C174 96 166 106 152 106 Z" />
-    <!-- Crossbar collar -->
-    <rect x="137" y="106" width="22" height="6" rx="3" />
-  </g>
-
-  <!-- Upright silver crescent moon cradling the lower shaft -->
-  <path
-    d="M116 134
-       C120 156 132 169 148 169
-       C164 169 176 156 180 134
-       C179 160 166 177 148 177
-       C130 177 117 160 116 134 Z"
-    fill="url(#shulni-crescent)"
-    stroke="#34D399"
-    stroke-opacity="0.55"
-    stroke-width="1"
-  />
 </svg>

@@ -10,11 +10,13 @@ This folder holds print-flattened Register A vector masters for Shulni. Every sh
 
 ## Files
 
-| File | Substrate | Format |
-| :--- | :--- | :--- |
-| `mark-dark.svg` | Dark fabrics and matte vinyl | Transparent `256x256` vector with solid emerald wings and light crest. |
-| `mark-light.svg` | Light paper and light fabrics | Transparent `256x256` vector with solid emerald wings and dark crest. |
-| `sticker-diecut.svg` | Die-cut laptop stickers | `300x300` vector with bleed margin and separate `cut-contour` layer. |
+<!-- srx:brand:start:inventory_print -->
+| Path | Bytes | SHA-256 |
+| :--- | ---: | :--- |
+| `brand/print/mark-dark.svg` | 592 | `2c1f80b5cff6` |
+| `brand/print/mark-light.svg` | 593 | `1c92043b134f` |
+| `brand/print/sticker-diecut.svg` | 861 | `1a593a8774df` |
+<!-- srx:brand:end:inventory_print -->
 
 ## Usage
 
