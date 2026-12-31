@@ -881,6 +881,19 @@ fn expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vs
     if k == EX_ENUM_VAL {
         return resolve_enum(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
     }
+    if k == EX_FIELD {
+        let bsi = expr_struct_ty(a, m, a.ex_lhs[ei], vln, vh, vsty, vety, vcnt)
+        if bsi != 255 {
+            let sfi = find_struct_field(a, bsi, a.ex_name_ln[ei], a.ex_name_h[ei])
+            if sfi != 255 {
+                let gfi: U32 = (a.sd_f_st[bsi % STRUCT_CAP] + sfi) % FIELD_CAP
+                if gfi < FIELD_CAP && a.sf_arr_len[gfi] == 0 {
+                    return resolve_enum(a, a.sd_mod[bsi % STRUCT_CAP], a.sf_ty_ln[gfi], a.sf_ty_h[gfi])
+                }
+            }
+        }
+        return 255
+    }
     if k == EX_VAR {
         let ve = var_enum_ty(vln, vh, vety, vcnt, a.ex_name_ln[ei], a.ex_name_h[ei])
         if ve != 255 {

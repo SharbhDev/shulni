@@ -1235,6 +1235,19 @@ fn emit_expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64
     if k == EX_ENUM_VAL {
         return find_enum_idx(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
     }
+    if k == EX_FIELD {
+        let bsi = emit_expr_struct_ty(a, m, a.ex_lhs[ei], vln, vh, vsty, vety, vcnt)
+        if bsi != 255 {
+            let sfi = emit_find_struct_field(a, bsi, a.ex_name_ln[ei], a.ex_name_h[ei])
+            if sfi != 255 {
+                let gfi: U32 = (a.sd_f_st[bsi % STRUCT_CAP] + sfi) % FIELD_CAP
+                if gfi < FIELD_CAP && a.sf_arr_len[gfi] == 0 {
+                    return find_enum_idx(a, a.sd_mod[bsi % STRUCT_CAP], a.sf_ty_ln[gfi], a.sf_ty_h[gfi])
+                }
+            }
+        }
+        return 255
+    }
     if k == EX_VAR {
         let ve = emit_var_struct_ty(vln, vh, vety, vcnt, a.ex_name_ln[ei], a.ex_name_h[ei])
         if ve != 255 {
@@ -2811,62 +2824,49 @@ fn put_enums(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
     }
 }
 
-fn put_tagged_enums(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
-    let en_lim: U32 = a.en_count
-    if en_lim > ENUM_CAP {
-        en_lim = ENUM_CAP
+fn put_tagged_enum_one(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, eii: U32) -> Unit {
+    let vst = a.en_v_st[eii]
+    let vcnt = a.en_v_cnt[eii]
+    let vi: U32 = 0
+    while vi < vcnt {
+        put_bytes_u64(o, 2334393380830012451, 8)
+        put_bytes_u64(o, 1599623763, 4)
+        put_enum_qual(o, s, a, eii)
+        put_byte(o, 95)
+        let evi: U32 = (vst + vi) % VARIANT_CAP
+        put_slice(o, s, a.ev_name_st[evi], a.ev_name_ln[evi])
+        put_byte(o, 32)
+        put_u32_dec(o, vi)
+        put_byte(o, 117)
+        put_byte(o, 10)
+        vi += 1
     }
-    let ei: U32 = 0
-    while ei < en_lim {
-        let eii: U32 = ei % ENUM_CAP
-        if !a.en_is_tagged[eii] {
-            ei += 1
-            continue
-        }
-        let vst = a.en_v_st[eii]
-        let vcnt = a.en_v_cnt[eii]
-        let vi: U32 = 0
-        while vi < vcnt {
-            put_bytes_u64(o, 2334393380830012451, 8)
-            put_bytes_u64(o, 1599623763, 4)
-            put_enum_qual(o, s, a, eii)
-            put_byte(o, 95)
-            let evi: U32 = (vst + vi) % VARIANT_CAP
-            put_slice(o, s, a.ev_name_st[evi], a.ev_name_ln[evi])
-            put_byte(o, 32)
-            put_u32_dec(o, vi)
-            put_byte(o, 117)
+    put_bytes_u64(o, 2334664938711185780, 8)
+    put_bytes_u64(o, 8295758484137473139, 8)
+    put_bytes_u64(o, 6256754, 3)
+    put_enum_qual(o, s, a, eii)
+    put_bytes_u64(o, 8439781024040909600, 8)
+    put_bytes_u64(o, 2338598775728402025, 8)
+    put_bytes_u64(o, 43946303860, 5)
+    put_bytes_u64(o, 8028069260093825056, 8)
+    put_bytes_u64(o, 175841390, 4)
+    let pvi: U32 = 0
+    while pvi < vcnt {
+        let evi: U32 = (vst + pvi) % VARIANT_CAP
+        if a.ev_has_payload[evi] {
+            put_indent(o, 2)
+            put_type_name(o, s, a, a.en_mod[eii], a.ev_pty_ln[evi], a.ev_pty_h[evi])
+            put_field_ident(o, s, a.ev_name_st[evi], a.ev_name_ln[evi], a.en_is_pub[eii])
+            put_byte(o, 59)
             put_byte(o, 10)
-            vi += 1
         }
-        put_bytes_u64(o, 2334664938711185780, 8)
-        put_bytes_u64(o, 8295758484137473139, 8)
-        put_bytes_u64(o, 6256754, 3)
-        put_enum_qual(o, s, a, eii)
-        put_bytes_u64(o, 8439781024040909600, 8)
-        put_bytes_u64(o, 2338598775728402025, 8)
-        put_bytes_u64(o, 43946303860, 5)
-        put_bytes_u64(o, 8028069260093825056, 8)
-        put_bytes_u64(o, 175841390, 4)
-        let pvi: U32 = 0
-        while pvi < vcnt {
-            let evi: U32 = (vst + pvi) % VARIANT_CAP
-            if a.ev_has_payload[evi] {
-                put_indent(o, 2)
-                put_type_name(o, s, a, a.en_mod[eii], a.ev_pty_ln[evi], a.ev_pty_h[evi])
-                put_field_ident(o, s, a.ev_name_st[evi], a.ev_name_ln[evi], a.en_is_pub[eii])
-                put_byte(o, 59)
-                put_byte(o, 10)
-            }
-            pvi += 1
-        }
-        put_bytes_u64(o, 7017769841132052512, 8)
-        put_bytes_u64(o, 171663732, 4)
-        put_bytes_u64(o, 104970920861821, 6)
-        put_enum_qual(o, s, a, eii)
-        put_bytes_u64(o, 43121341535, 5)
-        ei += 1
+        pvi += 1
     }
+    put_bytes_u64(o, 7017769841132052512, 8)
+    put_bytes_u64(o, 171663732, 4)
+    put_bytes_u64(o, 104970920861821, 6)
+    put_enum_qual(o, s, a, eii)
+    put_bytes_u64(o, 43121341535, 5)
 }
 
 fn put_consts(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
@@ -2901,45 +2901,35 @@ fn put_consts(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
     }
 }
 
-fn put_structs(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
-    let sd_lim: U32 = a.sd_count
-    if sd_lim > STRUCT_CAP {
-        sd_lim = STRUCT_CAP
-    }
-    let sdi: U32 = 0
-    while sdi < sd_lim {
-        let sdii: U32 = sdi % STRUCT_CAP
-        if a.sd_gen_ord[sdii] != 0 {
-            sdi += 1
-            continue
+fn put_struct_one(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, sdii: U32) -> Unit {
+    put_bytes_u64(o, 2334664938711185780, 8)
+    put_bytes_u64(o, 8295758484137473139, 8)
+    put_bytes_u64(o, 6256754, 3)
+    put_struct_qual(o, s, a, sdii)
+    put_bytes_u64(o, 686880, 3)
+    let fst = a.sd_f_st[sdii]
+    let fcnt = a.sd_f_cnt[sdii]
+    let fi: U32 = 0
+    while fi < fcnt {
+        let sfi: U32 = (fst + fi) % FIELD_CAP
+        put_indent(o, 1)
+        put_type_name(o, s, a, a.sd_mod[sdii], a.sf_ty_ln[sfi], a.sf_ty_h[sfi])
+        put_field_ident(o, s, a.sf_name_st[sfi], a.sf_name_ln[sfi], a.sd_is_pub[sdii])
+        if a.sf_arr_len[sfi] > 0 {
+            put_byte(o, 91)
+            put_u32_dec(o, a.sf_arr_len[sfi])
+            put_byte(o, 93)
         }
-        put_bytes_u64(o, 2334664938711185780, 8)
-        put_bytes_u64(o, 8295758484137473139, 8)
-        put_bytes_u64(o, 6256754, 3)
-        put_struct_qual(o, s, a, sdii)
-        put_bytes_u64(o, 686880, 3)
-        let fst = a.sd_f_st[sdii]
-        let fcnt = a.sd_f_cnt[sdii]
-        let fi: U32 = 0
-        while fi < fcnt {
-            let sfi: U32 = (fst + fi) % FIELD_CAP
-            put_indent(o, 1)
-            put_type_name(o, s, a, a.sd_mod[sdii], a.sf_ty_ln[sfi], a.sf_ty_h[sfi])
-            put_field_ident(o, s, a.sf_name_st[sfi], a.sf_name_ln[sfi], a.sd_is_pub[sdii])
-            if a.sf_arr_len[sfi] > 0 {
-                put_byte(o, 91)
-                put_u32_dec(o, a.sf_arr_len[sfi])
-                put_byte(o, 93)
-            }
-            put_byte(o, 59)
-            put_byte(o, 10)
-            fi += 1
-        }
-        put_bytes_u64(o, 104970920861821, 6)
-        put_struct_qual(o, s, a, sdii)
-        put_bytes_u64(o, 43121341535, 5)
-        sdi += 1
+        put_byte(o, 59)
+        put_byte(o, 10)
+        fi += 1
     }
+    put_bytes_u64(o, 104970920861821, 6)
+    put_struct_qual(o, s, a, sdii)
+    put_bytes_u64(o, 43121341535, 5)
+}
+
+fn put_gen_structs(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
     let gs_lim: U32 = a.gs_count
     if gs_lim > GEN_STRUCT_CAP {
         gs_lim = GEN_STRUCT_CAP
@@ -2991,6 +2981,108 @@ fn put_structs(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
         put_bytes_u64(o, 43121341535, 5)
         gsi += 1
     }
+}
+
+fn emit_ty_dep_ready(a: &AstBuf, m: U32, ln: U32, h: U64, sd_done: &[Bool; 256], en_done: &[Bool; 256]) -> Bool {
+    if ln == 0 {
+        return true
+    }
+    let si = find_struct_idx(a, m, ln, h)
+    if si != 255 {
+        if a.sd_gen_ord[si % STRUCT_CAP] != 0 {
+            return true
+        }
+        return sd_done[si & 255]
+    }
+    let ei = find_enum_idx(a, m, ln, h)
+    if ei != 255 && a.en_is_tagged[ei % ENUM_CAP] {
+        return en_done[ei & 255]
+    }
+    true
+}
+
+fn emit_struct_deps_ready(a: &AstBuf, sdii: U32, sd_done: &[Bool; 256], en_done: &[Bool; 256]) -> Bool {
+    let fst = a.sd_f_st[sdii]
+    let fcnt = a.sd_f_cnt[sdii]
+    let fi: U32 = 0
+    while fi < fcnt {
+        let sfi: U32 = (fst + fi) % FIELD_CAP
+        if !emit_ty_dep_ready(a, a.sd_mod[sdii], a.sf_ty_ln[sfi], a.sf_ty_h[sfi], sd_done, en_done) {
+            return false
+        }
+        fi += 1
+    }
+    true
+}
+
+fn emit_tagged_enum_deps_ready(a: &AstBuf, eii: U32, sd_done: &[Bool; 256], en_done: &[Bool; 256]) -> Bool {
+    let vst = a.en_v_st[eii]
+    let vcnt = a.en_v_cnt[eii]
+    let pvi: U32 = 0
+    while pvi < vcnt {
+        let evi: U32 = (vst + pvi) % VARIANT_CAP
+        if a.ev_has_payload[evi] && !emit_ty_dep_ready(a, a.en_mod[eii], a.ev_pty_ln[evi], a.ev_pty_h[evi], sd_done, en_done) {
+            return false
+        }
+        pvi += 1
+    }
+    true
+}
+
+fn put_composites_topo(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
+    let sd_lim: U32 = a.sd_count
+    if sd_lim > STRUCT_CAP {
+        sd_lim = STRUCT_CAP
+    }
+    let en_lim: U32 = a.en_count
+    if en_lim > ENUM_CAP {
+        en_lim = ENUM_CAP
+    }
+    let sd_done: [Bool; 256] = [false; 256]
+    let en_done: [Bool; 256] = [false; 256]
+    let progressed: Bool = true
+    while progressed {
+        progressed = false
+        let sdi: U32 = 0
+        while sdi < sd_lim {
+            let sdii: U32 = sdi % STRUCT_CAP
+            if !sd_done[sdii & 255] && a.sd_gen_ord[sdii] == 0 && emit_struct_deps_ready(a, sdii, &sd_done, &en_done) {
+                put_struct_one(o, s, a, sdii)
+                sd_done[sdii & 255] = true
+                progressed = true
+            }
+            sdi += 1
+        }
+        let ei: U32 = 0
+        while ei < en_lim {
+            let eii: U32 = ei % ENUM_CAP
+            if !en_done[eii & 255] && a.en_is_tagged[eii] && emit_tagged_enum_deps_ready(a, eii, &sd_done, &en_done) {
+                put_tagged_enum_one(o, s, a, eii)
+                en_done[eii & 255] = true
+                progressed = true
+            }
+            ei += 1
+        }
+    }
+    let sdi2: U32 = 0
+    while sdi2 < sd_lim {
+        let sdii: U32 = sdi2 % STRUCT_CAP
+        if !sd_done[sdii & 255] && a.sd_gen_ord[sdii] == 0 {
+            put_struct_one(o, s, a, sdii)
+            sd_done[sdii & 255] = true
+        }
+        sdi2 += 1
+    }
+    let ei2: U32 = 0
+    while ei2 < en_lim {
+        let eii: U32 = ei2 % ENUM_CAP
+        if !en_done[eii & 255] && a.en_is_tagged[eii] {
+            put_tagged_enum_one(o, s, a, eii)
+            en_done[eii & 255] = true
+        }
+        ei2 += 1
+    }
+    put_gen_structs(o, s, a)
 }
 
 fn put_bin_op(o: &mut OutBuf, op: U32) -> Unit {
@@ -5666,8 +5758,7 @@ fn put_preamble(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Bool {
     put_wrap_typedefs(o, a)
     put_consts(o, s, a)
     put_enums(o, s, a)
-    put_structs(o, s, a)
-    put_tagged_enums(o, s, a)
+    put_composites_topo(o, s, a)
     put_struct_wrap_typedefs(o, s, a)
     let fi: U32 = 0
     while fi < a.fn_count {

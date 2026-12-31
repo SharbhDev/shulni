@@ -7951,6 +7951,169 @@ int main(void) {
         }
     }
 
+    // Topological composite typedef ordering and enum/interface struct-field resolution.
+    {
+        let tc_sn = out_dir.join("topo_composites.sn");
+        let tc_c1 = out_dir.join("topo_composites_1.c");
+        let tc_c2 = out_dir.join("topo_composites_2.c");
+        let tc_harness = out_dir.join("topo_composites_harness.c");
+        let tc_bin = out_dir.join(if is_msvc {
+            "topo_composites_bin.exe"
+        } else {
+            "topo_composites_bin"
+        });
+        fs::write(
+            &tc_sn,
+            r#"pub struct Holder {
+    slot: Slot,
+    tail: U32,
+}
+pub struct Outer {
+    inner: Inner,
+    arr: [Inner; 2],
+    tag: U32,
+}
+pub struct Inner {
+    x: U32,
+    y: U32,
+    z: U32,
+}
+pub struct Cell {
+    v: U32,
+}
+pub struct Pair {
+    a: U32,
+    b: U32,
+}
+pub interface Slot {
+    fn get(self: &Self) -> U32 ! {}
+    fn set(self: &mut Self, v: U32) -> Unit ! {}
+}
+impl Slot for Cell {
+    fn get(self: &Cell) -> U32 ! {} {
+        self.v
+    }
+    fn set(self: &mut Cell, v: U32) -> Unit ! {} {
+        self.v = v
+    }
+}
+impl Slot for Pair {
+    fn get(self: &Pair) -> U32 ! {} {
+        self.a + self.b
+    }
+    fn set(self: &mut Pair, v: U32) -> Unit ! {} {
+        self.a = v
+        self.b = 1
+    }
+}
+enum OuterMsg {
+    Wrap(PrivMsg),
+    Empty,
+}
+struct Envelope {
+    msg: PrivMsg,
+    tail: U32,
+}
+enum PrivMsg {
+    Small(U32),
+    Big(Inner),
+}
+pub struct Node {
+    val: U32,
+    next: Handle<Node>,
+}
+pub fn run_topo() -> U32 ! {} {
+    let c = Cell { v: 10 }
+    let h = Holder { slot: Slot::Cell(c), tail: 7 }
+    h.slot.set(42)
+    let g1: U32 = h.slot.get()
+    let p = Pair { a: 3, b: 4 }
+    let h2 = Holder { slot: Slot::Pair(p), tail: 9 }
+    let g2: U32 = h2.slot.get()
+    let inner = Inner { x: 1, y: 2, z: 3 }
+    let inner2 = Inner { x: 4, y: 5, z: 6 }
+    let outer = Outer { inner: inner, arr: [inner, inner2], tag: 11 }
+    let o_sum: U32 = outer.inner.x + outer.inner.z + outer.tag
+    let env = Envelope { msg: PrivMsg::Big(inner), tail: 5 }
+    let e_sum: U32 = match env.msg {
+        PrivMsg::Small(v) => v,
+        PrivMsg::Big(b) => b.x + b.y + b.z,
+    }
+    let om = OuterMsg::Wrap(PrivMsg::Small(13))
+    let m_sum: U32 = match om {
+        OuterMsg::Wrap(pm) => 13,
+        OuterMsg::Empty => 0,
+    }
+    g1 + h.tail + g2 + h2.tail + o_sum + e_sum + env.tail + m_sum
+}
+"#,
+        )
+        .map_err(|e| e.to_string())?;
+        for out_c in [&tc_c1, &tc_c2] {
+            let r = Command::new(&host_bin)
+                .arg(&tc_sn)
+                .arg(out_c)
+                .output()
+                .map_err(|e| format!("run host stage2 on topo_composites: {e}"))?;
+            assert!(
+                r.status.success(),
+                "self-compile topo_composites failed ({:?}): {}",
+                r.status.code(),
+                String::from_utf8_lossy(&r.stderr)
+            );
+        }
+        let b1 = fs::read(&tc_c1).map_err(|e| e.to_string())?;
+        let b2 = fs::read(&tc_c2).map_err(|e| e.to_string())?;
+        assert_eq!(
+            srx_sn::sha256::sha256_hex(&b1),
+            srx_sn::sha256::sha256_hex(&b2),
+            "non-deterministic SHA-256 on topo_composites"
+        );
+        let c_text = String::from_utf8_lossy(&b1);
+        let pos = |pat: &str| -> usize {
+            c_text
+                .find(pat)
+                .unwrap_or_else(|| panic!("missing `{pat}` in topo_composites C11:\n{c_text}"))
+        };
+        assert!(pos("} srx_Inner_t;") < pos("} srx_Outer_t;"));
+        assert!(pos("} srx_Inner_t;") < pos("} srx_PrivMsg_t;"));
+        assert!(pos("} srx_PrivMsg_t;") < pos("} srx_Envelope_t;"));
+        assert!(pos("} srx_PrivMsg_t;") < pos("} srx_OuterMsg_t;"));
+        assert!(pos("} srx_Cell_t;") < pos("} srx_Slot_t;"));
+        assert!(pos("} srx_Pair_t;") < pos("} srx_Slot_t;"));
+        assert!(pos("} srx_Slot_t;") < pos("} srx_Holder_t;"));
+        assert!(c_text.contains("} srx_Node_t;"));
+        fs::write(
+            &tc_harness,
+            r#"
+#include <stdint.h>
+uint32_t sn_run_topo(void);
+int main(void) {
+    return sn_run_topo() == 104U ? 0 : 1;
+}
+"#,
+        )
+        .map_err(|e| e.to_string())?;
+        compile_c11(
+            &cc,
+            is_msvc,
+            &out_dir,
+            &out_dir,
+            &["topo_composites_1.c", "topo_composites_harness.c"],
+            &tc_bin,
+            true,
+        )?;
+        let ok_run = Command::new(&tc_bin)
+            .output()
+            .map_err(|e| format!("run topo_composites: {e}"))?;
+        let ok_err = String::from_utf8_lossy(&ok_run.stderr);
+        assert!(
+            ok_run.status.success() && !ok_err.contains("runtime error:"),
+            "topo_composites runtime failed ({:?}): {ok_err}",
+            ok_run.status.code()
+        );
+    }
+
     // #399: a literal value that does not fit its declared type is rejected (ERR_INT_RANGE).
     for (label, src, ok) in [
         ("ret", "pub fn f() -> U8 ! {} { 300 }\n", false),
