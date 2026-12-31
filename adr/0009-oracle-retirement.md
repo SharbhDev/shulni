@@ -42,7 +42,7 @@ Shulni (`sn` / `.sn`) maintains pure-Rust bootstrap crates alongside native `.sn
    * Fail closed with `exit 4` (`SRX_ERR_ORACLE_RETIRED`) after retirement, preserving `exit 3` for I/O errors.
 
 6. **Protected ledgers preserved:**
-   * Keep `.srx/gates.yaml` (`18 + 7`), `.srx/c11-toolchains.yaml` (`6`), `tasks.yaml` (`30`), `dossiers/` (`24`), and `brand/themes/shulni.toml` unchanged in count and schema.
+   * Keep `.srx/gates.yaml` (`18 + 7`), `.srx/c11-toolchains.yaml` (`6`), `tasks.yaml` (`30`), and `brand/themes/shulni.toml` unchanged in count and schema. `dossiers/` count is a coordination surface. Dated snapshot (`2026-12-31`): live catalog holds `25` dossiers.
    * Keep `SN-DEF-007` physical hardware runs unblocked.
 
 ## Consequences

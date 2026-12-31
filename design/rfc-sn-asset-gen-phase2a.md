@@ -20,7 +20,7 @@ Phase 2A splits into two decoupled slices so the zero-CLI backend wins land inde
 * **Slice 2A-1 (Zero new CLI, manifest, or diagnostics):** File-scope `static const` `.rodata` hoisting in `Backend Tier 1` plus plain-old-data (POD) struct-array Section 11 interning and single-element linear-memory loading in `Backend Tier 2`. This removes the `> 20 s` C compile stall and `3.43 MB` `.wasm` CSV bloat for all existing `v1` inline assets.
 * **Slice 2A-2 (Opt-in `mode = "blob"` + probed C23 `#embed`):** `StaticBlobIr` binding via explicit `--assets-manifest <path>` (host wrapper I/O seam), canonical stub verification, and probed ISO C23 `#embed` for `RawBytes >= 4,096 B`. `mode = "inline"` remains the default.
 
-Phase 2A preserves `LLGUIDANCE_EBNF`, `.sn` grammar, `stdlib-index` (`<= 2,000` tokens, `G15`), `SRX_ABI_VERSION 1u`, and all frozen counts (`18` primary + `7` PQC gates, `6` toolchains, `30` `G2` tasks, `24` peer dossiers). It adds zero compiler plugins (`SN-AF-004`) and zero ambient compile-time I/O (`SN-P03`).
+Phase 2A preserves `LLGUIDANCE_EBNF`, `.sn` grammar, `stdlib-index` (`<= 2,000` tokens, `G15`), `SRX_ABI_VERSION 1u`, and all frozen counts (`18` primary + `7` PQC gates, `6` toolchains, `30` `G2` tasks). `dossiers/` count is a coordination surface. Dated snapshot (`2026-12-31`): live catalog holds `25` dossiers. It adds zero compiler plugins (`SN-AF-004`) and zero ambient compile-time I/O (`SN-P03`).
 
 ### Key Terms
 
@@ -341,7 +341,7 @@ static const uint8_t sn_blob_0a1b2c_0[262144u] = {
 
 ## Detailed Implementation Plan (Post-`G8` & Post-`SN-DEF-007`)
 
-All items preserve frozen counts (`.srx/gates.yaml`: `18 + 7`, `.srx/c11-toolchains.yaml`: `6`, `bench/llm/tasks.yaml`: `30`, `dossiers/`: `24`, `SRX_ABI_VERSION 1u`).
+All items preserve frozen counts (`.srx/gates.yaml`: `18 + 7`, `.srx/c11-toolchains.yaml`: `6`, `bench/llm/tasks.yaml`: `30`, `SRX_ABI_VERSION 1u`). `dossiers/` count is a coordination surface. Dated snapshot (`2026-12-31`): live catalog holds `25` dossiers.
 
 ### Slice 2A-1 (Zero New CLI, Manifest, or Diagnostics)
 

@@ -16,7 +16,7 @@ This directory stores standalone architecture, strategy, roadmap, landscape, wor
 | [roadmap.md](./roadmap.md) | Active | Dual-gate SemVer roadmap (`v0.0.1` to `v1.0.0`), honest `v0.0.1` audit, `G0`–`G17` crosswalk. |
 | [gtm.md](./gtm.md) | Active | 4-phase Go-To-Market strategy, C11 leaf wedge, KPIs, and pivot triggers. |
 | [business.md](./business.md) | Proposed | Act-2 business model, `Apache-2.0` (`LLVM-exception`) boundary, `M4`-gated pricing, and commercial risk frameworks. |
-| [landscape.md](./landscape.md) | Active | 25-language competitive verdict matrix, category SWOT, and STRIDE comparison. |
+| [landscape.md](./landscape.md) | Active | 26-language competitive verdict matrix, category SWOT, and STRIDE comparison. |
 | [workflows.md](./workflows.md) | Active | Agentic compiler workflows, worktrees, `.agents/` doors, and 3-OS C11 matrix. |
 | [journeys.md](./journeys.md) | Active | Five end-to-end journeys (`Prangri`, `Sharbh`, `RP2350`, C11 leaf, local agent). |
 | [portal.md](./portal.md) | Active | Dual-target `sn-site` portal architecture, zero-JS CSP, and `sn-arcade` airlock. |
@@ -32,6 +32,7 @@ This directory stores standalone architecture, strategy, roadmap, landscape, wor
 | [rfc-zero-churn-hardening.md](./rfc-zero-churn-hardening.md) | Implemented | Pre-`v0.3.0` opt-in `allowed_effects`/`allow_extern` ceilings, `extern fn` takeover fix, `CoreReactor` `complete_escalated_fd`, and `sn-verify` shrinking/vacuity. |
 | [rfc-rust-to-shulni-migration.md](./rfc-rust-to-shulni-migration.md) | Superseded | Initial brainstorm brief superseded by `rfc-oracle-retirement.md`. |
 | [rfc-ftlc-lessons.md](./rfc-ftlc-lessons.md) | Active | Track 1 out-of-band C11/C23/C++23 dev-loop benchmark, 10k-LOC baseline receipt, dossier routing, `OQ-5` `Backend Tier 3` lessons, and plugin-free `sn-asset-gen`. |
+| [rfc-vx-lessons.md](./rfc-vx-lessons.md) | Active | Vx capacity-admission lessons, `dossiers/vx/` peer routing, later fail-closed RP2350 estimate lock, and refused MLIR/GPU imports. |
 | [rfc-sn-asset-gen.md](./rfc-sn-asset-gen.md) | Implemented | Standalone pure-Rust `crates/sn-asset-gen` `v1` (`ISO C11 ∩ C23`): `sn.assets.toml`, `raw_bytes`/`csv` emitters, `--check` drift gate, and Phase 1.5 gate before C23 `#embed`. |
 | [rfc-sn-asset-gen-review.md](./rfc-sn-asset-gen-review.md) | Resolved | Consolidated 5-stage Goldfish review report for `design/rfc-sn-asset-gen.md` (`11` Blockers, `10` Majors, `6` Nits resolved). |
 | [rfc-sn-asset-gen-bench.md](./rfc-sn-asset-gen-bench.md) | Active | Track 4 Phase 1.5 `sn-asset-gen` 3-OS empirical receipts (`macos-aarch64`, `linux-x86_64` GCC 15.2/Clang 20.1, `windows-x86_64` MSVC 19.52/MinGW GCC 15.2/Clang 20.1; Gate A/B/C `go`). |
@@ -52,7 +53,7 @@ This directory stores standalone architecture, strategy, roadmap, landscape, wor
 * [principles/README.md](../principles/README.md) — 12-principle normative constitution (`SN-P01` to `SN-P12`).
 * [plan/README.md](../plan/README.md) — Git-native backlog, epics, tasks, and Mermaid DAG.
 * [features/README.md](../features/README.md) — Feature freeze, refused anti-features, and sensible defaults.
-* [dossiers/README.md](../dossiers/README.md) — 24 live-verified agentic and systems language dossiers.
+* [dossiers/README.md](../dossiers/README.md) — 25 live-verified agentic and systems language dossiers.
 * [research/README.md](../research/README.md) — Verified `T1`–`T5` academic literature catalog.
 * [brand/DESIGN.md](../brand/DESIGN.md) — Dual-Register Brand Grammar and typography rules.
 * [specs/README.md](../specs/README.md) — Normative compiler, memory, ABI, and WASI specs.

@@ -1,4 +1,4 @@
-# Shulni Peer Language Dossier Catalog (`24` Tier-1 Dossiers)
+# Shulni Peer Language Dossier Catalog (`25` Tier-1 Dossiers)
 
 * **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Version:** `0.0.1`
@@ -6,9 +6,9 @@
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Landscape Matrix](../design/landscape.md) | [Primary Sources](./sources.md) | [Vision & SWOT](../design/vision.md) | [GTM Strategy](../design/gtm.md)
 
-This catalog indexes `24` live-verified Tier-1 dossiers covering contemporary performance-targeting agentic languages (`14`) and systems/effect/linear baselines (`10`). Every dossier contains all six analytical frameworks (`SWOT`, `STRIDE`, `TCO`, `JTBD`, `FMEA`, `GTM`), `Toolchain and Agent Workflow Contract`, and `## How Shulni Surpasses or Uses This` (enforced by `cargo xtask docs check`).
+This catalog indexes `25` live-verified Tier-1 dossiers covering contemporary performance-targeting agentic languages (`15`) and systems/effect/linear baselines (`10`). Every dossier contains all six analytical frameworks (`SWOT`, `STRIDE`, `TCO`, `JTBD`, `FMEA`, `GTM`), `Toolchain and Agent Workflow Contract`, and `## How Shulni Surpasses or Uses This` (enforced by `cargo xtask docs check`).
 
-## Group 1 — Contemporary Agentic & AI-Native Performance Languages (`14`)
+## Group 1 — Contemporary Agentic & AI-Native Performance Languages (`15`)
 
 | Dossier | Upstream | License | Verdict | Key Takeaway for Shulni |
 | :--- | :--- | :--- | :--- | :--- |
@@ -26,6 +26,7 @@ This catalog indexes `24` live-verified Tier-1 dossiers covering contemporary pe
 | [blood-jkindrix](./blood-jkindrix/README.md) | `jkindrix/blood` | `Apache-2.0` | `Supersede` | Algebraic effects + gen memory + LLVM (distinct from `anomalyco/blood`). |
 | [mog](./mog/README.md) | `voltropy/mog` | `MIT` | `Interop` | Pure-Rust `rqbe` backend + ~`6k` LOC cap-gated embedded runtime. |
 | [cleverlang](./cleverlang/README.md) | `cleverlang/cleverlang` | `Apache-2.0 + LLVM` | `Supersede` | `clever.toml` `caps`, 2nd-class borrows, Lean 4 `law` proofs; Shulni keeps `G9` & pure Rust. |
+| [vx](./vx/README.md) | `vx-lang/Vx` | `Apache-2.0 + LLVM` | `Supersede` | Capacity admission before codegen; Shulni authors MCU/SBC/ADE in `.sn`. GPU/NPU kernels stay host-only. Mojo owns GPU/MLIR `Interop`. |
 
 ## Group 2 — Systems, Effect, Linear & Formal Baselines (`10`)
 

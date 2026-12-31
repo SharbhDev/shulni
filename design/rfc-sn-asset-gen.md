@@ -41,7 +41,7 @@ Hand-written `.sn` tables drift from source files during edits. Adding `StaticBl
 5. Keep strict ISO `C11 ∩ C23` output with zero C++23-only syntax and `109`-keyword `ADR-0011` safety.
 6. Reject traversal, symlinks, reserved Windows names, `K-INV-12` secrets, and `Secret<T>` / `@crypto_leaf` (`SN-INV-01`).
 7. Gate `StaticBlobIr` and probed C23 `#embed` on Phase 1.5 receipts (`G1` failure and `>= 2%` gain).
-8. Preserve frozen counts: `18` primary + `7` PQC gates, `6` toolchains, `30` `G2` tasks, `24` language dossiers, and `SRX_ABI_VERSION 1u`.
+8. Preserve frozen counts: `18` primary + `7` PQC gates, `6` toolchains, `30` `G2` tasks, and `SRX_ABI_VERSION 1u`. Dated snapshot (`2026-12-31`): `dossiers/` count is a coordination surface.
 
 ## Non-Goals
 
@@ -268,7 +268,7 @@ No compiler, IR, ABI, or lockfile changes land in `v1`. Before Phase 2A, run **P
 
 ## Detailed Implementation Plan
 
-Implementation starts only after `G8` (`SN-DEF-008`) and `SN-DEF-007` close. All changes add zero external Cargo dependencies. They preserve frozen counts (`.srx/gates.yaml`: `18 + 7`, `.srx/c11-toolchains.yaml`: `6`, `bench/llm/tasks.yaml`: `30`, `dossiers/`: `24`, `SRX_ABI_VERSION 1u`).
+Implementation starts only after `G8` (`SN-DEF-008`) and `SN-DEF-007` close. All changes add zero external Cargo dependencies. They preserve frozen counts (`.srx/gates.yaml`: `18 + 7`, `.srx/c11-toolchains.yaml`: `6`, `bench/llm/tasks.yaml`: `30`, `SRX_ABI_VERSION 1u`). Dated snapshot (`2026-12-31`): `dossiers/` count is a coordination surface.
 
 `crates/sn-asset-gen` joins `workspace.exclude` in `Cargo.toml:11–22` (matching `sn-xtask`, `sn-verify`, and `sn-site` — excluded standalone pure-Rust crates).
 

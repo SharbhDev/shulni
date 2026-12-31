@@ -921,7 +921,7 @@ fn collect_docs(repo_root: &Path) -> Result<Vec<DocPage>, SiteError> {
             "design/landscape",
             "Competitive Language Landscape",
             "Landscape",
-            "16-language matrix, category SWOT, and cross-category STRIDE takeaways.",
+            "26-language matrix, category SWOT, and cross-category STRIDE takeaways.",
             "design/landscape.md",
         ),
         (
@@ -1052,9 +1052,9 @@ fn collect_docs(repo_root: &Path) -> Result<Vec<DocPage>, SiteError> {
         ),
         (
             "dossiers/index",
-            "Peer Language Dossier Catalog (24)",
+            "Peer Language Dossier Catalog (25)",
             "Landscape",
-            "Index of 24 live-verified agentic and systems/effect peer-language dossiers.",
+            "Index of 25 live-verified agentic and systems/effect peer-language dossiers.",
             "dossiers/README.md",
         ),
         (

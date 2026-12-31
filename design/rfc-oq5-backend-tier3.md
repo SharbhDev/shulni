@@ -64,7 +64,7 @@ Three permanent Shulni constraints also block a closed-world native emitter:
   * `K-INV-12`: Secret-redaction rule scrubbing sensitive tokens from stderr via `SECRET_DIAGNOSTIC_PREFIXES` (`crates/srx-sn/src/c11.rs:153`).
   * `capability_change`: Lowercase JSONL `fix_kind` value (`specs/sn.md` §5) indicating backend or capability routing changes.
   * `unprefixed`: Symbol names emitted without a leading underscore (`_`), matching Linux `ELF64` rules.
-  * `dossiers/`: Catalog of `24` peer programming language dossiers ([dossiers/README.md](../dossiers/README.md)).
+  * `dossiers/`: Catalog of peer programming language dossiers ([dossiers/README.md](../dossiers/README.md)). Count is a coordination surface.
   * `SN-P02` / `SN-P05` / `SN-P10`: Principles for crypto isolation, soundness, and FFI seams.
   * `SN-DEF-007` / `SN-DEF-008`: Deferred hardware/LLM runs and `G8` self-hosting work ([DEFERRED.md](../DEFERRED.md)).
 
@@ -82,7 +82,7 @@ Three permanent Shulni constraints also block a closed-world native emitter:
 | `G17.3` | External `-fno-lto` PQC `.a` archive crypto isolation. |
 | `G17.4` | `RP2350` Flash vault stays `<= 64 KiB`. |
 
-* **Frozen Counts:** [.srx/gates.yaml](../.srx/gates.yaml) keeps `18 + 7` gates. [.srx/c11-toolchains.yaml](../.srx/c11-toolchains.yaml) keeps `6` toolchains. `bench/llm/tasks.yaml` keeps `30` `G2` tasks. `dossiers/` keeps `24` languages. `SRX_ABI_VERSION` stays `1u`.
+* **Frozen Counts:** [.srx/gates.yaml](../.srx/gates.yaml) keeps `18 + 7` gates. [.srx/c11-toolchains.yaml](../.srx/c11-toolchains.yaml) keeps `6` toolchains. `bench/llm/tasks.yaml` keeps `30` `G2` tasks. `dossiers/` count is a coordination surface. `SRX_ABI_VERSION` stays `1u`. Dated snapshot (`2026-12-31`): live catalog holds `25` dossiers.
 
 ## Goals
 
@@ -301,7 +301,7 @@ Record either Go or No-Go in `adr/0012-oq5-backend-tier3.md`.
 
 ## Detailed Implementation Plan
 
-Phase 0 runs independently using existing `crates/sn-xtask/src/bench_devloop.rs`. Phases 1 and 2 start only after `G8` (`SN-DEF-008`) closes and Phase 0 reports Go. Post-`G8` prerequisites supply `compiler/srx-sn/` IR/CLI/I/O and `bootstrap/stage0/stage0_min.c`. Retiring `crates/srx-sn/` receives zero `Tier 3` code ([ADR-0009](../adr/0009-oracle-retirement.md)). Add zero external Cargo dependencies. Keep all frozen counts unchanged (`18 + 7` gates, `6` toolchains, `30` `G2` tasks, `24` dossiers, `SRX_ABI_VERSION 1u`).
+Phase 0 runs independently using existing `crates/sn-xtask/src/bench_devloop.rs`. Phases 1 and 2 start only after `G8` (`SN-DEF-008`) closes and Phase 0 reports Go. Post-`G8` prerequisites supply `compiler/srx-sn/` IR/CLI/I/O and `bootstrap/stage0/stage0_min.c`. Retiring `crates/srx-sn/` receives zero `Tier 3` code ([ADR-0009](../adr/0009-oracle-retirement.md)). Add zero external Cargo dependencies. Keep all frozen counts unchanged (`18 + 7` gates, `6` toolchains, `30` `G2` tasks, `SRX_ABI_VERSION 1u`).
 
 ### Phase 0: Decomposed Baseline Benchmark and Go/No-Go ADR
 
