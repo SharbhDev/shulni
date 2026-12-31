@@ -153,10 +153,23 @@ fn validate_bundle_header_value(field: &str, value: &str, allow_empty: bool) -> 
             "Bundle header field '{field}' exceeds {MAX_BUNDLE_HEADER_VALUE_BYTES} byte cap."
         ));
     }
-    if has_control_or_invisible(value) || value.contains('"') || value.contains('\\') {
+    if value != value.trim()
+        || has_control_or_invisible(value)
+        || value.contains('"')
+        || value.contains('\\')
+    {
         return Err(format!(
             "Invalid character rejected in bundle header field '{field}'."
         ));
+    }
+    if field == "name"
+        && (value.starts_with('-')
+            || value.contains('/')
+            || value.contains(':')
+            || value.contains("..")
+            || is_windows_reserved_device_name(value))
+    {
+        return Err("Unsafe package name rejected in bundle header field 'name'.".to_owned());
     }
     Ok(())
 }
@@ -1117,5 +1130,45 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn bundle_header_rejects_untrimmed_values_and_unsafe_package_names() {
+        let payload = b"pub fn x() -> U32 ! {} { 1 }\n".to_vec();
+        let hash = sha256_hex(&payload);
+        let one_file = || {
+            vec![BundleFile {
+                rel_path: "src/lib.sn".to_owned(),
+                sha256: hash.clone(),
+                bytes: payload.clone(),
+            }]
+        };
+        for bad_name in [
+            " pkg",
+            "pkg ",
+            "-flag",
+            "a/b",
+            "../escape",
+            "c:drive",
+            "CON",
+            "nul",
+            "COM1",
+        ] {
+            assert!(
+                encode_bundle(bad_name, "0.1.0", "0", "0", true, 1, one_file()).is_err(),
+                "expected bundle name rejection for {bad_name:?}"
+            );
+            let crafted = format!(
+                "{BUNDLE_MAGIC}\nname={bad_name}\nversion=0.1.0\nmanifest_sha256=0\nlock_sha256=0\nmcu_ready=true\nmodule_count=0\nfile_count=0\n---\n"
+            );
+            let sha = sha256_hex(crafted.as_bytes());
+            assert!(
+                parse_and_verify_bundle(crafted.as_bytes(), &sha).is_err(),
+                "expected parse rejection for {bad_name:?}"
+            );
+        }
+        assert!(encode_bundle("pkg", " 0.1.0", "0", "0", true, 1, one_file()).is_err());
+        assert!(encode_bundle("pkg", "0.1.0 ", "0", "0", true, 1, one_file()).is_err());
+        assert!(encode_bundle("valid_pkg-1", "0.1.0", "0", "0", true, 1, one_file()).is_ok());
     }
 }
