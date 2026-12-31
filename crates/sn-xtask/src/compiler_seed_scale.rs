@@ -95,7 +95,7 @@ const HOST_AST_GROUPS: &[AstGroupSpec] = &[
             ("mod_name_h", "U64", "0"),
         ],
         8,
-        16,
+        32,
     ),
     (
         "IMP_CAP",
@@ -110,7 +110,7 @@ const HOST_AST_GROUPS: &[AstGroupSpec] = &[
             ("imp_is_pub", "Bool", "false"),
         ],
         32,
-        320,
+        512,
     ),
     (
         "ENUM_CAP",
@@ -126,7 +126,7 @@ const HOST_AST_GROUPS: &[AstGroupSpec] = &[
             ("en_is_iface", "Bool", "false"),
         ],
         8,
-        32,
+        64,
     ),
     (
         "VARIANT_CAP",
@@ -140,7 +140,7 @@ const HOST_AST_GROUPS: &[AstGroupSpec] = &[
             ("ev_pty_is_secret", "Bool", "false"),
         ],
         32,
-        160,
+        256,
     ),
     (
         "CONST_CAP",
@@ -156,7 +156,7 @@ const HOST_AST_GROUPS: &[AstGroupSpec] = &[
             ("cn_ty", "U32", "0"),
         ],
         32,
-        256,
+        512,
     ),
     (
         "STRUCT_CAP",
@@ -175,7 +175,7 @@ const HOST_AST_GROUPS: &[AstGroupSpec] = &[
             ("sd_gen_ord", "U32", "0"),
         ],
         8,
-        32,
+        64,
     ),
     (
         "FIELD_CAP",
@@ -189,7 +189,7 @@ const HOST_AST_GROUPS: &[AstGroupSpec] = &[
             ("sf_is_secret", "Bool", "false"),
         ],
         32,
-        256,
+        512,
     ),
     (
         "INIT_CAP",
@@ -200,7 +200,7 @@ const HOST_AST_GROUPS: &[AstGroupSpec] = &[
             ("si_expr", "U32", "0"),
         ],
         64,
-        512,
+        1024,
     ),
     (
         "FN_CAP",
@@ -243,7 +243,7 @@ const HOST_AST_GROUPS: &[AstGroupSpec] = &[
             ("fn_impl_ty_h", "U64", "0"),
         ],
         32,
-        256,
+        512,
     ),
     (
         "PARAM_CAP",
@@ -264,7 +264,7 @@ const HOST_AST_GROUPS: &[AstGroupSpec] = &[
             ("p_gn", "U32", "0"),
         ],
         64,
-        1024,
+        2048,
     ),
     (
         "REQ_CAP",
@@ -275,7 +275,7 @@ const HOST_AST_GROUPS: &[AstGroupSpec] = &[
             ("req_is_ensures", "Bool", "false"),
         ],
         32,
-        128,
+        256,
     ),
     (
         "MATCH_ARM_CAP",
@@ -293,7 +293,7 @@ const HOST_AST_GROUPS: &[AstGroupSpec] = &[
             ("ma_expr", "U32", "0"),
         ],
         32,
-        256,
+        512,
     ),
     (
         "STMT_CAP",
@@ -312,7 +312,7 @@ const HOST_AST_GROUPS: &[AstGroupSpec] = &[
             ("st_expr2", "U32", "0"),
         ],
         256,
-        16384,
+        32768,
     ),
     (
         "EXPR_CAP",
@@ -328,9 +328,9 @@ const HOST_AST_GROUPS: &[AstGroupSpec] = &[
             ("ex_argc", "U32", "0"),
         ],
         512,
-        61440,
+        163840,
     ),
-    ("CALL_ARG_CAP", &[("ca_expr", "U32", "0")], 256, 12288),
+    ("CALL_ARG_CAP", &[("ca_expr", "U32", "0")], 256, 65536),
     (
         "TC_CAP",
         &[
@@ -343,7 +343,7 @@ const HOST_AST_GROUPS: &[AstGroupSpec] = &[
             ("tc_gfi", "U32", "255"),
         ],
         32,
-        128,
+        256,
     ),
     (
         "GEN_STRUCT_CAP",
@@ -355,7 +355,7 @@ const HOST_AST_GROUPS: &[AstGroupSpec] = &[
             ("gs_n", "U32", "0"),
         ],
         16,
-        64,
+        128,
     ),
     (
         "GEN_FN_CAP",
@@ -367,7 +367,7 @@ const HOST_AST_GROUPS: &[AstGroupSpec] = &[
             ("gf_n", "U32", "0"),
         ],
         32,
-        128,
+        256,
     ),
 ];
 
@@ -413,7 +413,7 @@ fn scale_ast_group(
 }
 
 /// Scales live `wave4/selfhost` sources deterministically to host compiler capacities
-/// (`SRC_CAP=655360`, `TOK_CAP=131072`, `OUT_CAP=1572864`).
+/// (`SRC_CAP=1048576`, `TOK_CAP=262144`, `OUT_CAP=3145728`).
 pub fn scale_wave4_selfhost_to_host(
     lex_src: &str,
     parse_src: &str,
@@ -424,25 +424,25 @@ pub fn scale_wave4_selfhost_to_host(
     replace_exact_once(
         &mut host_lex,
         "pub const SRC_CAP: U32 = 4096",
-        "pub const SRC_CAP: U32 = 655360",
+        "pub const SRC_CAP: U32 = 1048576",
         "SRC_CAP",
     )?;
     replace_exact_once(
         &mut host_lex,
         "bytes: [U8; 4096]",
-        "bytes: [U8; 655360]",
+        "bytes: [U8; 1048576]",
         "SrcBuf.bytes",
     )?;
     replace_exact_once(
         &mut host_lex,
         "bytes: [0; 4096]",
-        "bytes: [0; 655360]",
+        "bytes: [0; 1048576]",
         "src_new",
     )?;
     replace_exact_once(
         &mut host_lex,
         "pub const TOK_CAP: U32 = 1024",
-        "pub const TOK_CAP: U32 = 131072",
+        "pub const TOK_CAP: U32 = 262144",
         "TOK_CAP",
     )?;
     for &(name, ty) in &[
@@ -455,13 +455,13 @@ pub fn scale_wave4_selfhost_to_host(
         replace_exact_once(
             &mut host_lex,
             &format!("{name}: [{ty}; 1024]"),
-            &format!("{name}: [{ty}; 131072]"),
+            &format!("{name}: [{ty}; 262144]"),
             name,
         )?;
         replace_exact_once(
             &mut host_lex,
             &format!("{name}: [0; 1024]"),
-            &format!("{name}: [0; 131072]"),
+            &format!("{name}: [0; 262144]"),
             name,
         )?;
     }
@@ -470,31 +470,70 @@ pub fn scale_wave4_selfhost_to_host(
     for &(cap_name, fields, old_n, new_n) in HOST_AST_GROUPS {
         scale_ast_group(&mut host_parse, cap_name, fields, old_n, new_n)?;
     }
+    for &(from, to, label) in &[
+        (
+            "let arr_elems: [U32; 256] = [0; 256]",
+            "let arr_elems: [U32; 4096] = [0; 4096]",
+            "arr_elems_decl",
+        ),
+        ("if ec >= 64 {", "if ec >= 1024 {", "arr_elems_ec_cap"),
+        (
+            "arr_elems[asp * 64 + ec]",
+            "arr_elems[asp * 1024 + ec]",
+            "arr_elems_ec_set",
+        ),
+        (
+            "arr_elems[asp * 64 + ei]",
+            "arr_elems[asp * 1024 + ei]",
+            "arr_elems_ec_get",
+        ),
+        ("if acnt >= 64 {", "if acnt >= 1024 {", "arr_elems_acnt_cap"),
+        (
+            "arr_elems[aidx * 64 + acnt]",
+            "arr_elems[aidx * 1024 + acnt]",
+            "arr_elems_acnt_set",
+        ),
+        (
+            "arr_elems[aidx * 64 + ei]",
+            "arr_elems[aidx * 1024 + ei]",
+            "arr_elems_acnt_get",
+        ),
+    ] {
+        replace_exact_once(&mut host_parse, from, to, label)?;
+    }
 
     let mut host_emit = emit_src.to_owned();
     replace_exact_once(
         &mut host_emit,
         "pub const OUT_CAP: U32 = 16384",
-        "pub const OUT_CAP: U32 = 1572864",
+        "pub const OUT_CAP: U32 = 3145728",
         "OUT_CAP",
     )?;
     replace_exact_once(
         &mut host_emit,
         "bytes: [U8; 16384]",
-        "bytes: [U8; 1572864]",
+        "bytes: [U8; 3145728]",
         "OutBuf.bytes",
     )?;
     replace_exact_once(
         &mut host_emit,
         "bytes: [0; 16384]",
-        "bytes: [0; 1572864]",
+        "bytes: [0; 3145728]",
         "out_new",
+    )?;
+
+    let mut host_check = check_src.to_owned();
+    replace_exact_once(
+        &mut host_check,
+        "if sp + n + 2 > 512 {",
+        "if (!wide && sp + n + 2 > 512) || (wide && sp + 2 > 512) {",
+        "check_wide_stack_guard",
     )?;
 
     Ok(HostScaledSources {
         lex: host_lex,
         parse: host_parse,
-        check: check_src.to_owned(),
+        check: host_check,
         emit: host_emit,
     })
 }
@@ -605,13 +644,23 @@ mod tests {
         let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let (lex, parse, check, emit) = read_live_selfhost_sources(&repo_root)?;
         let scaled = scale_wave4_selfhost_to_host(&lex, &parse, &check, &emit)?;
-        assert!(scaled.lex.contains("pub const SRC_CAP: U32 = 655360"));
-        assert!(scaled.lex.contains("pub const TOK_CAP: U32 = 131072"));
-        assert!(scaled.parse.contains("pub const INIT_CAP: U32 = 512"));
-        assert!(scaled.parse.contains("pub const FN_CAP: U32 = 256"));
-        assert!(scaled.parse.contains("pub const EXPR_CAP: U32 = 61440"));
-        assert!(scaled.emit.contains("pub const OUT_CAP: U32 = 1572864"));
-        assert_eq!(scaled.check, check);
+        assert!(scaled.lex.contains("pub const SRC_CAP: U32 = 1048576"));
+        assert!(scaled.lex.contains("pub const TOK_CAP: U32 = 262144"));
+        assert!(scaled.parse.contains("pub const INIT_CAP: U32 = 1024"));
+        assert!(scaled.parse.contains("pub const FN_CAP: U32 = 512"));
+        assert!(scaled.parse.contains("pub const EXPR_CAP: U32 = 163840"));
+        assert!(scaled.parse.contains("pub const CALL_ARG_CAP: U32 = 65536"));
+        assert!(
+            scaled
+                .parse
+                .contains("let arr_elems: [U32; 4096] = [0; 4096]")
+        );
+        assert!(scaled.emit.contains("pub const OUT_CAP: U32 = 3145728"));
+        assert!(
+            scaled
+                .check
+                .contains("if (!wide && sp + n + 2 > 512) || (wide && sp + 2 > 512) {")
+        );
         let lpce = bundle_host_lpce_sources(&scaled);
         for expected in ["mod lex {", "mod parse {", "mod check {", "mod emit {"] {
             assert!(lpce.contains(expected), "missing {expected}");

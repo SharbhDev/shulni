@@ -381,6 +381,24 @@ pub(crate) const DEPOT_C_SRC: &str = concat!(
     "    return (strncmp(s, \"fn\", 2u) == 0 && (s[2] == ' ' || s[2] == '\\t'));\n",
     "}\n",
     "\n",
+    "static int s0_line_mentions_host_only_pqc(const char *s) {\n",
+    "    static const char needle[] = \"Aes256GcmSivHostOnly\";\n",
+    "    const size_t nlen = sizeof(needle) - 1u;\n",
+    "    int in_str = 0;\n",
+    "    const char *p = s;\n",
+    "    while (*p != '\\0') {\n",
+    "        if (*p == '\"') { in_str = !in_str; ++p; continue; }\n",
+    "        if (!in_str && p[0] == '/' && p[1] == '/') break;\n",
+    "        if (!in_str && strncmp(p, needle, nlen) == 0) {\n",
+    "            int left_ok = (p == s || !(isalnum((unsigned char)p[-1]) || p[-1] == '_'));\n",
+    "            int right_ok = !(isalnum((unsigned char)p[nlen]) || p[nlen] == '_');\n",
+    "            if (left_ok && right_ok) return 1;\n",
+    "        }\n",
+    "        ++p;\n",
+    "    }\n",
+    "    return 0;\n",
+    "}\n",
+    "\n",
     "static int s0_check_caps_and_mcu(const char *src_text, int check_caps, uint32_t allowed_eff_mask, int allow_extern, int is_mcu) {\n",
     "    const char *p = src_text;\n",
     "    while (*p != '\\0') {\n",
@@ -396,6 +414,10 @@ pub(crate) const DEPOT_C_SRC: &str = concat!(
     "        line[n] = '\\0';\n",
     "        s = s0_skip_ws(line);\n",
     "        if (s[0] == '\\0' || (s[0] == '/' && s[1] == '/')) continue;\n",
+    "        if (is_mcu && s0_line_mentions_host_only_pqc(s)) {\n",
+    "            fputs(\"[PQC_PROFILE] Aes256GcmSivHostOnly is forbidden on RP2350 McuRp2350 profile (G17.4).\\n\", stderr);\n",
+    "            return 0;\n",
+    "        }\n",
     "        if (!s0_is_fn_decl_line(s, &is_ext)) continue;\n",
     "        if (check_caps && is_ext && !allow_extern) {\n",
     "            fputs(\"SN_CAP_CEILING: unauthorized extern fn in dependency\\n\", stderr);\n",
@@ -428,6 +450,8 @@ mod tests {
         assert!(DEPOT_C_SRC.contains("DEPOT_TAMPER"));
         assert!(DEPOT_C_SRC.contains("SN_CAP_CEILING"));
         assert!(DEPOT_C_SRC.contains("SN-MEM-03"));
+        assert!(DEPOT_C_SRC.contains("PQC_PROFILE"));
+        assert!(DEPOT_C_SRC.contains("Aes256GcmSivHostOnly"));
         assert!(DEPOT_C_SRC.contains("s0_parse_depot_index"));
         assert!(DEPOT_C_SRC.contains("s0_verify_depot_pkg"));
         assert!(DEPOT_C_SRC.contains("s0_check_caps_and_mcu"));

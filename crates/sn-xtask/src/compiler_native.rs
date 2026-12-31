@@ -143,6 +143,15 @@ const CLI_MAIN_C_SRC: &str = concat!(
     "    if (!is_pkg) {\n",
     "        if (!s0_append_file(src, input) || src->len == 0u) {\n",
     "            rc = s0_is_regular_file(input) ? 6 : 5;\n",
+    "        } else if (is_mcu) {\n",
+    "            if ((size_t)src->len >= sizeof(src->bytes)) {\n",
+    "                rc = 6;\n",
+    "            } else {\n",
+    "                src->bytes[src->len] = 0u;\n",
+    "                if (!s0_check_caps_and_mcu((const char *)src->bytes, 0, 0xFFFFFFFFu, 1, 1)) {\n",
+    "                    rc = 7;\n",
+    "                }\n",
+    "            }\n",
     "        }\n",
     "    } else {\n",
     "        int check_caps = (!is_emit) ? 1 : 0;\n",
@@ -372,6 +381,32 @@ fn smoke_test_native_compiler(repo_root: &Path, bin_path: &Path) -> Result<(), S
             .arg(&compiler_manifest),
         "native srx-sn pkg-check --locked compiler/srx-sn",
     )?;
+    let sharbh_manifest = repo_root.join("stdlib/sharbh-core/sn.toml");
+    crate::compiler::run_checked_cmd(
+        Command::new(bin_path)
+            .args(["pkg-check", "--profile", "rp2350", "--locked"])
+            .arg(&sharbh_manifest),
+        "native srx-sn pkg-check --profile rp2350 --locked stdlib/sharbh-core",
+    )?;
+    let base_manifest = repo_root.join("stdlib/sn-base/sn.toml");
+    let mcu_res = Command::new(bin_path)
+        .args(["pkg-check", "--profile", "rp2350", "--locked"])
+        .arg(&base_manifest)
+        .output()
+        .map_err(|e| format!("Failed spawning native srx-sn rp2350 PQC probe: {e}"))?;
+    if mcu_res.status.code() != Some(7) {
+        return Err(format!(
+            "native srx-sn rp2350 sn-base probe exited {:?}, expected 7.",
+            mcu_res.status.code()
+        ));
+    }
+    let mcu_stderr = String::from_utf8_lossy(&mcu_res.stderr);
+    if !mcu_stderr.contains("PQC_PROFILE") {
+        return Err(format!(
+            "native srx-sn rp2350 sn-base stderr missing PQC_PROFILE: {}",
+            crate::verify::sanitize_stderr_snippet(&mcu_res.stderr)
+        ));
+    }
     smoke_test_pkg_lock_and_tamper(bin_path)?;
     let retired = Command::new(bin_path)
         .env("SRX_SN_BACKEND", "rust")
@@ -480,6 +515,8 @@ mod tests {
         assert!(src.contains("DEPOT_TAMPER"));
         assert!(src.contains("SN_CAP_CEILING"));
         assert!(src.contains("SN-MEM-03"));
+        assert!(src.contains("PQC_PROFILE"));
+        assert!(src.contains("Aes256GcmSivHostOnly"));
         assert!(src.contains("pkg-emit-c11"));
         assert!(src.contains("pkg-emit-c23"));
         assert!(src.contains("emit-c11"));
