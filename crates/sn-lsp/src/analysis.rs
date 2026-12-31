@@ -58,7 +58,10 @@ const MAX_ANALYSIS_FILE_BYTES: usize = 8 * 1024 * 1024;
 fn read_regular_text_capped(path: &Path, max_bytes: usize) -> Option<String> {
     manifest_local::check_safe_ancestors_nofollow(path).ok()?;
     let pre = fs::symlink_metadata(path).ok()?;
-    if pre.file_type().is_symlink() || !pre.file_type().is_file() || pre.len() > max_bytes as u64 {
+    if crate::is_symlink_or_reparse(&pre)
+        || !pre.file_type().is_file()
+        || pre.len() > max_bytes as u64
+    {
         return None;
     }
     let mut opts = OpenOptions::new();
@@ -70,7 +73,10 @@ fn read_regular_text_capped(path: &Path, max_bytes: usize) -> Option<String> {
     }
     let file = opts.open(path).ok()?;
     let post = file.metadata().ok()?;
-    if !post.file_type().is_file() || post.len() > max_bytes as u64 {
+    if crate::is_symlink_or_reparse(&post)
+        || !post.file_type().is_file()
+        || post.len() > max_bytes as u64
+    {
         return None;
     }
     #[cfg(unix)]

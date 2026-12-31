@@ -756,7 +756,7 @@ pub(crate) fn check_safe_ancestors_nofollow(path: &Path) -> Result<(), String> {
             }
             match fs::symlink_metadata(ancestor) {
                 Ok(meta) => {
-                    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
                         return Err(format!(
                             "Refusing to traverse symlink or non-directory ancestor '{}'.",
                             ancestor.display()
@@ -780,7 +780,7 @@ fn read_regular_file_capped(path: &Path, max_bytes: usize) -> Result<Vec<u8>, St
     check_safe_ancestors_nofollow(path)?;
     let pre = fs::symlink_metadata(path)
         .map_err(|e| format!("Failed inspecting '{}': {e}", path.display()))?;
-    if pre.file_type().is_symlink() || !pre.file_type().is_file() {
+    if crate::is_symlink_or_reparse(&pre) || !pre.file_type().is_file() {
         return Err(format!(
             "Refusing to read symlink or non-regular file '{}'.",
             path.display()
@@ -806,7 +806,7 @@ fn read_regular_file_capped(path: &Path, max_bytes: usize) -> Result<Vec<u8>, St
     let post = file
         .metadata()
         .map_err(|e| format!("Failed stating '{}': {e}", path.display()))?;
-    if !post.file_type().is_file() {
+    if crate::is_symlink_or_reparse(&post) || !post.file_type().is_file() {
         return Err(format!(
             "Opened descriptor '{}' is not a regular file.",
             path.display()
@@ -848,7 +848,7 @@ pub fn load_depot_index(depot_dir: &Path) -> Result<DepotIndex, String> {
     check_safe_ancestors_nofollow(depot_dir)?;
     let dir_meta = fs::symlink_metadata(depot_dir)
         .map_err(|e| format!("Failed inspecting '{}': {e}", depot_dir.display()))?;
-    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+    if crate::is_symlink_or_reparse(&dir_meta) || !dir_meta.file_type().is_dir() {
         return Err(format!(
             "Refusing to load symlink or non-directory depot '{}'.",
             depot_dir.display()

@@ -16,17 +16,22 @@ const MAX_WORKSPACE_MANIFESTS: usize = 256;
 const MAX_SOURCE_FILE_BYTES: usize = 8 * 1024 * 1024;
 
 fn is_regular_non_symlink_file(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+    fs::symlink_metadata(path)
+        .is_ok_and(|m| !crate::is_symlink_or_reparse(&m) && m.file_type().is_file())
 }
 
 fn is_regular_non_symlink_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+    fs::symlink_metadata(path)
+        .is_ok_and(|m| !crate::is_symlink_or_reparse(&m) && m.file_type().is_dir())
 }
 
 fn read_regular_text_capped(path: &Path, max_bytes: usize) -> Option<String> {
     manifest_local::check_safe_ancestors_nofollow(path).ok()?;
     let pre = fs::symlink_metadata(path).ok()?;
-    if pre.file_type().is_symlink() || !pre.file_type().is_file() || pre.len() > max_bytes as u64 {
+    if crate::is_symlink_or_reparse(&pre)
+        || !pre.file_type().is_file()
+        || pre.len() > max_bytes as u64
+    {
         return None;
     }
     let mut opts = OpenOptions::new();
@@ -38,7 +43,10 @@ fn read_regular_text_capped(path: &Path, max_bytes: usize) -> Option<String> {
     }
     let file = opts.open(path).ok()?;
     let post = file.metadata().ok()?;
-    if !post.file_type().is_file() || post.len() > max_bytes as u64 {
+    if crate::is_symlink_or_reparse(&post)
+        || !post.file_type().is_file()
+        || post.len() > max_bytes as u64
+    {
         return None;
     }
     #[cfg(unix)]
@@ -160,7 +168,7 @@ pub fn find_package_manifest(doc_path: &Path) -> Option<PathBuf> {
     let mut current = Some(start);
     for _ in 0..MAX_ANCESTOR_DEPTH {
         let dir = current?;
-        if fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
+        if fs::symlink_metadata(dir).is_ok_and(|m| crate::is_symlink_or_reparse(&m)) {
             return None;
         }
         let candidate = dir.join("sn.toml");
@@ -305,7 +313,7 @@ fn collect_sn_dir(dir: &Path, depth: usize, files: &mut BTreeSet<PathBuf>) {
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
-        if meta.file_type().is_symlink() {
+        if crate::is_symlink_or_reparse(&meta) {
             continue;
         }
         if meta.file_type().is_dir() {

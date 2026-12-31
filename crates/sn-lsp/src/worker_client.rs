@@ -107,7 +107,8 @@ impl Drop for WorkerSupervisor {
 }
 
 fn is_regular_file(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+    fs::symlink_metadata(path)
+        .is_ok_and(|m| !crate::is_symlink_or_reparse(&m) && m.file_type().is_file())
 }
 
 fn is_shulni_workspace_root(dir: &Path) -> bool {
@@ -396,7 +397,7 @@ impl WorkerSupervisor {
                 }
                 crate::manifest_local::check_safe_ancestors_nofollow(depot)?;
                 if let Ok(meta) = fs::symlink_metadata(depot)
-                    && (meta.file_type().is_symlink() || !meta.file_type().is_dir())
+                    && (crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_dir())
                 {
                     return Err(format!(
                         "Worker depot path '{}' must be a regular non-symlink directory.",
