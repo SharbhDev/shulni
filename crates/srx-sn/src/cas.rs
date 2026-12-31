@@ -85,7 +85,7 @@ fn read_regular_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
     check_parent_dir_nofollow(path)?;
     let meta = fs::symlink_metadata(path)
         .map_err(|e| format!("Failed inspecting '{}': {e}", path.display()))?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+    if crate::backend_common::is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
         return Err(format!(
             "Path '{}' must be a regular non-symlink file",
             path.display()
@@ -110,7 +110,7 @@ fn read_regular_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
     let fmeta = file
         .metadata()
         .map_err(|e| format!("Failed stating '{}': {e}", path.display()))?;
-    if !fmeta.file_type().is_file() {
+    if crate::backend_common::is_symlink_or_reparse(&fmeta) || !fmeta.file_type().is_file() {
         return Err(format!("Path '{}' is not a regular file", path.display()));
     }
     #[cfg(unix)]
@@ -164,7 +164,7 @@ fn write_new_temp_file(tmp_path: &Path, bytes: &[u8], restrict_mode: bool) -> Re
         let _ = fs::remove_file(tmp_path);
         format!("Failed stating temp file '{}': {e}", tmp_path.display())
     })?;
-    if !fmeta.file_type().is_file() {
+    if crate::backend_common::is_symlink_or_reparse(&fmeta) || !fmeta.file_type().is_file() {
         drop(file);
         let _ = fs::remove_file(tmp_path);
         return Err(format!(
@@ -1071,9 +1071,9 @@ fn prune_retained_epochs(leases_dir: &Path, path_key: &str, max_epochs: usize) {
     matching.sort_by_key(|(ep, _)| *ep);
     let drop_count = matching.len() - max_epochs;
     for (_, path) in matching.into_iter().take(drop_count) {
-        if fs::symlink_metadata(&path)
-            .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
-        {
+        if fs::symlink_metadata(&path).is_ok_and(|m| {
+            !crate::backend_common::is_symlink_or_reparse(&m) && m.file_type().is_file()
+        }) {
             let _ = fs::remove_file(path);
         }
     }
@@ -1099,7 +1099,7 @@ fn collect_cache_files(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(format!("Failed inspecting '{}': {e}", dir.display())),
     };
-    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+    if crate::backend_common::is_symlink_or_reparse(&dir_meta) || !dir_meta.file_type().is_dir() {
         return Ok(());
     }
     let entries = fs::read_dir(dir)
@@ -1121,7 +1121,7 @@ fn collect_cache_files(
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
-        if meta.file_type().is_symlink() {
+        if crate::backend_common::is_symlink_or_reparse(&meta) {
             continue;
         }
         if meta.file_type().is_dir() {
@@ -1169,9 +1169,9 @@ pub fn enforce_cache_cap(cache_dir: &Path, max_bytes: u64) -> Result<usize, Stri
         if total <= max_bytes {
             break;
         }
-        if fs::symlink_metadata(&path)
-            .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
-            && fs::remove_file(&path).is_ok()
+        if fs::symlink_metadata(&path).is_ok_and(|m| {
+            !crate::backend_common::is_symlink_or_reparse(&m) && m.file_type().is_file()
+        }) && fs::remove_file(&path).is_ok()
         {
             total = total.saturating_sub(len);
             evicted += 1;
@@ -1734,7 +1734,8 @@ pub fn apply_batch_patch_with_config(
             lock_path.display()
         ))
     })?;
-    if !lock_meta.file_type().is_file() {
+    if crate::backend_common::is_symlink_or_reparse(&lock_meta) || !lock_meta.file_type().is_file()
+    {
         return Err(CasError::LockFailed(format!(
             "Lockfile '{}' is not a regular file",
             lock_path.display()

@@ -92,7 +92,7 @@ fn read_regular_utf8_capped(path: &Path, max_bytes: usize) -> Result<String, Str
     check_parent_ancestors_nofollow(path)?;
     let pre = fs::symlink_metadata(path)
         .map_err(|e| format!("Failed inspecting '{}': {e}", path.display()))?;
-    if pre.file_type().is_symlink() || !pre.file_type().is_file() {
+    if crate::backend_common::is_symlink_or_reparse(&pre) || !pre.file_type().is_file() {
         return Err(format!(
             "Refusing to read symlink or non-regular file '{}'.",
             path.display()
@@ -118,7 +118,7 @@ fn read_regular_utf8_capped(path: &Path, max_bytes: usize) -> Result<String, Str
     let post = file
         .metadata()
         .map_err(|e| format!("Failed stating '{}': {e}", path.display()))?;
-    if !post.file_type().is_file() {
+    if crate::backend_common::is_symlink_or_reparse(&post) || !post.file_type().is_file() {
         return Err(format!(
             "Opened descriptor '{}' is not a regular file.",
             path.display()
@@ -180,7 +180,7 @@ fn walk_dir_sn_capped(
     }
     let dir_meta = fs::symlink_metadata(dir)
         .map_err(|e| format!("Failed inspecting directory '{}': {e}", dir.display()))?;
-    if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+    if crate::backend_common::is_symlink_or_reparse(&dir_meta) || !dir_meta.file_type().is_dir() {
         return Err(format!(
             "Refusing to walk symlink or non-directory '{}'.",
             dir.display()
@@ -209,7 +209,7 @@ fn walk_dir_sn_capped(
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
-        if meta.file_type().is_symlink() {
+        if crate::backend_common::is_symlink_or_reparse(&meta) {
             continue;
         }
         if meta.file_type().is_dir() {
@@ -248,7 +248,7 @@ pub fn discover_sn_files(inputs: &[PathBuf]) -> Result<(PathBuf, Vec<(String, Pa
             first.display()
         )
     })?;
-    if first_meta.file_type().is_symlink() {
+    if crate::backend_common::is_symlink_or_reparse(&first_meta) {
         return Err(format!(
             "Refusing to scan symlink path '{}'.",
             first.display()
@@ -278,7 +278,7 @@ pub fn discover_sn_files(inputs: &[PathBuf]) -> Result<(PathBuf, Vec<(String, Pa
         check_parent_ancestors_nofollow(input)?;
         let meta = fs::symlink_metadata(input)
             .map_err(|_| format!("Path does not exist: '{}'.", input.display()))?;
-        if meta.file_type().is_symlink() {
+        if crate::backend_common::is_symlink_or_reparse(&meta) {
             return Err(format!(
                 "Refusing to scan symlink path '{}'.",
                 input.display()
@@ -591,7 +591,8 @@ pub fn build_repo_map(inputs: &[PathBuf], seeds: &[PathBuf]) -> Result<RepoMap, 
     let mut seed_files = BTreeSet::new();
     for s in seeds {
         let safe_to_canon = check_parent_ancestors_nofollow(s).is_ok()
-            && fs::symlink_metadata(s).is_ok_and(|m| !m.file_type().is_symlink());
+            && fs::symlink_metadata(s)
+                .is_ok_and(|m| !crate::backend_common::is_symlink_or_reparse(&m));
         let canon = if safe_to_canon {
             fs::canonicalize(s).unwrap_or_else(|_| s.clone())
         } else {

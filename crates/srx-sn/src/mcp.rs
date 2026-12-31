@@ -52,7 +52,9 @@ fn check_safe_ancestors_nofollow(path: &Path) -> Result<(), String> {
             }
             match fs::symlink_metadata(ancestor) {
                 Ok(meta) => {
-                    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    if crate::backend_common::is_symlink_or_reparse(&meta)
+                        || !meta.file_type().is_dir()
+                    {
                         return Err(format!(
                             "Refusing to traverse symlink or non-directory ancestor '{}'.",
                             ancestor.display()
@@ -76,7 +78,7 @@ pub(crate) fn read_regular_utf8_capped(path: &Path, max_bytes: usize) -> Result<
     check_safe_ancestors_nofollow(path)?;
     let pre = fs::symlink_metadata(path)
         .map_err(|e| format!("Failed inspecting '{}': {e}", path.display()))?;
-    if pre.file_type().is_symlink() || !pre.file_type().is_file() {
+    if crate::backend_common::is_symlink_or_reparse(&pre) || !pre.file_type().is_file() {
         return Err(format!(
             "Refusing to read symlink or non-regular file '{}'.",
             path.display()
@@ -102,7 +104,7 @@ pub(crate) fn read_regular_utf8_capped(path: &Path, max_bytes: usize) -> Result<
     let post = file
         .metadata()
         .map_err(|e| format!("Failed stating '{}': {e}", path.display()))?;
-    if !post.file_type().is_file() {
+    if crate::backend_common::is_symlink_or_reparse(&post) || !post.file_type().is_file() {
         return Err(format!(
             "Opened descriptor '{}' is not a regular file.",
             path.display()

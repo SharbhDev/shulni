@@ -487,7 +487,7 @@ fn handle_check(
     } else {
         match std::fs::symlink_metadata(target_path) {
             Ok(meta) => {
-                if meta.file_type().is_symlink() {
+                if crate::backend_common::is_symlink_or_reparse(&meta) {
                     return err_envelope(id, "check target must not be a symlink.");
                 }
                 if meta.file_type().is_dir() {
@@ -497,7 +497,9 @@ fn handle_check(
                     let cand = target_path.join("sn.toml");
                     match std::fs::symlink_metadata(&cand) {
                         Ok(cm) => {
-                            if cm.file_type().is_symlink() || !cm.file_type().is_file() {
+                            if crate::backend_common::is_symlink_or_reparse(&cm)
+                                || !cm.file_type().is_file()
+                            {
                                 return err_envelope(
                                     id,
                                     "check manifest 'sn.toml' must be a regular non-symlink file.",

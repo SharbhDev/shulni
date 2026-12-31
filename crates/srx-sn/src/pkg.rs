@@ -19,7 +19,7 @@ const MAX_LOCKFILE_BYTES: u64 = 4 * 1024 * 1024;
 fn read_regular_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
     crate::depot::check_safe_ancestors_nofollow(path)?;
     let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+    if crate::backend_common::is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
         return Err(format!(
             "path '{}' must be a regular non-symlink file",
             path.display()
@@ -40,7 +40,7 @@ fn read_regular_capped(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
     }
     let file = opts.open(path).map_err(|e| e.to_string())?;
     let fmeta = file.metadata().map_err(|e| e.to_string())?;
-    if !fmeta.file_type().is_file() {
+    if crate::backend_common::is_symlink_or_reparse(&fmeta) || !fmeta.file_type().is_file() {
         return Err(format!("path '{}' is not a regular file", path.display()));
     }
     #[cfg(unix)]

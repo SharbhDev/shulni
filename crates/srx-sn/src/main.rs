@@ -120,18 +120,32 @@ const fn unix_o_nonblock() -> i32 {
     }
 }
 
+fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
 fn is_real_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+    fs::symlink_metadata(path).is_ok_and(|m| !is_symlink_or_reparse(&m) && m.file_type().is_dir())
 }
 
 fn is_real_file(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+    fs::symlink_metadata(path).is_ok_and(|m| !is_symlink_or_reparse(&m) && m.file_type().is_file())
 }
 
 fn reject_symlink_or_nonfile(path: &Path) -> Result<(), io::Error> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            if is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "path must be a regular non-symlink file",
@@ -163,7 +177,7 @@ fn check_safe_ancestors_nofollow(dir: &Path) -> Result<(), io::Error> {
         }
         match fs::symlink_metadata(ancestor) {
             Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                if is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
                         "ancestor directory must be a regular non-symlink directory",
@@ -182,7 +196,7 @@ fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, io::E
         check_safe_ancestors_nofollow(parent)?;
     }
     let meta = fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+    if is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "path must be a regular non-symlink file",
@@ -203,7 +217,7 @@ fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, io::E
     }
     let file = opts.open(path)?;
     let fmeta = file.metadata()?;
-    if !fmeta.file_type().is_file() {
+    if is_symlink_or_reparse(&fmeta) || !fmeta.file_type().is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "path is not a regular file",
@@ -240,7 +254,7 @@ fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<String, io::E
 fn verify_parent_dir_nofollow(parent: &Path) -> Result<(), io::Error> {
     check_safe_ancestors_nofollow(parent)?;
     let pmeta = fs::symlink_metadata(parent)?;
-    if pmeta.file_type().is_symlink() || !pmeta.file_type().is_dir() {
+    if is_symlink_or_reparse(&pmeta) || !pmeta.file_type().is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "output parent directory must be a regular non-symlink directory",
@@ -294,7 +308,7 @@ fn write_atomic_nofollow(path: &Path, bytes: &[u8]) -> Result<(), io::Error> {
             return Err(err);
         }
     };
-    if !fmeta.file_type().is_file() {
+    if is_symlink_or_reparse(&fmeta) || !fmeta.file_type().is_file() {
         drop(file);
         let _ = fs::remove_file(&tmp);
         return Err(io::Error::new(
@@ -4037,7 +4051,7 @@ fn check_safe_dir_or_missing_nofollow(dir: &Path) -> Result<(), (u8, String)> {
     check_safe_ancestors_nofollow(dir).map_err(|e| (3, e.to_string()))?;
     match fs::symlink_metadata(dir) {
         Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            if is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
                 return Err((
                     3,
                     format!(
@@ -4987,5 +5001,30 @@ mod io_hardening_tests {
             parse_worker_args(&s(&["--stdio", "--timeout-ms", "0500"])),
             Err((3, _))
         ));
+    }
+
+    #[test]
+    fn is_symlink_or_reparse_distinguishes_regular_entries_and_links() {
+        let dir = std::env::temp_dir().join(format!(
+            "srx-sn-main-reparse-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let file_path = dir.join("plain.txt");
+        let _ = fs::write(&file_path, b"ok");
+        assert!(fs::symlink_metadata(&dir).is_ok_and(|m| !is_symlink_or_reparse(&m)));
+        assert!(fs::symlink_metadata(&file_path).is_ok_and(|m| !is_symlink_or_reparse(&m)));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link_path = dir.join("plain.link");
+            assert!(symlink(&file_path, &link_path).is_ok());
+            assert!(fs::symlink_metadata(&link_path).is_ok_and(|m| is_symlink_or_reparse(&m)));
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }

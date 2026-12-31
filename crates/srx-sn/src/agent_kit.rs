@@ -395,7 +395,9 @@ fn check_journal_path_not_symlink(path: &Path) -> Result<(), JournalError> {
             }
             match fs::symlink_metadata(ancestor) {
                 Ok(meta) => {
-                    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                    if crate::backend_common::is_symlink_or_reparse(&meta)
+                        || !meta.file_type().is_dir()
+                    {
                         return Err(JournalError::Io(format!(
                             "Journal directory '{}' must be a regular non-symlink directory",
                             ancestor.display()
@@ -414,7 +416,7 @@ fn check_journal_path_not_symlink(path: &Path) -> Result<(), JournalError> {
     }
     match fs::symlink_metadata(path) {
         Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            if crate::backend_common::is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
                 return Err(JournalError::Io(format!(
                     "Journal path '{}' must be a regular non-symlink file",
                     path.display()
@@ -434,7 +436,7 @@ fn read_regular_journal_capped(path: &Path, max_bytes: u64) -> Result<String, Jo
     check_journal_path_not_symlink(path)?;
     let pre = fs::symlink_metadata(path)
         .map_err(|e| JournalError::Io(format!("Failed inspecting journal: {e}")))?;
-    if pre.file_type().is_symlink() || !pre.file_type().is_file() {
+    if crate::backend_common::is_symlink_or_reparse(&pre) || !pre.file_type().is_file() {
         return Err(JournalError::Io(
             "Journal path must be a regular non-symlink file".to_owned(),
         ));
@@ -457,7 +459,7 @@ fn read_regular_journal_capped(path: &Path, max_bytes: u64) -> Result<String, Jo
     let post = file
         .metadata()
         .map_err(|e| JournalError::Io(format!("Failed stating journal: {e}")))?;
-    if !post.file_type().is_file() {
+    if crate::backend_common::is_symlink_or_reparse(&post) || !post.file_type().is_file() {
         return Err(JournalError::Io(
             "Journal path must be a regular non-symlink file".to_owned(),
         ));
@@ -817,7 +819,7 @@ impl StepJournal {
             let meta = file
                 .metadata()
                 .map_err(|e| JournalError::Io(format!("Failed stating journal: {e}")))?;
-            if !meta.file_type().is_file() {
+            if crate::backend_common::is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
                 return Err(JournalError::Io(
                     "Journal path must be a regular non-symlink file".to_owned(),
                 ));
