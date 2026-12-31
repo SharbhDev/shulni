@@ -842,21 +842,22 @@ pub fn is_forbidden_unicode(ch: char, mode: UnicodeScanMode) -> bool {
 /// Scans Shulni source text for forbidden control, BiDi, Tag, or Variation Selector codepoints.
 /// Returns `(byte_offset, line, col, ch)` for the first violation.
 pub fn find_forbidden_source_unicode(src: &str) -> Option<(usize, usize, usize, char)> {
-    if src.is_ascii() {
+    let bytes = src.as_bytes();
+    let bad_idx = bytes
+        .iter()
+        .position(|&b| b >= 0x7F || (b < 0x20 && b != b'\n' && b != b'\t' && b != b'\r'))?;
+    if bytes[bad_idx] < 0x80 && bytes[bad_idx..].is_ascii() {
         let mut line = 1usize;
         let mut col = 1usize;
-        for (idx, &b) in src.as_bytes().iter().enumerate() {
+        for &b in &bytes[..bad_idx] {
             if b == b'\n' {
                 line += 1;
                 col = 1;
-                continue;
+            } else {
+                col += 1;
             }
-            if (b < 0x20 && b != b'\t' && b != b'\r') || b == 0x7F {
-                return Some((idx, line, col, b as char));
-            }
-            col += 1;
         }
-        return None;
+        return Some((bad_idx, line, col, bytes[bad_idx] as char));
     }
 
     let mut line = 1usize;
@@ -3099,5 +3100,21 @@ mod tests {
                 "expected rejection for depot index:\n{bad}"
             );
         }
+    }
+
+    #[test]
+    fn find_forbidden_source_unicode_handles_ascii_and_utf8() {
+        assert_eq!(
+            find_forbidden_source_unicode("fn ok() -> U32 ! {} {\n\t1\r\n}\n"),
+            None
+        );
+        assert_eq!(
+            find_forbidden_source_unicode("a\nb\x07c"),
+            Some((3, 2, 2, '\x07'))
+        );
+        assert_eq!(
+            find_forbidden_source_unicode("fn f() {\n    // café \u{202E}\n}\n"),
+            Some((22, 2, 14, '\u{202E}'))
+        );
     }
 }

@@ -216,7 +216,7 @@ pub fn check_source_with_config(
     config: &CompileConfig,
 ) -> Result<ir::ModuleIr, Vec<frontend::Diagnostic>> {
     let ast = frontend::parse_module(file, src)?;
-    ir::lower_and_check_with_config(&ast, src, config)
+    ir::lower_and_check_cow(std::borrow::Cow::Owned(ast), src, config)
 }
 
 #[cfg(all(test, unix))]

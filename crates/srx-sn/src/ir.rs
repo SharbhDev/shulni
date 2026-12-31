@@ -257,36 +257,57 @@ impl IrTy {
         }
     }
 
+    /// Writes deterministic identifier-safe type mangling directly into `out`.
+    pub fn write_mangled(&self, out: &mut String) {
+        match self {
+            Self::Unit => out.push_str("unit"),
+            Self::Bool => out.push_str("bool"),
+            Self::U8 => out.push_str("u8"),
+            Self::I8 => out.push_str("i8"),
+            Self::U16 => out.push_str("u16"),
+            Self::I16 => out.push_str("i16"),
+            Self::U32 => out.push_str("u32"),
+            Self::I32 => out.push_str("i32"),
+            Self::U64 => out.push_str("u64"),
+            Self::I64 => out.push_str("i64"),
+            Self::F32 => out.push_str("f32"),
+            Self::F64 => out.push_str("f64"),
+            Self::Str => out.push_str("str"),
+            Self::Bytes => out.push_str("bytes"),
+            Self::SecretHandle => out.push_str("secret"),
+            Self::LockGuard => out.push_str("lock_guard"),
+            Self::Handle(inner) => {
+                out.push_str("handle_");
+                inner.write_mangled(out);
+            }
+            Self::Ref { is_mut, inner } => {
+                out.push_str(if *is_mut { "ref_mut_" } else { "ref_" });
+                inner.write_mangled(out);
+            }
+            Self::Option(inner) => {
+                out.push_str("opt_");
+                inner.write_mangled(out);
+            }
+            Self::Result(ok, err) => {
+                out.push_str("res_");
+                ok.write_mangled(out);
+                out.push('_');
+                err.write_mangled(out);
+            }
+            Self::Array(inner, len) => {
+                out.push_str("arr_");
+                inner.write_mangled(out);
+                let _ = write!(out, "_{len}");
+            }
+            Self::Named(n) => out.push_str(n),
+        }
+    }
+
     /// Deterministic identifier-safe type mangling used for C typedefs and signature hashes.
     pub fn mangle(&self) -> String {
-        match self {
-            Self::Unit => "unit".to_owned(),
-            Self::Bool => "bool".to_owned(),
-            Self::U8 => "u8".to_owned(),
-            Self::I8 => "i8".to_owned(),
-            Self::U16 => "u16".to_owned(),
-            Self::I16 => "i16".to_owned(),
-            Self::U32 => "u32".to_owned(),
-            Self::I32 => "i32".to_owned(),
-            Self::U64 => "u64".to_owned(),
-            Self::I64 => "i64".to_owned(),
-            Self::F32 => "f32".to_owned(),
-            Self::F64 => "f64".to_owned(),
-            Self::Str => "str".to_owned(),
-            Self::Bytes => "bytes".to_owned(),
-            Self::SecretHandle => "secret".to_owned(),
-            Self::LockGuard => "lock_guard".to_owned(),
-            Self::Handle(inner) => format!("handle_{}", inner.mangle()),
-            Self::Ref { is_mut, inner } => format!(
-                "{}_{}",
-                if *is_mut { "ref_mut" } else { "ref" },
-                inner.mangle()
-            ),
-            Self::Option(inner) => format!("opt_{}", inner.mangle()),
-            Self::Result(ok, err) => format!("res_{}_{}", ok.mangle(), err.mangle()),
-            Self::Array(inner, len) => format!("arr_{}_{len}", inner.mangle()),
-            Self::Named(n) => n.clone(),
-        }
+        let mut out = String::new();
+        self.write_mangled(&mut out);
+        out
     }
 
     pub fn byte_size(&self) -> usize {
@@ -1007,30 +1028,40 @@ pub fn lower_and_check_with_config(
     raw_source: &str,
     config: &crate::CompileConfig,
 ) -> Result<ModuleIr, Vec<Diagnostic>> {
+    lower_and_check_cow(std::borrow::Cow::Borrowed(module), raw_source, config)
+}
+
+/// Lowers a borrowed or owned AST to typed SSA IR, moving function bodies when owned.
+pub(crate) fn lower_and_check_cow(
+    input: std::borrow::Cow<'_, Module>,
+    raw_source: &str,
+    config: &crate::CompileConfig,
+) -> Result<ModuleIr, Vec<Diagnostic>> {
     let profile = config.target_profile;
     let mut pre_errs = Vec::new();
-    check_mem04_module(module, &mut pre_errs);
+    check_mem04_module(input.as_ref(), &mut pre_errs);
     if !pre_errs.is_empty() {
         return Err(pre_errs);
     }
-    let imports: BTreeSet<String> = module
+    let imports: BTreeSet<String> = input
         .uses
         .iter()
         .filter_map(|u| u.alias.clone().or_else(|| u.path.last().cloned()))
         .collect();
-    let resolved: std::borrow::Cow<'_, Module> = if variant_paths::needs_resolve(module) {
-        let mut m = module.clone();
+    let resolved: std::borrow::Cow<'_, Module> = if variant_paths::needs_resolve(input.as_ref()) {
+        let mut m = input.into_owned();
         variant_paths::resolve(&mut m);
         std::borrow::Cow::Owned(m)
     } else {
-        std::borrow::Cow::Borrowed(module)
+        input
     };
-    let mono_module: std::borrow::Cow<'_, Module> =
+    let mut mono_module: std::borrow::Cow<'_, Module> =
         if crate::mono::needs_monomorphization(resolved.as_ref()) {
             std::borrow::Cow::Owned(crate::mono::monomorphize_module(resolved.as_ref())?)
         } else {
             resolved
         };
+    let has_untrusted = module_mentions_untrusted(mono_module.as_ref());
     let module = mono_module.as_ref();
     let mut errs = Vec::new();
     let mut warnings = Vec::new();
@@ -1605,9 +1636,18 @@ pub fn lower_and_check_with_config(
     let empty_contract_hash = sha256_hex(canonical_buf.as_bytes());
     let zero_eff_sha256 = sha256_hex(&0u32.to_le_bytes());
 
-    let mut functions = Vec::with_capacity(module.functions.len());
-    let mut fn_let_candidates: Vec<Vec<(String, Span, IrTy)>> =
-        Vec::with_capacity(module.functions.len());
+    let owned_fns: Option<Vec<crate::frontend::FnDecl>> = if !has_untrusted {
+        match &mut mono_module {
+            std::borrow::Cow::Owned(m) => Some(std::mem::take(&mut m.functions)),
+            std::borrow::Cow::Borrowed(_) => None,
+        }
+    } else {
+        None
+    };
+    let module = mono_module.as_ref();
+    let fn_count = owned_fns.as_ref().map_or(module.functions.len(), Vec::len);
+    let mut functions = Vec::with_capacity(fn_count);
+    let mut fn_let_candidates: Vec<Vec<(String, Span, IrTy)>> = Vec::with_capacity(fn_count);
     let mut dep_edges = Vec::new();
     let mut secrets: BTreeSet<String> = BTreeSet::new();
     let mut ref_params: BTreeMap<String, bool> = BTreeMap::new();
@@ -1617,9 +1657,14 @@ pub fn lower_and_check_with_config(
     let mut ensures_params: BTreeSet<String> = BTreeSet::new();
     let mut fc_scopes: Vec<BTreeMap<String, IrTy>> = vec![BTreeMap::new()];
     let mut fc_bindings: Vec<BTreeMap<String, int_narrow::Binding>> = vec![BTreeMap::new()];
+    let mut fc_arm_vals: BTreeMap<SpanKey, int_range::IntVal> = BTreeMap::new();
     let mut nc_scopes: Vec<BTreeSet<&str>> = vec![BTreeSet::new()];
     let mut sig_buf = String::new();
-    for (idx, f) in module.functions.iter().enumerate() {
+    for idx in 0..fn_count {
+        let f = match owned_fns.as_ref() {
+            Some(list) => &list[idx],
+            None => &module.functions[idx],
+        };
         secrets.clear();
         ref_params.clear();
         let mut params = Vec::with_capacity(f.params.len());
@@ -1628,6 +1673,12 @@ pub fn lower_and_check_with_config(
             locals_scope.push(BTreeMap::new());
         } else {
             locals_scope[0].clear();
+        }
+        lock_scopes.truncate(1);
+        if lock_scopes.is_empty() {
+            lock_scopes.push(BTreeSet::new());
+        } else {
+            lock_scopes[0].clear();
         }
         if f.ret_ty.contains_ref() {
             errs.push(make_diag(
@@ -1697,6 +1748,11 @@ pub fn lower_and_check_with_config(
                     FixKind::Mechanical,
                 ));
             }
+            if matches!(ir_ty, IrTy::LockGuard)
+                && let Some(ls) = lock_scopes.last_mut()
+            {
+                ls.insert(p.name.clone());
+            }
             if is_sec {
                 secrets.insert(p.name.clone());
             } else if let Some(scope) = locals_scope.last_mut() {
@@ -1710,24 +1766,11 @@ pub fn lower_and_check_with_config(
             .as_deref()
             .map(EffectSet::from_slice)
             .unwrap_or_default();
-        lock_scopes.truncate(1);
-        if lock_scopes.is_empty() {
-            lock_scopes.push(BTreeSet::new());
-        } else {
-            lock_scopes[0].clear();
-        }
         let mut instrs = Vec::new();
         let mut next_val = 0u32;
         let mut let_candidates: Vec<(String, Span, IrTy)> = Vec::new();
         let fn_ret_ir = IrTy::from_surface(&f.ret_ty);
         let fn_ret_is_secret = f.ret_ty.contains_secret();
-        for p in &f.params {
-            if matches!(IrTy::from_surface(&p.ty), IrTy::LockGuard)
-                && let Some(ls) = lock_scopes.last_mut()
-            {
-                ls.insert(p.name.clone());
-            }
-        }
 
         // Check contracts (Phase 0: pure, non-secret, Bool predicates; `result` reserved for ensures).
         let mut checked_contracts = Vec::with_capacity(f.contracts.len());
@@ -2446,10 +2489,11 @@ pub fn lower_and_check_with_config(
             fc_scopes[0].insert(name.clone(), ty.clone());
         }
         let mut arm_tys = BTreeMap::new();
+        fc_arm_vals.clear();
         let mut fc = float_check::FloatCheck {
             ty_ctx: &ty_ctx,
             arm_tys: &mut arm_tys,
-            arm_vals: BTreeMap::new(),
+            arm_vals: std::mem::take(&mut fc_arm_vals),
             file: &module.file,
             fn_name: &f.name,
             ret_ty: &fn_ret_ir,
@@ -2460,6 +2504,7 @@ pub fn lower_and_check_with_config(
         fc.check_body(&f.body);
         fc_scopes = fc.scopes;
         fc_bindings = fc.bindings;
+        fc_arm_vals = fc.arm_vals;
 
         nc_scopes.truncate(1);
         if nc_scopes.is_empty() {
@@ -2530,14 +2575,13 @@ pub fn lower_and_check_with_config(
             if pi > 0 {
                 sig_buf.push(',');
             }
-            let _ = write!(&mut sig_buf, "{n}:{}", t.mangle());
+            sig_buf.push_str(n);
+            sig_buf.push(':');
+            t.write_mangled(&mut sig_buf);
         }
-        let _ = write!(
-            &mut sig_buf,
-            "]|ret={}|eff={}|contract={contract_hash}",
-            fn_ret_ir.mangle(),
-            inferred.0
-        );
+        sig_buf.push_str("]|ret=");
+        fn_ret_ir.write_mangled(&mut sig_buf);
+        let _ = write!(&mut sig_buf, "|eff={}|contract={contract_hash}", inferred.0);
         let sig_hash = sha256_hex(sig_buf.as_bytes());
         let has_yield = inferred.has_yielding();
         if profile.is_mcu() && inferred.contains(Effect::Alloc) {
@@ -2622,12 +2666,17 @@ pub fn lower_and_check_with_config(
             })
         };
 
+        let (origin_module, body) = if owned_fns.is_some() {
+            (String::new(), Vec::new())
+        } else {
+            (f.origin_module.clone(), f.body.clone())
+        };
         fn_let_candidates.push(let_candidates);
         functions.push(FnIr {
             id: u32::try_from(idx).unwrap_or(0),
             is_pub: f.is_pub,
             attrs: f.attrs,
-            origin_module: f.origin_module.clone(),
+            origin_module,
             name: f.name.clone(),
             params,
             ret_ty: fn_ret_ir,
@@ -2636,7 +2685,7 @@ pub fn lower_and_check_with_config(
             inferred_effects: inferred,
             instrs,
             terminator,
-            body: f.body.clone(),
+            body,
             contracts: checked_contracts,
             contract_hash,
             frame_layout: FrameLayout::default(),
@@ -2651,11 +2700,13 @@ pub fn lower_and_check_with_config(
             arm_tys,
         });
     }
+    drop(nc_scopes);
 
     // SN-IR-02: Tarjan SCC check rejecting recursion across effectful functions (G11).
     let (sccs_idx, scc_function_visits) = tarjan_sccs_idx(&functions);
-    let mut fn_idx_map: HashMap<&str, usize> = HashMap::with_capacity(module.functions.len());
-    for (idx, f) in module.functions.iter().enumerate() {
+    let fn_src_list = owned_fns.as_deref().unwrap_or(&module.functions);
+    let mut fn_idx_map: HashMap<&str, usize> = HashMap::with_capacity(fn_src_list.len());
+    for (idx, f) in fn_src_list.iter().enumerate() {
         fn_idx_map.insert(f.name.as_str(), idx);
     }
 
@@ -2902,7 +2953,8 @@ pub fn lower_and_check_with_config(
                         collect_ir_named_types(pty, &mut ref_types);
                     }
                     collect_ir_named_types(&f.ret_ty, &mut ref_types);
-                    collect_stmts_named_types(&f.body, &mut ref_types);
+                    let body_ref = owned_fns.as_ref().map_or(&f.body, |l| &l[idx].body);
+                    collect_stmts_named_types(body_ref, &mut ref_types);
                     for ct in &f.contracts {
                         collect_expr_named_types(&ct.expr, &mut ref_types);
                         if let Some(ref fb) = ct.fallback {
@@ -3010,6 +3062,13 @@ pub fn lower_and_check_with_config(
         });
     }
 
+    drop(fn_idx_map);
+    if let Some(list) = owned_fns {
+        for (fir, fd) in functions.iter_mut().zip(list) {
+            fir.origin_module = fd.origin_module;
+            fir.body = fd.body;
+        }
+    }
     let trap_sites_checked = check_no_trap_module(
         &mut functions,
         &consts,
@@ -3019,7 +3078,9 @@ pub fn lower_and_check_with_config(
         &module.file,
         &mut errs,
     );
-    check_taint_sinks(module, &functions, &externs, &mut errs);
+    if has_untrusted {
+        check_taint_sinks(module, &functions, &externs, &mut errs);
+    }
     let no_trap_fns = functions.iter().filter(|f| f.attrs.is_no_trap).count();
     let requires_guard_fns = functions
         .iter()
@@ -9290,6 +9351,14 @@ fn check_no_trap_module(
 }
 
 fn tarjan_sccs_idx(functions: &[FnIr]) -> (Vec<Vec<usize>>, usize) {
+    let n = functions.len();
+    if functions.iter().all(|f| f.body_callees.is_empty()) {
+        let mut sorted_order: Vec<usize> = (0..n).collect();
+        sorted_order.sort_by(|&a, &b| functions[a].name.cmp(&functions[b].name));
+        let sccs = sorted_order.into_iter().map(|v| vec![v]).collect();
+        return (sccs, n);
+    }
+
     struct State<'a> {
         functions: &'a [FnIr],
         adj: Vec<Vec<usize>>,
@@ -9630,5 +9699,60 @@ mod tests {
         );
         let ok_res = lower_src(ok_sanitized);
         assert!(ok_res.is_ok(), "unexpected error: {:?}", ok_res.err());
+    }
+
+    #[test]
+    fn write_mangled_matches_mangle_and_cow_matches_borrowed() -> Result<(), String> {
+        let samples = [
+            IrTy::Unit,
+            IrTy::Bool,
+            IrTy::U8,
+            IrTy::I32,
+            IrTy::U64,
+            IrTy::F64,
+            IrTy::Str,
+            IrTy::Bytes,
+            IrTy::SecretHandle,
+            IrTy::LockGuard,
+            IrTy::Handle(Box::new(IrTy::U32)),
+            IrTy::Ref {
+                is_mut: false,
+                inner: Box::new(IrTy::U64),
+            },
+            IrTy::Ref {
+                is_mut: true,
+                inner: Box::new(IrTy::I16),
+            },
+            IrTy::Option(Box::new(IrTy::U8)),
+            IrTy::Result(Box::new(IrTy::U32), Box::new(IrTy::Bool)),
+            IrTy::Array(Box::new(IrTy::U32), 16),
+            IrTy::Named("Packet".to_owned()),
+        ];
+        for ty in &samples {
+            let mut buf = String::new();
+            ty.write_mangled(&mut buf);
+            assert_eq!(buf, ty.mangle());
+        }
+
+        let src = concat!(
+            "pub fn a(x: U32) -> U32 ! {} { x + 1 }\n",
+            "pub fn b(y: U32) -> U32 ! {} { y * 2 }\n",
+        );
+        let ast = parse_module("cow_eq.sn", src).map_err(|e| format!("{e:?}"))?;
+        let cfg = crate::CompileConfig::default();
+        let borrowed =
+            lower_and_check_with_config(&ast, src, &cfg).map_err(|e| format!("{e:?}"))?;
+        let owned = lower_and_check_cow(std::borrow::Cow::Owned(ast), src, &cfg)
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(borrowed.scc_summaries, owned.scc_summaries);
+        assert_eq!(borrowed.functions.len(), owned.functions.len());
+        for (fb, fo) in borrowed.functions.iter().zip(owned.functions.iter()) {
+            assert_eq!(fb.sig_hash, fo.sig_hash);
+            assert_eq!(fb.body_hash, fo.body_hash);
+            assert_eq!(fb.dep_env_hash, fo.dep_env_hash);
+            assert_eq!(fb.origin_module, fo.origin_module);
+            assert_eq!(fb.body, fo.body);
+        }
+        Ok(())
     }
 }

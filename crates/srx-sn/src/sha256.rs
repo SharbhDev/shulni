@@ -215,11 +215,12 @@ pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
 
 /// Computes lowercase hex SHA-256 digest of a byte slice.
 pub fn sha256_hex(data: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     let digest = sha256_bytes(data);
     let mut out = String::with_capacity(64);
     for byte in digest {
-        use std::fmt::Write;
-        let _ = write!(out, "{byte:02x}");
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
     }
     out
 }
