@@ -173,10 +173,12 @@ pub fn validate_secret_token(token: &str, label: &str) -> Result<(), String> {
     if token.is_empty() {
         return Err(format!("Missing required secret '{label}'."));
     }
-    if token
-        .chars()
-        .any(|c| matches!(c, '"' | '\\' | '\r' | '\n' | '\0') || c.is_ascii_control())
-    {
+    if token.chars().any(|c| {
+        matches!(c, '"' | '\\' | '\r' | '\n' | '\0')
+            || c.is_control()
+            || c.is_whitespace()
+            || crate::is_bidi_or_invisible(c)
+    }) {
         return Err(format!(
             "Secret '{label}' contains invalid control or quote characters."
         ));
@@ -189,7 +191,10 @@ pub fn validate_url_path_segment(segment: &str, label: &str) -> Result<(), Strin
         return Err(format!("Invalid URL path segment for '{label}'."));
     }
     if segment.chars().any(|c| {
-        matches!(c, '/' | '\\' | '?' | '#' | '%') || c.is_whitespace() || c.is_ascii_control()
+        matches!(c, '/' | '\\' | '?' | '#' | '%')
+            || c.is_whitespace()
+            || c.is_control()
+            || crate::is_bidi_or_invisible(c)
     }) {
         return Err(format!(
             "Invalid URL path segment for '{label}': contains forbidden delimiter or control character."
@@ -199,10 +204,9 @@ pub fn validate_url_path_segment(segment: &str, label: &str) -> Result<(), Strin
 }
 
 pub fn validate_header_value(value: &str, label: &str) -> Result<(), String> {
-    if value
-        .chars()
-        .any(|c| matches!(c, '\r' | '\n' | '\0') || c.is_ascii_control())
-    {
+    if value.chars().any(|c| {
+        matches!(c, '\r' | '\n' | '\0') || c.is_control() || crate::is_bidi_or_invisible(c)
+    }) {
         return Err(format!(
             "Header '{label}' contains invalid control characters."
         ));
@@ -214,10 +218,11 @@ fn validate_disposition_token(value: &str, label: &str, allow_empty: bool) -> Re
     if !allow_empty && value.is_empty() {
         return Err(format!("Multipart field '{label}' must not be empty."));
     }
-    if value
-        .chars()
-        .any(|c| matches!(c, '\r' | '\n' | '"' | '\\' | '\0') || c.is_ascii_control())
-    {
+    if value.chars().any(|c| {
+        matches!(c, '\r' | '\n' | '"' | '\\' | '\0')
+            || c.is_control()
+            || crate::is_bidi_or_invisible(c)
+    }) {
         return Err(format!(
             "Multipart field '{label}' contains invalid characters."
         ));
@@ -238,7 +243,7 @@ pub fn parse_https_url(url: &str) -> Result<ParsedHttpsUrl, String> {
     };
     if rest
         .chars()
-        .any(|c| c.is_ascii_control() || c.is_whitespace() || c == '#')
+        .any(|c| c.is_control() || c.is_whitespace() || c == '#' || crate::is_bidi_or_invisible(c))
     {
         return Err("URL contains invalid control, whitespace, or fragment characters.".to_owned());
     }
@@ -259,12 +264,14 @@ pub fn parse_https_url(url: &str) -> Result<ParsedHttpsUrl, String> {
             return Err("URL contains unterminated IPv6 host literal.".to_owned());
         };
         let ip_literal = &after_bracket[..end_bracket];
-        if ip_literal.is_empty() {
-            return Err("URL IPv6 host literal must not be empty.".to_owned());
+        if ip_literal.is_empty() || ip_literal.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err("URL IPv6 host literal is invalid.".to_owned());
         }
         let port_part = &after_bracket[end_bracket + 1..];
         let port = parse_optional_port(port_part)?;
         (ip_literal.to_owned(), port, true)
+    } else if authority.contains('[') || authority.contains(']') {
+        return Err("URL authority contains unexpected bracket character.".to_owned());
     } else if let Some((h, p_str)) = authority.rsplit_once(':') {
         let port = parse_port_digits(p_str)?;
         (h.to_owned(), port, false)
@@ -272,15 +279,22 @@ pub fn parse_https_url(url: &str) -> Result<ParsedHttpsUrl, String> {
         (authority.to_owned(), 443, false)
     };
 
-    if host.is_empty()
-        || host
-            .chars()
-            .any(|c| matches!(c, '/' | '\\' | '?' | '#' | ':') && !is_ipv6)
-    {
-        return Err("URL host is empty or contains invalid characters.".to_owned());
-    }
-    if is_ipv6 && host.chars().any(|c| matches!(c, '/' | '\\' | '?' | '#')) {
-        return Err("URL IPv6 host contains invalid characters.".to_owned());
+    if !is_ipv6 {
+        let trimmed = host.strip_suffix('.').unwrap_or(&host);
+        let valid_labels = !trimmed.is_empty()
+            && trimmed.len() <= 253
+            && trimmed.split('.').all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            });
+        if !valid_labels {
+            return Err("URL host is empty or contains invalid characters.".to_owned());
+        }
     }
 
     let host_header = match (is_ipv6, port) {
@@ -317,7 +331,10 @@ fn parse_optional_port(port_part: &str) -> Result<u16, String> {
 }
 
 fn parse_port_digits(digits: &str) -> Result<u16, String> {
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+    if digits.is_empty()
+        || (digits.len() > 1 && digits.starts_with('0'))
+        || !digits.bytes().all(|b| b.is_ascii_digit())
+    {
         return Err("URL port is invalid.".to_owned());
     }
     let port: u16 = digits
@@ -387,7 +404,8 @@ where
                 }
                 let raw_body = String::from_utf8_lossy(&resp.body);
                 let redacted = redact_secret(&raw_body, bearer_token);
-                let snippet: String = redacted.chars().take(MAX_ERROR_BODY_CHARS).collect();
+                let scrubbed = crate::cli::sanitize_terminal_text(&redacted);
+                let snippet: String = scrubbed.chars().take(MAX_ERROR_BODY_CHARS).collect();
                 let msg = format!("{context} failed (HTTP {}): {snippet}", resp.status);
                 let retryable =
                     resp.status == 408 || resp.status == 429 || (500..=599).contains(&resp.status);
@@ -407,7 +425,8 @@ where
                 return Err(msg);
             }
             Err(err) => {
-                let msg = redact_secret(&format!("{context} failed: {err}"), bearer_token);
+                let redacted = redact_secret(&format!("{context} failed: {err}"), bearer_token);
+                let msg = crate::cli::sanitize_terminal_text(&redacted);
                 if attempt < max_retries {
                     let delay = retry_base_delay
                         .saturating_mul(u32::try_from(attempt + 1).unwrap_or(u32::MAX))
@@ -553,11 +572,40 @@ fn parse_response_head(raw: &str) -> Result<ResponseHead, String> {
         let Some((name, val)) = line.split_once(':') else {
             return Err("HTTP response contains malformed header line.".to_owned());
         };
-        let lower_name = name.trim().to_ascii_lowercase();
+        if name.is_empty()
+            || !name.bytes().all(|b| {
+                b.is_ascii_graphic()
+                    && !matches!(
+                        b,
+                        b'(' | b')'
+                            | b'<'
+                            | b'>'
+                            | b'@'
+                            | b','
+                            | b';'
+                            | b':'
+                            | b'\\'
+                            | b'"'
+                            | b'/'
+                            | b'['
+                            | b']'
+                            | b'?'
+                            | b'='
+                            | b'{'
+                            | b'}'
+                    )
+            })
+        {
+            return Err("HTTP response contains invalid header name.".to_owned());
+        }
+        let lower_name = name.to_ascii_lowercase();
         let trimmed_val = val.trim();
         match lower_name.as_str() {
             "content-length" => {
-                if trimmed_val.is_empty() || !trimmed_val.bytes().all(|b| b.is_ascii_digit()) {
+                if trimmed_val.is_empty()
+                    || (trimmed_val.len() > 1 && trimmed_val.starts_with('0'))
+                    || !trimmed_val.bytes().all(|b| b.is_ascii_digit())
+                {
                     return Err("HTTP response has invalid Content-Length header.".to_owned());
                 }
                 let parsed_u64: u64 = trimmed_val
@@ -579,10 +627,19 @@ fn parse_response_head(raw: &str) -> Result<ResponseHead, String> {
                 content_length = Some(len);
             }
             "transfer-encoding" => {
+                if chunked {
+                    return Err(
+                        "HTTP response contains duplicate Transfer-Encoding headers.".to_owned(),
+                    );
+                }
                 let lower_val = trimmed_val.to_ascii_lowercase();
                 if lower_val != "chunked" {
+                    let safe_val: String = crate::cli::sanitize_terminal_text(&lower_val)
+                        .chars()
+                        .take(64)
+                        .collect();
                     return Err(format!(
-                        "HTTP response uses unsupported Transfer-Encoding '{lower_val}'."
+                        "HTTP response uses unsupported Transfer-Encoding '{safe_val}'."
                     ));
                 }
                 chunked = true;
@@ -761,13 +818,24 @@ impl<'a, S: Read> BufCursor<'a, S> {
         max_body_bytes: usize,
         max_trailer_bytes: usize,
     ) -> Result<Vec<u8>, String> {
+        const MAX_HTTP_CHUNKS: usize = 65_536;
         let mut out = Vec::new();
+        let mut chunk_count = 0usize;
         loop {
+            if chunk_count >= MAX_HTTP_CHUNKS {
+                return Err(format!(
+                    "HTTP chunked response exceeded {MAX_HTTP_CHUNKS} chunk limit."
+                ));
+            }
+            chunk_count += 1;
             let size_line = self.read_line_crlf(1024)?;
             let size_str = std::str::from_utf8(&size_line)
                 .map_err(|_| "HTTP chunk size line is not valid UTF-8.".to_owned())?;
             let hex_part = size_str.split_once(';').map_or(size_str, |(h, _)| h).trim();
-            if hex_part.is_empty() || !hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
+            if hex_part.is_empty()
+                || hex_part.len() > 16
+                || !hex_part.bytes().all(|b| b.is_ascii_hexdigit())
+            {
                 return Err("HTTP chunk size is invalid.".to_owned());
             }
             let chunk_len = usize::from_str_radix(hex_part, 16)
@@ -1152,5 +1220,66 @@ mod tests {
         let client = HttpsClient::new()?;
         assert_eq!(client.tls_config.alpn_protocols, vec![b"http/1.1".to_vec()]);
         Ok(())
+    }
+
+    #[test]
+    fn validators_url_headers_and_retries_block_smuggling_and_scrub_secrets() {
+        for bad_tok in ["tok\u{009B}x", "tok\u{202E}x", "tok space"] {
+            assert!(validate_secret_token(bad_tok, "tok").is_err());
+        }
+        for bad_seg in ["a\u{009B}b", "a\u{202E}b"] {
+            assert!(validate_url_path_segment(bad_seg, "seg").is_err());
+        }
+        for bad_hdr in ["v\u{009B}", "v\u{202E}"] {
+            assert!(validate_header_value(bad_hdr, "hdr").is_err());
+            assert!(validate_disposition_token(bad_hdr, "f", false).is_err());
+        }
+
+        assert!(parse_https_url("https://[::1]:8443/ok").is_ok());
+        for bad_url in [
+            "https://example.com:0443/",
+            "https://[not-ipv6]/",
+            "https://example.com/\u{009B}",
+            "https://example.com/\u{202E}",
+            "https://a[b]/",
+        ] {
+            assert!(parse_https_url(bad_url).is_err(), "expected err: {bad_url}");
+        }
+
+        assert!(parse_response_head("HTTP/1.1 200 OK\r\nContent-Length : 2").is_err());
+        assert!(parse_response_head("HTTP/1.1 200 OK\r\nContent-Length: 02").is_err());
+        assert!(
+            parse_response_head(
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked"
+            )
+            .is_err()
+        );
+        let te_err = parse_response_head(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: \x1b[31mSRX-SECRET:te_canary",
+        )
+        .err()
+        .unwrap_or_default();
+        assert!(
+            te_err.contains("[REDACTED:K-INV-12]"),
+            "unexpected: {te_err}"
+        );
+        assert!(!te_err.contains("te_canary"), "leaked secret: {te_err}");
+        assert!(!te_err.contains('\x1b'));
+
+        let retry_err = send_with_retry("GET test", "tok-1", 0, Duration::ZERO, || {
+            Ok(HttpResponse {
+                status: 500,
+                retry_after_secs: None,
+                body: b"\x1b[31m\xe2\x80\xae SRX-SECRET:body_canary".to_vec(),
+            })
+        })
+        .err()
+        .unwrap_or_default();
+        assert!(
+            retry_err.contains("[REDACTED:K-INV-12]"),
+            "unexpected: {retry_err}"
+        );
+        assert!(!retry_err.contains("body_canary"), "leaked: {retry_err}");
+        assert!(!retry_err.contains('\x1b') && !retry_err.contains('\u{202E}'));
     }
 }
