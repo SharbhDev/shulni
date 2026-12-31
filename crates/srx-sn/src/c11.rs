@@ -4800,7 +4800,27 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
             Expr::Match {
                 scrutinee, arms, ..
             } => {
-                let (sval, s_ty) = self.lower_expr(scrutinee, indent);
+                let ref_tagged_scrutinee = match scrutinee.as_ref() {
+                    Expr::Ident(vname, _) => self.lookup_var(vname).and_then(|(cname, cty)| {
+                        if let IrTy::Ref { is_mut, inner } = cty
+                            && matches!(
+                                inner.as_ref(),
+                                IrTy::Named(en_name)
+                                    if self.mod_ctx.tagged_enums.contains_key(en_name.as_str())
+                            )
+                        {
+                            Some((cname, IrTy::Ref { is_mut, inner }))
+                        } else {
+                            None
+                        }
+                    }),
+                    _ => None,
+                };
+                let (sval, s_ty) = if let Some(pair) = ref_tagged_scrutinee {
+                    pair
+                } else {
+                    self.lower_expr(scrutinee, indent)
+                };
                 self.refuse_float_cond("'match' scrutinee", &s_ty);
                 let inferred_ty = self.infer_expr_ty(expr);
                 let res_ty = expected_ty
@@ -4908,6 +4928,93 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                                     if let Some(sc) = self.scopes.last_mut() {
                                         sc.insert(b.clone(), (b_cname, field_ty.clone()));
                                     }
+                                }
+                            }
+                            let (aval, aty) =
+                                self.lower_expr_expected(&arm.expr, indent + 1, arm_exp);
+                            self.scopes.pop();
+                            if let Some(tmp) = &res_tmp
+                                && !matches!(aty, IrTy::Unit)
+                            {
+                                let coerced = self.coerce_val(&aval, &aty, &res_ty);
+                                self.writeln(indent + 1, &format!("{tmp} = {coerced};"));
+                            }
+                            self.writeln(indent + 1, "break;");
+                            self.writeln(indent, "}");
+                        }
+                        if !has_default {
+                            self.writeln(indent, "default: break;");
+                        }
+                        self.writeln(indent, "}");
+                    }
+                    IrTy::Ref { is_mut, inner }
+                        if matches!(
+                            inner.as_ref(),
+                            IrTy::Named(en_name)
+                                if self.mod_ctx.tagged_enums.contains_key(en_name.as_str())
+                        ) =>
+                    {
+                        let IrTy::Named(en_name) = inner.as_ref() else {
+                            return ("0u".to_owned(), IrTy::Unit);
+                        };
+                        self.ensure_body_ty(inner);
+                        let en = self.mod_ctx.tagged_enums.get(en_name.as_str()).copied();
+                        let s_cty = c_type_name(&s_ty, self.mod_ctx);
+                        let s_tmp = self.fresh_tmp();
+                        self.writeln(indent, &format!("{s_cty} {s_tmp} = {sval};"));
+                        self.writeln(indent, &format!("switch ((uint64_t){s_tmp}->tag) {{"));
+                        let mut has_default = false;
+                        for arm in arms {
+                            if arm.pat == "_" {
+                                if has_default {
+                                    continue;
+                                }
+                                has_default = true;
+                                self.writeln(indent, "default: {");
+                                self.scopes.push(BTreeMap::new());
+                                let (aval, aty) =
+                                    self.lower_expr_expected(&arm.expr, indent + 1, arm_exp);
+                                self.scopes.pop();
+                                if let Some(tmp) = &res_tmp
+                                    && !matches!(aty, IrTy::Unit)
+                                {
+                                    let coerced = self.coerce_val(&aval, &aty, &res_ty);
+                                    self.writeln(indent + 1, &format!("{tmp} = {coerced};"));
+                                }
+                                self.writeln(indent + 1, "break;");
+                                self.writeln(indent, "}");
+                                continue;
+                            }
+                            let Some(en_ref) = en else { continue };
+                            let Some((idx, var)) = en_ref
+                                .variants
+                                .iter()
+                                .enumerate()
+                                .find(|(_, v)| v.name == arm.pat)
+                            else {
+                                continue;
+                            };
+                            self.writeln(indent, &format!("case {idx}ull: {{"));
+                            self.scopes.push(BTreeMap::new());
+                            if let Some(b) = &arm.binding
+                                && let Some(pty) = &var.payload
+                                && !matches!(pty, IrTy::Unit)
+                            {
+                                self.ensure_body_ty(pty);
+                                let b_ref_ty = IrTy::Ref {
+                                    is_mut: *is_mut,
+                                    inner: Box::new(pty.clone()),
+                                };
+                                let b_cty = c_type_name(&b_ref_ty, self.mod_ctx);
+                                let b_cname = self.fresh_local(b);
+                                let c_vname = c_enum_variant_field_name(en_ref, &var.name);
+                                self.writeln(
+                                    indent + 1,
+                                    &format!("{b_cty} {b_cname} = &{s_tmp}->data.{c_vname};"),
+                                );
+                                self.writeln(indent + 1, &format!("(void){b_cname};"));
+                                if let Some(sc) = self.scopes.last_mut() {
+                                    sc.insert(b.clone(), (b_cname, b_ref_ty));
                                 }
                             }
                             let (aval, aty) =

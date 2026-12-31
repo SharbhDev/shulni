@@ -4795,7 +4795,34 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
             Expr::Match {
                 scrutinee, arms, ..
             } => {
-                let s_ty = self.lower_expr(scrutinee);
+                let ref_scrutinee_mut = match scrutinee.as_ref() {
+                    Expr::Ident(vname, _) => self.lookup(vname).and_then(|b| match &b.ty {
+                        IrTy::Ref { is_mut, inner }
+                            if matches!(
+                                inner.as_ref(),
+                                IrTy::Named(en_name)
+                                    if self.mod_ctx.tagged_enums.contains_key(en_name.as_str())
+                            ) =>
+                        {
+                            Some(*is_mut)
+                        }
+                        _ => None,
+                    }),
+                    _ => None,
+                };
+                let s_ty_raw = self.lower_expr(scrutinee);
+                let (s_ty, scr_ref_mut) = match s_ty_raw {
+                    IrTy::Ref { is_mut, inner }
+                        if matches!(
+                            inner.as_ref(),
+                            IrTy::Named(en_name)
+                                if self.mod_ctx.tagged_enums.contains_key(en_name.as_str())
+                        ) =>
+                    {
+                        (*inner, Some(is_mut))
+                    }
+                    other => (other, ref_scrutinee_mut),
+                };
                 let res_ty = expected_ty
                     .filter(|e| !matches!(e, IrTy::Unit))
                     .cloned()
@@ -4931,12 +4958,31 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                                     && !matches!(pty, IrTy::Unit)
                                 {
                                     let off = u32::try_from(en.data_offset).unwrap_or(4);
-                                    self.emit_local_get(s_l);
-                                    self.emit_load(&pty, off);
-                                    let vt = self.mod_ctx.val_type(&pty).unwrap_or(ValType::I64);
-                                    let bl = self.alloc_local(vt);
-                                    self.emit_local_set(bl);
-                                    self.bind_local(bname, bl, pty);
+                                    if let Some(is_mut) = scr_ref_mut {
+                                        self.emit_local_get(s_l);
+                                        if off > 0 {
+                                            self.emit_i32_const(off as i32);
+                                            self.code.push(0x6A); // i32.add
+                                        }
+                                        let bl = self.alloc_local(ValType::I32);
+                                        self.emit_local_set(bl);
+                                        self.bind_local(
+                                            bname,
+                                            bl,
+                                            IrTy::Ref {
+                                                is_mut,
+                                                inner: Box::new(pty),
+                                            },
+                                        );
+                                    } else {
+                                        self.emit_local_get(s_l);
+                                        self.emit_load(&pty, off);
+                                        let vt =
+                                            self.mod_ctx.val_type(&pty).unwrap_or(ValType::I64);
+                                        let bl = self.alloc_local(vt);
+                                        self.emit_local_set(bl);
+                                        self.bind_local(bname, bl, pty);
+                                    }
                                 }
                             }
                             _ => {}

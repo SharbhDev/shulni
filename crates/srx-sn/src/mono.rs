@@ -976,7 +976,11 @@ impl<'a> MonoCtx<'a> {
                         _ => Ty::Named("U64".to_owned()),
                     };
                 }
-                if let Ty::Named(ref rname) = recv_ty
+                let base_recv = match &recv_ty {
+                    Ty::Ref { inner, .. } => inner.as_ref(),
+                    other => other,
+                };
+                if let Ty::Named(ref rname) = *base_recv
                     && let Some(iface) = self.interfaces.get(rname).copied()
                     && let Some(im) = iface.methods.iter().find(|m| m.name == *method)
                 {
@@ -1096,14 +1100,22 @@ impl<'a> MonoCtx<'a> {
                         let Some(recv_ty) = arg_tys.first() else {
                             return Ty::Named("U64".to_owned());
                         };
-                        if let Ty::Named(rname) = recv_ty
+                        let base_recv = match recv_ty {
+                            Ty::Ref { inner, .. } => inner.as_ref(),
+                            other => other,
+                        };
+                        if let Ty::Named(rname) = base_recv
                             && rname == &mangle_ident(&iface.name)
                         {
-                            *callee = format!("dispatch__{}__{member}", mangle_ident(&iface.name));
+                            let disp = format!("dispatch__{}__{member}", mangle_ident(&iface.name));
+                            if let Some(first) = args.first_mut() {
+                                *first = self.self_arg(&disp, first, recv_ty);
+                            }
+                            *callee = disp;
                             return self.resolve_ty(
                                 &subst_ty(
                                     &im.ret_ty,
-                                    &BTreeMap::from([("Self".to_owned(), recv_ty.clone())]),
+                                    &BTreeMap::from([("Self".to_owned(), base_recv.clone())]),
                                 ),
                                 *span,
                                 depth,
@@ -1793,21 +1805,29 @@ pub fn monomorphize_module(module: &Module) -> Result<Module, Vec<Diagnostic>> {
                 let bind = format!("sn_self_{idx}");
                 let mut call_args = Vec::with_capacity(params.len());
                 let self_arg = Expr::Ident(bind.clone(), im.span);
-                // The binding is a copy of the payload, so only a shared borrow of
-                // it is equivalent. A `&mut Self` dispatch stays a C type error.
-                let shared_self = ctx
+                let mut_disp = params
+                    .first()
+                    .is_some_and(|p| matches!(p.ty, Ty::Ref { is_mut: true, .. }));
+                let impl_self_ref = ctx
                     .concrete_fn_sigs
                     .get(impl_fn)
                     .and_then(|(p, _)| p.first())
-                    .is_some_and(|t| matches!(t, Ty::Ref { is_mut: false, .. }));
-                call_args.push(if shared_self {
-                    Expr::Borrow {
+                    .and_then(|t| match t {
+                        Ty::Ref { is_mut, .. } => Some(*is_mut),
+                        _ => None,
+                    });
+                call_args.push(match impl_self_ref {
+                    Some(false) => Expr::Borrow {
                         is_mut: false,
                         target: Box::new(self_arg),
                         span: im.span,
-                    }
-                } else {
-                    self_arg
+                    },
+                    Some(true) if mut_disp => Expr::Borrow {
+                        is_mut: true,
+                        target: Box::new(self_arg),
+                        span: im.span,
+                    },
+                    _ => self_arg,
                 });
                 for p in params.iter().skip(1) {
                     call_args.push(Expr::Ident(p.name.clone(), im.span));

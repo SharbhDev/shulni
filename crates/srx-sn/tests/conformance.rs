@@ -10881,3 +10881,136 @@ int main(void) {
     }
     Ok(())
 }
+
+/// A `&mut Self` interface dispatcher borrows the tagged-enum payload in place
+/// so writes persist in both C11 and WASM (#405), including when the method is
+/// never called.
+#[test]
+fn mut_self_interface_dispatcher_persists_writes_and_compiles_c11_and_wasm() -> Result<(), String> {
+    let sn_src = "\
+pub struct Cell {
+    v: U32,
+}
+
+pub struct Pair {
+    a: U32,
+    b: U32,
+}
+
+pub interface Slot {
+    fn get(self: &Self) -> U32 ! {}
+    fn set(self: &mut Self, v: U32) -> Unit ! {}
+    fn swap(self: &mut Self, v: U32) -> U32 ! {}
+    fn reset(self: &mut Self) -> Unit ! {}
+}
+
+impl Slot for Cell {
+    fn get(self: &Cell) -> U32 ! {} {
+        self.v
+    }
+    fn set(self: &mut Cell, v: U32) -> Unit ! {} {
+        self.v = v
+    }
+    fn swap(self: &mut Cell, v: U32) -> U32 ! {} {
+        let old: U32 = self.v
+        self.v = v
+        old
+    }
+    fn reset(self: &mut Cell) -> Unit ! {} {
+        self.v = 0
+    }
+}
+
+impl Slot for Pair {
+    fn get(self: &Pair) -> U32 ! {} {
+        self.a + self.b
+    }
+    fn set(self: &mut Pair, v: U32) -> Unit ! {} {
+        self.a = v
+        self.b = 1
+    }
+    fn swap(self: &mut Pair, v: U32) -> U32 ! {} {
+        let old: U32 = self.a + self.b
+        self.a = v
+        self.b = 2
+        old
+    }
+    fn reset(self: &mut Pair) -> Unit ! {} {
+        self.a = 0
+        self.b = 0
+    }
+}
+
+fn bump(s: &mut Slot, x: U32) -> Unit ! {} {
+    s.set(x)
+}
+
+pub fn run() -> U32 ! {} {
+    let s: Slot = Slot::Cell(Cell { v: 7 })
+    s.set(9)
+    let prev1: U32 = s.swap(15)
+    let cur1: U32 = s.get()
+    bump(&mut s, 21)
+    let cur2: U32 = s.get()
+    Slot::set(&mut s, 30)
+    let cur3: U32 = s.get()
+
+    let p: Slot = Slot::Pair(Pair { a: 3, b: 4 })
+    p.set(10)
+    let prev2: U32 = p.swap(20)
+    let cur4: U32 = p.get()
+
+    prev1 * 1000000 + cur1 * 100000 + cur2 * 10000 + cur3 * 1000 + prev2 * 100 + cur4 * 10 + 5
+}
+";
+    // prev1=9, cur1=15, cur2=21, cur3=30, prev2=11, cur4=22, +5
+    // 9*1_000_000 + 15*100_000 + 21*10_000 + 30*1_000 + 11*100 + 22*10 + 5 = 10_741_325
+    let driver_c = r#"
+#include <stdio.h>
+#include "mut_self_iface.h"
+
+int main(void) {
+    printf("%u\n", (unsigned)sn_run());
+    return 0;
+}
+"#;
+    let run = compile_link_and_run_c11("mut_self_iface", sn_src, driver_c)?;
+    assert!(
+        run.status.success(),
+        "mut_self_iface failed ({:?}): {}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "10741325");
+
+    if Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let ir = check_source("mut_self_iface.sn", sn_src).map_err(|e| format!("{e:?}"))?;
+        let w_art = srx_sn::wasm::emit_wasm(&ir, "mut_self_iface").map_err(|e| format!("{e:?}"))?;
+        let dir = temp_dir("mut_self_iface_wasm");
+        let wasm_path = dir.join("mut_self_iface.wasm");
+        fs::write(&wasm_path, &w_art.wasm_bytes).map_err(|e| e.to_string())?;
+        let js = format!(
+            "const fs = require('fs');\n\
+             const bytes = fs.readFileSync('{}');\n\
+             const inst = new WebAssembly.Instance(new WebAssembly.Module(bytes));\n\
+             const r = inst.exports.run();\n\
+             if (r !== 10741325) throw new Error('expected 10741325, got ' + r);\n",
+            wasm_path.to_string_lossy().replace('\\', "/")
+        );
+        let nr = Command::new("node")
+            .args(["-e", &js])
+            .output()
+            .map_err(|e| e.to_string())?;
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            nr.status.success(),
+            "WASM run failed: {}",
+            String::from_utf8_lossy(&nr.stderr)
+        );
+    }
+    Ok(())
+}

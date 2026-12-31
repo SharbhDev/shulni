@@ -4212,11 +4212,15 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                         tags[sp] = 1
                         vals[sp] = 41
                         sp += 1
+                        let m_ref_fi: U32 = m_callee
+                        if m_ref_fi == 255 && m_iface != 255 {
+                            m_ref_fi = find_iface_impl_fn(a, m_iface % ENUM_CAP, a.ex_name_ln[val], a.ex_name_h[val])
+                        }
                         let ai_m = ac_m
                         while ai_m > 0 {
                             ai_m -= 1
                             let wrap_ref_m: Bool = false
-                            if ai_m == 0 && m_callee != 255 && a.p_ref_kind[a.fn_p_st[m_callee] % PARAM_CAP] != 0 {
+                            if ai_m == 0 && m_ref_fi != 255 && a.p_ref_kind[a.fn_p_st[m_ref_fi % FN_CAP] % PARAM_CAP] != 0 {
                                 let r_arg_m = a.ca_expr[ca_st_m % CALL_ARG_CAP] % EXPR_CAP
                                 wrap_ref_m = !(a.ex_kind[r_arg_m] == EX_BORROW || a.ex_kind[r_arg_m] == EX_VAR && fn_param_ref_kind(a, fi, a.ex_name_ln[r_arg_m], a.ex_name_h[r_arg_m]) != 0)
                             }
@@ -5171,6 +5175,26 @@ fn put_sig(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32) -> Uni
     put_byte(o, 41)
 }
 
+fn find_iface_impl_fn(a: &AstBuf, ei: U32, ln: U32, h: U64) -> U32 {
+    let fi: U32 = 0
+    while fi < a.fn_count && fi < FN_CAP {
+        if a.fn_impl_if[fi] == ei && a.fn_name_ln[fi] == ln && a.fn_name_h[fi] == h {
+            return fi
+        }
+        fi += 1
+    }
+    255
+}
+
+fn put_self_member(o: &mut OutBuf, self_ref: U32) -> Unit {
+    put_bytes_u64(o, 7380385435550773875, 8)
+    if self_ref != 0 {
+        put_bytes_u64(o, 15917, 2)
+    } else {
+        put_byte(o, 46)
+    }
+}
+
 fn put_iface_dispatchers(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, forward_only: Bool) -> Unit {
     let ifmi: U32 = 0
     while ifmi < a.ifm_count && ifmi < IFM_CAP {
@@ -5179,15 +5203,7 @@ fn put_iface_dispatchers(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, forward_only: B
             ifmi += 1
             continue
         }
-        let first_fi: U32 = 255
-        let ffi: U32 = 0
-        while ffi < a.fn_count && ffi < FN_CAP {
-            if a.fn_impl_if[ffi] == ei && a.fn_name_ln[ffi] == a.ifm_name_ln[ifmi] && a.fn_name_h[ffi] == a.ifm_name_h[ifmi] {
-                first_fi = ffi
-                break
-            }
-            ffi += 1
-        }
+        let first_fi: U32 = find_iface_impl_fn(a, ei, a.ifm_name_ln[ifmi], a.ifm_name_h[ifmi])
         let ffi0: U32 = first_fi % FN_CAP
         if first_fi == 255 || ffi0 >= FN_CAP {
             ifmi += 1
@@ -5204,10 +5220,17 @@ fn put_iface_dispatchers(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, forward_only: B
         put_byte(o, 95)
         put_byte(o, 95)
         put_slice(o, s, a.ifm_name_st[ifmi], a.ifm_name_ln[ifmi])
-        put_byte(o, 40)
-        put_enum_ty_name(o, s, a, ei)
-        put_bytes_u64(o, 7380385435550773875, 8)
         let pst = a.fn_p_st[ffi0]
+        let self_ref: U32 = a.p_ref_kind[pst % PARAM_CAP]
+        put_byte(o, 40)
+        if self_ref == 1 {
+            put_bytes_u64(o, 35684524912483, 6)
+        }
+        put_enum_ty_name(o, s, a, ei)
+        if self_ref != 0 {
+            put_byte(o, 42)
+        }
+        put_bytes_u64(o, 7380385435550773875, 8)
         let pcnt = a.ifm_p_cnt[ifmi]
         let pi: U32 = 1
         while pi < pcnt {
@@ -5255,8 +5278,9 @@ fn put_iface_dispatchers(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, forward_only: B
             }
             put_indent(o, 1)
             if vi + 1 < vcnt {
-                put_bytes_u64(o, 6879374269728450153, 8)
-                put_bytes_u64(o, 7449363001283208563, 8)
+                put_bytes_u64(o, 673212009, 4)
+                put_self_member(o, self_ref)
+                put_bytes_u64(o, 6775156, 3)
                 put_bytes_u64(o, 357023169824, 5)
                 put_bytes_u64(o, 6248530, 3)
                 put_enum_qual(o, s, a, ei)
@@ -5283,8 +5307,8 @@ fn put_iface_dispatchers(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, forward_only: B
                     put_byte(o, 38)
                 }
             }
-            put_bytes_u64(o, 7380385435550773875, 8)
-            put_bytes_u64(o, 50996099245102, 6)
+            put_self_member(o, self_ref)
+            put_bytes_u64(o, 199203512676, 5)
             put_field_ident(o, s, a.ev_name_st[evi], a.ev_name_ln[evi], a.en_is_pub[ei])
             let api: U32 = 1
             while api < pcnt {

@@ -5424,6 +5424,129 @@ const WIDTH_TRAP_CASES: &[(&str, &str, bool)] = &[
     ("uint64_t sn_ref_u64(uint64_t)", "UINT64_MAX", true),
 ];
 
+const MUT_SELF_IFACE_SN: &str = "\
+pub struct Cell { v: U32, }
+pub struct Double { v: U32, }
+pub interface Slot {
+    fn get(self: &Self) -> U32 ! {}
+    fn set(self: &mut Self, v: U32) -> Unit ! {}
+    fn swap(self: &mut Self, v: U32) -> U32 ! {}
+}
+impl Slot for Cell {
+    fn get(self: &Cell) -> U32 ! {} { self.v }
+    fn set(self: &mut Cell, v: U32) -> Unit ! {} { self.v = v }
+    fn swap(self: &mut Cell, v: U32) -> U32 ! {} {
+        let old: U32 = self.v
+        self.v = v
+        old
+    }
+}
+impl Slot for Double {
+    fn get(self: &Double) -> U32 ! {} { self.v * 2 }
+    fn set(self: &mut Double, v: U32) -> Unit ! {} { self.v = v }
+    fn swap(self: &mut Double, v: U32) -> U32 ! {} {
+        let old: U32 = self.v * 2
+        self.v = v
+        old
+    }
+}
+fn bump(s: &mut Slot, x: U32) -> Unit ! {} {
+    s.set(x)
+}
+pub fn mut_cell() -> U32 ! {} {
+    let s: Slot = Slot::Cell(Cell { v: 7 })
+    s.set(9)
+    let p: U32 = s.swap(12)
+    let g: U32 = s.get()
+    bump(&mut s, 15)
+    p * 10000 + g * 100 + s.get()
+}
+pub fn mut_double() -> U32 ! {} {
+    let s: Slot = Slot::Double(Double { v: 3 })
+    s.set(5)
+    let p: U32 = s.swap(8)
+    let g: U32 = s.get()
+    bump(&mut s, 11)
+    p * 10000 + g * 100 + s.get()
+}
+";
+
+fn assert_mut_self_iface_matches_stage1(
+    cc: &str,
+    is_msvc: bool,
+    host_bin: &Path,
+    out_dir: &Path,
+) -> Result<(), String> {
+    let sn = out_dir.join("mut_self_iface.sn");
+    fs::write(&sn, MUT_SELF_IFACE_SN).map_err(|e| e.to_string())?;
+    let emitted = Command::new(host_bin)
+        .arg(&sn)
+        .arg(out_dir.join("mut_self_iface_self.c"))
+        .output()
+        .map_err(|e| format!("run host stage2 on mut_self_iface: {e}"))?;
+    assert!(
+        emitted.status.success(),
+        "self-compile mut_self_iface failed: {}",
+        String::from_utf8_lossy(&emitted.stderr)
+    );
+
+    let ir = srx_sn::check_source("mut_self_iface.sn", MUT_SELF_IFACE_SN)
+        .map_err(|e| format!("check mut_self_iface: {e:?}"))?;
+    let art = srx_sn::c11::emit_c11(&ir, "mut_self_iface")
+        .map_err(|e| format!("emit_c11 mut_self_iface: {e:?}"))?;
+    let ref_dir = out_dir.join("mut_self_iface_ref");
+    let abi_dir = ref_dir.join("abi");
+    srx_sn::c11::write_artifacts(&art, &ref_dir, &abi_dir, "mut_self_iface")?;
+
+    let harness = "\
+#include <stdint.h>
+#include <stdio.h>
+uint32_t sn_mut_cell(void);
+uint32_t sn_mut_double(void);
+int main(void) {
+    printf(\"%u %u\\n\", (unsigned)sn_mut_cell(), (unsigned)sn_mut_double());
+    return 0;
+}
+";
+    fs::write(out_dir.join("mut_self_iface_harness.c"), harness).map_err(|e| e.to_string())?;
+    fs::write(ref_dir.join("mut_self_iface_harness.c"), harness).map_err(|e| e.to_string())?;
+
+    let exe = if cfg!(windows) { ".exe" } else { "" };
+    let self_bin = out_dir.join(format!("mut_self_iface_self{exe}"));
+    compile_c11(
+        cc,
+        is_msvc,
+        out_dir,
+        out_dir,
+        &["mut_self_iface_self.c", "mut_self_iface_harness.c"],
+        &self_bin,
+        true,
+    )?;
+    let ref_bin = ref_dir.join(format!("mut_self_iface_ref{exe}"));
+    compile_c11(
+        cc,
+        is_msvc,
+        &ref_dir,
+        &abi_dir,
+        &["mut_self_iface.c", "mut_self_iface_harness.c"],
+        &ref_bin,
+        true,
+    )?;
+    let self_run = Command::new(&self_bin)
+        .output()
+        .map_err(|e| format!("run self mut_self_iface: {e}"))?;
+    let ref_run = Command::new(&ref_bin)
+        .output()
+        .map_err(|e| format!("run ref mut_self_iface: {e}"))?;
+    assert!(self_run.status.success(), "self mut_self_iface failed");
+    assert!(ref_run.status.success(), "ref mut_self_iface failed");
+    let self_out = String::from_utf8_lossy(&self_run.stdout).trim().to_owned();
+    let ref_out = String::from_utf8_lossy(&ref_run.stdout).trim().to_owned();
+    assert_eq!(self_out, "91215 101622");
+    assert_eq!(self_out, ref_out);
+    Ok(())
+}
+
 /// Builds `WIDTH_TRAP_SN` with the self-hosted compiler and with `srx-sn`, then requires
 /// the same exit status and output from both binaries for each case.
 fn assert_width_traps_match_stage1(
@@ -7831,6 +7954,9 @@ int main(void) {
 
     // #378: `+ - *`, unary `-`, and compound forms trap at the declared width, as `srx-sn` does.
     assert_width_traps_match_stage1(&cc, is_msvc, &host_bin, &out_dir)?;
+
+    // #405: `&mut Self` interface dispatchers borrow the payload in place in both compilers.
+    assert_mut_self_iface_matches_stage1(&cc, is_msvc, &host_bin, &out_dir)?;
 
     let _ = fs::remove_dir_all(&dir);
     Ok(())
