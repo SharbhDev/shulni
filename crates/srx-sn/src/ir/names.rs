@@ -39,7 +39,11 @@ pub(super) struct NameCheck<'a, 'b> {
 impl<'a> NameCheck<'a, '_> {
     /// Checks the body of one function. `scopes` holds the parameters.
     pub(super) fn check_body(&mut self, body: &'a [Stmt]) {
-        self.block(body);
+        // This pass checks membership only. The outer body can share the
+        // parameter scope; nested blocks still get separate scopes.
+        for stmt in body {
+            self.stmt(stmt);
+        }
     }
 
     /// Checks one `const` initializer.

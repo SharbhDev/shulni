@@ -173,27 +173,78 @@ fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
             .wrapping_add(s1);
     }
 
-    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
-    for i in 0..64 {
+    #[inline(always)]
+    fn round([a, b, c]: [u32; 3], d: &mut u32, [e, f, g]: [u32; 3], h: &mut u32, kw: u32) {
         let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
         let ch = (e & f) ^ ((!e) & g);
-        let t1 = h
-            .wrapping_add(s1)
-            .wrapping_add(ch)
-            .wrapping_add(K[i])
-            .wrapping_add(w[i]);
+        let t1 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(kw);
         let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
         let maj = (a & b) ^ (a & c) ^ (b & c);
         let t2 = s0.wrapping_add(maj);
 
-        h = g;
-        g = f;
-        f = e;
-        e = d.wrapping_add(t1);
-        d = c;
-        c = b;
-        b = a;
-        a = t1.wrapping_add(t2);
+        *d = d.wrapping_add(t1);
+        *h = t1.wrapping_add(t2);
+    }
+
+    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+    // The two updated words rotate into the next round; the other six need no moves.
+    for (k, w) in K.as_chunks::<8>().0.iter().zip(w.as_chunks::<8>().0) {
+        round(
+            [a, b, c],
+            &mut d,
+            [e, f, g],
+            &mut h,
+            k[0].wrapping_add(w[0]),
+        );
+        round(
+            [h, a, b],
+            &mut c,
+            [d, e, f],
+            &mut g,
+            k[1].wrapping_add(w[1]),
+        );
+        round(
+            [g, h, a],
+            &mut b,
+            [c, d, e],
+            &mut f,
+            k[2].wrapping_add(w[2]),
+        );
+        round(
+            [f, g, h],
+            &mut a,
+            [b, c, d],
+            &mut e,
+            k[3].wrapping_add(w[3]),
+        );
+        round(
+            [e, f, g],
+            &mut h,
+            [a, b, c],
+            &mut d,
+            k[4].wrapping_add(w[4]),
+        );
+        round(
+            [d, e, f],
+            &mut g,
+            [h, a, b],
+            &mut c,
+            k[5].wrapping_add(w[5]),
+        );
+        round(
+            [c, d, e],
+            &mut f,
+            [g, h, a],
+            &mut b,
+            k[6].wrapping_add(w[6]),
+        );
+        round(
+            [b, c, d],
+            &mut e,
+            [f, g, h],
+            &mut a,
+            k[7].wrapping_add(w[7]),
+        );
     }
 
     state[0] = state[0].wrapping_add(a);
@@ -223,4 +274,47 @@ pub fn sha256_hex(data: &[u8]) -> String {
         out.push(HEX[(byte & 0x0f) as usize] as char);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sha256_padding_and_streaming_match_reference() {
+        for (len, want) in [
+            (
+                55,
+                "02779466cdec163811d078815c633f21901413081449002f24aa3e80f0b88ef7",
+            ),
+            (
+                56,
+                "d4817aa5497628e7c77e6b606107042bbba3130888c5f47a375e6179be789fbb",
+            ),
+            (
+                63,
+                "c7723fa1e0127975e49e62e753db53924c1bd84b8ac1ac08df78d09270f3d971",
+            ),
+            (
+                64,
+                "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+            ),
+            (
+                65,
+                "98ce42deef51d40269d542f5314bef2c7468d401ad5d85168bfab4c0108f75f7",
+            ),
+            (
+                1000,
+                "541b3e9daa09b20bf85fa273e5cbd3e80185aa4ec298e765db87742b70138a53",
+            ),
+        ] {
+            let input = vec![0u8; len];
+            assert_eq!(sha256_hex(&input), want);
+            let mut streaming = Sha256::new();
+            for chunk in input.chunks(13) {
+                streaming.update(chunk);
+            }
+            assert_eq!(streaming.finalize(), sha256_bytes(&input));
+        }
+    }
 }

@@ -1788,12 +1788,13 @@ pub(crate) fn lower_and_check_cow(
     }
 
     let empty_sha256 = sha256_hex(b"");
-    let mut canonical_buf = String::new();
-    canonical_contracts_into(ItemAttrs::default(), &[], &mut canonical_buf);
-    let empty_contract_hash = sha256_hex(canonical_buf.as_bytes());
+    let mut contract_digests = CanonicalDigest::default();
+    let empty_contract_hash =
+        contract_digests.digest(|out| canonical_contracts_into(ItemAttrs::default(), &[], out));
+    let mut body_digests = CanonicalDigest::default();
     let zero_eff_sha256 = sha256_hex(&0u32.to_le_bytes());
 
-    let owned_fns: Option<Vec<crate::frontend::FnDecl>> = if !has_untrusted {
+    let mut owned_fns: Option<Vec<crate::frontend::FnDecl>> = if !has_untrusted {
         match &mut mono_module {
             std::borrow::Cow::Owned(m) => Some(std::mem::take(&mut m.functions)),
             std::borrow::Cow::Borrowed(_) => None,
@@ -1809,6 +1810,7 @@ pub(crate) fn lower_and_check_cow(
     let mut secrets: BTreeSet<String> = BTreeSet::new();
     let mut ref_params: BTreeMap<String, bool> = BTreeMap::new();
     let mut locals_scope: Vec<BTreeMap<String, IrTy>> = vec![BTreeMap::new()];
+    let mut result_scope = BTreeMap::new();
     let mut lock_scopes: Vec<BTreeSet<String>> = vec![BTreeSet::new()];
     let mut param_name_set: BTreeSet<String> = BTreeSet::new();
     let mut ensures_params: BTreeSet<String> = BTreeSet::new();
@@ -1817,10 +1819,15 @@ pub(crate) fn lower_and_check_cow(
     let mut fc_arm_vals: BTreeMap<SpanKey, int_narrow::ArmValue> = BTreeMap::new();
     let mut nc_scopes: Vec<BTreeSet<&str>> = vec![BTreeSet::new()];
     let mut sig_buf = String::new();
+    let owns_fns = owned_fns.is_some();
+    let mut owned_iter = owned_fns.iter_mut().flatten();
     for idx in 0..fn_count {
-        let f = match owned_fns.as_ref() {
-            Some(list) => &list[idx],
-            None => &module.functions[idx],
+        let (f, contracts) = if let Some(f) = owned_iter.next() {
+            let contracts = Cow::Owned(std::mem::take(&mut f.contracts));
+            (&*f, contracts)
+        } else {
+            let f = &module.functions[idx];
+            (f, Cow::Borrowed(f.contracts.as_slice()))
         };
         secrets.clear();
         ref_params.clear();
@@ -1930,12 +1937,11 @@ pub(crate) fn lower_and_check_cow(
         let fn_ret_is_secret = f.ret_ty.contains_secret();
 
         // Check contracts (Phase 0: pure, non-secret, Bool predicates; `result` reserved for ensures).
-        let mut checked_contracts = Vec::with_capacity(f.contracts.len());
-        if f.attrs.is_crypto_leaf && !f.contracts.is_empty() {
+        if f.attrs.is_crypto_leaf && !contracts.is_empty() {
             errs.push(make_diag(
                 crate::catalog::DIAG_SN_INV_01,
                 &module.file,
-                f.contracts[0].span,
+                contracts[0].span,
                 &f.name,
                 format!(
                     "Contracts are forbidden on @crypto_leaf function '{}' (SN-INV-01).",
@@ -1944,7 +1950,7 @@ pub(crate) fn lower_and_check_cow(
                 FixKind::PqcUnsafe,
             ));
         }
-        let has_ensures = f.contracts.iter().any(|c| c.is_ensures);
+        let has_ensures = contracts.iter().any(|c| c.is_ensures);
         if has_ensures && f.params.iter().any(|p| p.name == "result") {
             errs.push(make_diag(
                 crate::catalog::DIAG_CONTRACT_SHADOW_RESULT,
@@ -1976,12 +1982,7 @@ pub(crate) fn lower_and_check_cow(
             }
         }
         ensures_params.clear();
-        for c in &f.contracts {
-            let kind = if c.is_ensures {
-                ContractKind::Ensures
-            } else {
-                ContractKind::Requires
-            };
+        for c in contracts.iter() {
             if f.attrs.is_no_trap && !c.is_ensures && c.fallback.is_none() {
                 errs.push(make_diag(
                     crate::catalog::DIAG_SN_NO_TRAP_REQUIRES_ELSE,
@@ -1996,9 +1997,12 @@ pub(crate) fn lower_and_check_cow(
                 ));
             }
             let pushed_c_scope = if c.is_ensures && !matches!(fn_ret_ir, IrTy::Unit) {
-                let mut c_scope = BTreeMap::new();
-                c_scope.insert("result".to_owned(), fn_ret_ir.clone());
-                locals_scope.push(c_scope);
+                if let Some(ty) = result_scope.get_mut("result") {
+                    *ty = fn_ret_ir.clone();
+                } else {
+                    result_scope.insert("result".to_owned(), fn_ret_ir.clone());
+                }
+                locals_scope.push(std::mem::take(&mut result_scope));
                 true
             } else {
                 false
@@ -2165,15 +2169,14 @@ pub(crate) fn lower_and_check_cow(
                 }
             }
             if pushed_c_scope {
-                locals_scope.pop();
+                result_scope = locals_scope.pop().unwrap_or_default();
+                result_scope.retain(|name, _| name == "result");
             }
-            checked_contracts.push(ContractIr {
-                kind,
-                expr: c.expr.clone(),
-                fallback: c.fallback.clone(),
-                span: c.span,
-            });
         }
+        let checked_contracts: Vec<_> = match contracts {
+            Cow::Owned(contracts) => contracts.into_iter().map(contract_into_ir).collect(),
+            Cow::Borrowed(contracts) => contracts.iter().cloned().map(contract_into_ir).collect(),
+        };
         if !ensures_params.is_empty() {
             check_stmts_for_mutated_ensures_params(
                 &f.body,
@@ -2706,13 +2709,10 @@ pub(crate) fn lower_and_check_cow(
         let contract_hash = if checked_contracts.is_empty() && f.attrs == ItemAttrs::default() {
             empty_contract_hash.clone()
         } else {
-            canonical_buf.clear();
-            canonical_contracts_into(f.attrs, &checked_contracts, &mut canonical_buf);
-            sha256_hex(canonical_buf.as_bytes())
+            contract_digests
+                .digest(|out| canonical_contracts_into(f.attrs, &checked_contracts, out))
         };
-        canonical_buf.clear();
-        canonical_stmts_into(&f.body, &mut canonical_buf);
-        let body_hash = sha256_hex(canonical_buf.as_bytes());
+        let body_hash = body_digests.digest(|out| canonical_stmts_into(&f.body, out));
         sig_buf.clear();
         let attrs_names = f.attrs.canonical_names();
         let _ = write!(&mut sig_buf, "pub={}|attrs=", f.is_pub);
@@ -2818,7 +2818,7 @@ pub(crate) fn lower_and_check_cow(
             })
         };
 
-        let (origin_module, body) = if owned_fns.is_some() {
+        let (origin_module, body) = if owns_fns {
             (String::new(), Vec::new())
         } else {
             (f.origin_module.clone(), f.body.clone())
@@ -2856,27 +2856,33 @@ pub(crate) fn lower_and_check_cow(
 
     // SN-IR-02: Tarjan SCC check rejecting recursion across effectful functions (G11).
     let (sccs_idx, scc_function_visits) = tarjan_sccs_idx(&functions);
-    let fn_src_list = owned_fns.as_deref().unwrap_or(&module.functions);
-    let mut fn_idx_map: HashMap<&str, usize> = HashMap::with_capacity(fn_src_list.len());
-    for (idx, f) in fn_src_list.iter().enumerate() {
-        fn_idx_map.insert(f.name.as_str(), idx);
-    }
+    let fn_idx_map: HashMap<&str, usize> = if dep_edges.is_empty() {
+        HashMap::new()
+    } else {
+        owned_fns
+            .as_deref()
+            .unwrap_or(&module.functions)
+            .iter()
+            .enumerate()
+            .map(|(idx, f)| (f.name.as_str(), idx))
+            .collect()
+    };
 
     // Pass 2: resolve exact FrameLayout sizes in reverse topological SCC order (callees before callers).
     // Valid because SN-IR-02 guarantees effectful/yielding call graphs are acyclic DAGs.
     let mut resolved_yield_frames: Vec<usize> = vec![0; functions.len()];
-    for scc in &sccs_idx {
+    for scc in sccs_idx.iter() {
         for &idx in scc {
             let candidates = std::mem::take(&mut fn_let_candidates[idx]);
             let f = &functions[idx];
             let layout = if !f.has_yield {
                 let mut offset = 0usize;
                 let mut max_align = 1usize;
-                let mut live_offsets = Vec::new();
-                for (cname, _, cty) in &candidates {
+                let mut live_offsets = Vec::with_capacity(candidates.len());
+                for (cname, _, cty) in candidates {
                     let (sz, al) = cty.layout_of(&type_layouts);
                     offset = align_up(offset, al);
-                    live_offsets.push((cname.clone(), offset));
+                    live_offsets.push((cname, offset));
                     offset = offset.saturating_add(sz);
                     max_align = max_align.max(al);
                 }
@@ -3052,7 +3058,7 @@ pub(crate) fn lower_and_check_cow(
     let has_type_fingerprints = !struct_fingerprints.is_empty() || !enum_fingerprints.is_empty();
     let mut dep_parts: Vec<String> = Vec::new();
     let mut ref_types: BTreeSet<String> = BTreeSet::new();
-    for scc in &sccs_idx {
+    for scc in sccs_idx.iter() {
         let (member_set, scc_cycle_digest) = if scc.len() > 1 {
             let mset: BTreeSet<usize> = scc.iter().copied().collect();
             let mut scc_sig_concat = String::new();
@@ -3134,7 +3140,7 @@ pub(crate) fn lower_and_check_cow(
     }
 
     let mut scc_summaries = Vec::with_capacity(sccs_idx.len());
-    for scc in sccs_idx {
+    for scc in sccs_idx.iter() {
         let is_recursive = scc.len() > 1
             || scc.first().is_some_and(|&idx| {
                 let f = &functions[idx];
@@ -3192,7 +3198,7 @@ pub(crate) fn lower_and_check_cow(
             sha256_hex(f.sig_hash.as_bytes())
         } else {
             let mut sig_concat = String::new();
-            for &idx in &scc {
+            for &idx in scc {
                 let f = &functions[idx];
                 combined_eff.union_with(f.inferred_effects);
                 max_frame = max_frame.max(f.frame_layout.frame_bytes);
@@ -3205,7 +3211,7 @@ pub(crate) fn lower_and_check_cow(
         } else {
             sha256_hex(&combined_eff.0.to_le_bytes())
         };
-        let members = scc.into_iter().map(|i| functions[i].name.clone()).collect();
+        let members = scc.iter().map(|&i| functions[i].name.clone()).collect();
         scc_summaries.push(SccSummary {
             members,
             sig_hash,
@@ -6826,6 +6832,46 @@ fn check_stmts_for_mutated_ensures_params(
     }
 }
 
+fn contract_into_ir(contract: crate::frontend::Contract) -> ContractIr {
+    ContractIr {
+        kind: if contract.is_ensures {
+            ContractKind::Ensures
+        } else {
+            ContractKind::Requires
+        },
+        expr: contract.expr,
+        fallback: contract.fallback,
+        span: contract.span,
+    }
+}
+
+/// Reuse the last short fingerprint only when the canonical bytes match.
+/// Keep one entry per kind of fingerprint and do not retain large keys.
+#[derive(Default)]
+struct CanonicalDigest {
+    scratch: String,
+    previous: String,
+    digest: String,
+}
+
+impl CanonicalDigest {
+    fn digest(&mut self, write: impl FnOnce(&mut String)) -> String {
+        const MAX_KEY_BYTES: usize = 256;
+        self.scratch.clear();
+        write(&mut self.scratch);
+        if !self.digest.is_empty() && self.scratch == self.previous {
+            return self.digest.clone();
+        }
+        let digest = sha256_hex(self.scratch.as_bytes());
+        if self.scratch.len() <= MAX_KEY_BYTES {
+            self.previous.clear();
+            self.previous.push_str(&self.scratch);
+            self.digest.clone_from(&digest);
+        }
+        digest
+    }
+}
+
 fn canonical_contracts_into(attrs: ItemAttrs, contracts: &[ContractIr], out: &mut String) {
     out.push_str("attrs=");
     for (ai, aname) in attrs.canonical_names().iter().enumerate() {
@@ -9533,13 +9579,37 @@ fn check_no_trap_module(
     total_sites
 }
 
-fn tarjan_sccs_idx(functions: &[FnIr]) -> (Vec<Vec<usize>>, usize) {
+#[derive(Default)]
+struct SccIndices {
+    isolated: Vec<usize>,
+    components: Vec<Vec<usize>>,
+}
+
+impl SccIndices {
+    fn iter(&self) -> impl Iterator<Item = &[usize]> {
+        self.isolated
+            .iter()
+            .map(std::slice::from_ref)
+            .chain(self.components.iter().map(Vec::as_slice))
+    }
+
+    fn len(&self) -> usize {
+        self.isolated.len() + self.components.len()
+    }
+}
+
+fn tarjan_sccs_idx(functions: &[FnIr]) -> (SccIndices, usize) {
     let n = functions.len();
     if functions.iter().all(|f| f.body_callees.is_empty()) {
         let mut sorted_order: Vec<usize> = (0..n).collect();
         sorted_order.sort_by(|&a, &b| functions[a].name.cmp(&functions[b].name));
-        let sccs = sorted_order.into_iter().map(|v| vec![v]).collect();
-        return (sccs, n);
+        return (
+            SccIndices {
+                isolated: sorted_order,
+                ..SccIndices::default()
+            },
+            n,
+        );
     }
 
     struct State<'a> {
@@ -9624,7 +9694,13 @@ fn tarjan_sccs_idx(functions: &[FnIr]) -> (Vec<Vec<usize>>, usize) {
             st.strongconnect(v);
         }
     }
-    (st.sccs, st.index)
+    (
+        SccIndices {
+            components: st.sccs,
+            ..SccIndices::default()
+        },
+        st.index,
+    )
 }
 
 #[cfg(test)]
@@ -9635,6 +9711,18 @@ mod tests {
     fn lower_src(src: &str) -> Result<ModuleIr, Vec<Diagnostic>> {
         let m = parse_module("ir_unit_test.sn", src)?;
         lower_and_check(&m, src)
+    }
+
+    #[test]
+    fn canonical_digest_reuses_only_equal_bytes() {
+        let mut cache = CanonicalDigest::default();
+        let long = "x".repeat(1024);
+        for canonical in ["", "fn a", "fn a", "fn b", &long, "fn b", "", "fn a"] {
+            assert_eq!(
+                cache.digest(|out| out.push_str(canonical)),
+                sha256_hex(canonical.as_bytes())
+            );
+        }
     }
 
     #[test]

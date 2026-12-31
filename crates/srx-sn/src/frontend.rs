@@ -663,13 +663,9 @@ pub struct Module {
     pub impls: Vec<ImplDecl>,
 }
 
-const FORBIDDEN_KEYWORDS: &[&str] = &[
-    "async", "await", "unsafe", "macro", "dyn", "yield", "goto", "setjmp",
-];
-
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum TokKind {
-    Ident(String),
+enum TokKind<'a> {
+    Ident(&'a str),
     Int(u64),
     Str(String),
     LBrace,
@@ -722,8 +718,8 @@ enum TokKind {
 }
 
 #[derive(Clone, Debug)]
-struct Tok {
-    kind: TokKind,
+struct Tok<'a> {
+    kind: TokKind<'a>,
     span: Span,
 }
 
@@ -733,7 +729,7 @@ pub fn lex_token_count(file: &str, src: &str) -> Result<usize, Vec<Diagnostic>> 
     Ok(toks.len())
 }
 
-fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
+fn lex<'a>(file: &str, src: &'a str) -> Result<Vec<Tok<'a>>, Vec<Diagnostic>> {
     if let Some((byte_off, line, col, ch)) = crate::depot::find_forbidden_source_unicode(src) {
         return Err(vec![diag(
             "SN_ASSURE_UNICODE",
@@ -984,22 +980,26 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
                 }
                 continue;
             }
-            let mut digits = String::new();
-            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
-                let c = bytes[i] as char;
-                if c != '_' {
-                    digits.push(c);
+            let mut value = Some(0u64);
+            while let Some(&digit) = bytes.get(i) {
+                match digit {
+                    b'0'..=b'9' => {
+                        value = value
+                            .and_then(|n| n.checked_mul(10)?.checked_add(u64::from(digit - b'0')));
+                    }
+                    b'_' => {}
+                    _ => break,
                 }
                 i += 1;
                 col += 1;
             }
             let tok_span = Span::with_bytes(span.line, span.col, line, start_byte, i);
-            match digits.parse::<u64>() {
-                Ok(n) => out.push(Tok {
+            match value {
+                Some(n) => out.push(Tok {
                     kind: TokKind::Int(n),
                     span: tok_span,
                 }),
-                Err(_) => errs.push(diag(
+                None => errs.push(diag(
                     crate::catalog::DIAG_LEX_INT_RANGE,
                     file,
                     tok_span,
@@ -1021,9 +1021,12 @@ fn lex(file: &str, src: &str) -> Result<Vec<Tok>, Vec<Diagnostic>> {
                     break;
                 }
             }
-            let word = src[start..i].to_owned();
+            let word = &src[start..i];
             let tok_span = Span::with_bytes(span.line, span.col, line, start, i);
-            if FORBIDDEN_KEYWORDS.contains(&word.as_str()) {
+            if matches!(
+                word,
+                "async" | "await" | "unsafe" | "macro" | "dyn" | "yield" | "goto" | "setjmp"
+            ) {
                 errs.push(diag(
                     crate::catalog::DIAG_SYN_FORBIDDEN_KW,
                     file,
@@ -1144,7 +1147,7 @@ struct IfParts {
 
 struct Parser<'a> {
     file: &'a str,
-    toks: Vec<Tok>,
+    toks: Vec<Tok<'a>>,
     pos: usize,
     allow_struct_lit: bool,
     /// Tree levels whose children the parser reads now and whose nodes it
@@ -1154,7 +1157,7 @@ struct Parser<'a> {
 
 #[allow(clippy::result_large_err)]
 impl<'a> Parser<'a> {
-    fn peek(&self) -> &Tok {
+    fn peek(&self) -> &Tok<'a> {
         let idx = self.pos.min(self.toks.len().saturating_sub(1));
         &self.toks[idx]
     }
@@ -1229,7 +1232,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn assign_op_of(kind: &TokKind) -> Option<AssignOp> {
+    fn assign_op_of(kind: &TokKind<'_>) -> Option<AssignOp> {
         match kind {
             TokKind::Eq => Some(AssignOp::Assign),
             TokKind::PlusEq => Some(AssignOp::Add),
@@ -1248,11 +1251,11 @@ impl<'a> Parser<'a> {
 
     fn match_assign_prefix(&self) -> Option<(usize, AssignOp)> {
         let first = self.toks.get(self.pos)?;
-        let TokKind::Ident(name) = &first.kind else {
+        let TokKind::Ident(name) = first.kind else {
             return None;
         };
         if matches!(
-            name.as_str(),
+            name,
             "let"
                 | "while"
                 | "for"
@@ -1281,11 +1284,11 @@ impl<'a> Parser<'a> {
 
     fn match_index_assign_prefix(&self) -> Option<(usize, AssignOp)> {
         let first = self.toks.get(self.pos)?;
-        let TokKind::Ident(name) = &first.kind else {
+        let TokKind::Ident(name) = first.kind else {
             return None;
         };
         if matches!(
-            name.as_str(),
+            name,
             "let"
                 | "while"
                 | "for"
@@ -1331,28 +1334,38 @@ impl<'a> Parser<'a> {
         Some((lbracket_idx, op))
     }
 
-    fn bump(&mut self) -> Tok {
-        let tok = self.peek().clone();
-        if self.pos < self.toks.len() {
+    fn bump(&mut self) -> Tok<'a> {
+        if let Some(tok) = self.toks.get_mut(self.pos) {
             self.pos += 1;
+            Tok {
+                kind: std::mem::replace(&mut tok.kind, TokKind::Eof),
+                span: tok.span,
+            }
+        } else {
+            self.peek().clone()
         }
-        tok
+    }
+
+    fn bump_span(&mut self) -> Span {
+        let span = self.peek().span;
+        self.pos += usize::from(self.pos < self.toks.len());
+        span
     }
 
     fn eat_kw(&mut self, kw: &str) -> bool {
-        if let TokKind::Ident(ref s) = self.peek().kind
+        if let TokKind::Ident(s) = self.peek().kind
             && s == kw
         {
-            self.bump();
+            self.bump_span();
             return true;
         }
         false
     }
 
-    fn expect_tok(&mut self, want: &TokKind) -> Result<Tok, Diagnostic> {
-        let tok = self.peek().clone();
+    fn expect_tok(&mut self, want: &TokKind<'_>) -> Result<Span, Diagnostic> {
+        let tok = self.peek();
         if &tok.kind == want {
-            Ok(self.bump())
+            Ok(self.bump_span())
         } else {
             Err(diag(
                 crate::catalog::DIAG_SYN_EXPECTED,
@@ -1366,18 +1379,18 @@ impl<'a> Parser<'a> {
     }
 
     fn expect_ident(&mut self) -> Result<(String, Span), Diagnostic> {
-        let tok = self.bump();
-        match tok.kind {
-            TokKind::Ident(s) => Ok((s, tok.span)),
-            other => Err(diag(
-                crate::catalog::DIAG_SYN_IDENT,
-                self.file,
-                tok.span,
-                "",
-                &format!("Expected identifier, found {other:?}."),
-                FixKind::Mechanical,
-            )),
+        if let TokKind::Ident(s) = self.peek().kind {
+            return Ok((s.to_owned(), self.bump_span()));
         }
+        let tok = self.bump();
+        Err(diag(
+            crate::catalog::DIAG_SYN_IDENT,
+            self.file,
+            tok.span,
+            "",
+            &format!("Expected identifier, found {:?}.", tok.kind),
+            FixKind::Mechanical,
+        ))
     }
 
     fn eat_colon_colon(&mut self) -> bool {
@@ -1541,9 +1554,9 @@ impl<'a> Parser<'a> {
             span: Span {
                 line: start.line,
                 col: start.col,
-                end_line: end.span.line,
+                end_line: end.line,
                 start_byte: start.start_byte,
-                end_byte: end.span.end_byte,
+                end_byte: end.end_byte,
             },
         })
     }
@@ -1603,9 +1616,9 @@ impl<'a> Parser<'a> {
             span: Span {
                 line: start.line,
                 col: start.col,
-                end_line: end.span.line,
+                end_line: end.line,
                 start_byte: start.start_byte,
-                end_byte: end.span.end_byte,
+                end_byte: end.end_byte,
             },
         })
     }
@@ -1826,9 +1839,9 @@ impl<'a> Parser<'a> {
             if matches!(self.peek().kind, TokKind::At) {
                 break;
             }
-            if let TokKind::Ident(ref s) = self.peek().kind
+            if let TokKind::Ident(s) = self.peek().kind
                 && matches!(
-                    s.as_str(),
+                    s,
                     "pub"
                         | "use"
                         | "fn"
@@ -1897,7 +1910,7 @@ impl<'a> Parser<'a> {
         let tok = self.bump();
         let len = match tok.kind {
             TokKind::Int(n) => Ok(usize::try_from(n).unwrap_or(0)),
-            TokKind::Ident(param) => Err(param),
+            TokKind::Ident(param) => Err(param.to_owned()),
             _ => {
                 return Err(diag(
                     crate::catalog::DIAG_SYN_ARRAY_LEN,
@@ -2086,8 +2099,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_contract_fallback_expr(&mut self, fn_name: &str) -> Result<Expr, Diagnostic> {
-        if matches!(&self.peek().kind, TokKind::Ident(k) if k == "if" || k == "match" || k == "loop")
-        {
+        if matches!(self.peek().kind, TokKind::Ident("if" | "match" | "loop")) {
             let span = self.peek().span;
             return Err(diag(
                 crate::catalog::DIAG_SYN_CONTRACT_FALLBACK,
@@ -2132,7 +2144,7 @@ impl<'a> Parser<'a> {
         } else {
             Vec::new()
         };
-        if matches!(&self.peek().kind, TokKind::Ident(k) if k == "requires" || k == "ensures") {
+        if matches!(self.peek().kind, TokKind::Ident("requires" | "ensures")) {
             let bad_span = self.peek().span;
             return Err(diag(
                 crate::catalog::DIAG_SYN_CONTRACT_FALLBACK,
@@ -2180,9 +2192,9 @@ impl<'a> Parser<'a> {
             span: Span {
                 line: start.line,
                 col: start.col,
-                end_line: end.span.line,
+                end_line: end.line,
                 start_byte: start.start_byte,
-                end_byte: end.span.end_byte,
+                end_byte: end.end_byte,
             },
         })
     }
@@ -2220,9 +2232,9 @@ impl<'a> Parser<'a> {
             span: Span {
                 line: start.line,
                 col: start.col,
-                end_line: end.span.line,
+                end_line: end.line,
                 start_byte: start.start_byte,
-                end_byte: end.span.end_byte,
+                end_byte: end.end_byte,
             },
         })
     }
@@ -2262,7 +2274,7 @@ impl<'a> Parser<'a> {
             block_h = block_h.max(stmt_h);
         }
         let end = self.expect_tok(&TokKind::RBrace)?;
-        Ok((stmts, end.span, block_h))
+        Ok((stmts, end, block_h))
     }
 
     fn eat_semi(&mut self) {
@@ -2273,8 +2285,8 @@ impl<'a> Parser<'a> {
 
     fn parse_stmt(&mut self) -> Result<(Stmt, usize), Diagnostic> {
         self.node_start()?;
-        if let TokKind::Ident(k) = &self.peek().kind {
-            match k.as_str() {
+        if let TokKind::Ident(k) = self.peek().kind {
+            match k {
                 "let" => return self.parse_let(),
                 "while" => return self.parse_while(),
                 "for" => return self.parse_for(),
@@ -2296,7 +2308,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_let(&mut self) -> Result<(Stmt, usize), Diagnostic> {
-        self.bump();
+        self.bump_span();
         let (name, span) = self.expect_ident()?;
         let (ty, value, child_h) = self.child(|p| {
             let (ty, ty_h) = if matches!(p.peek().kind, TokKind::Colon) {
@@ -2389,7 +2401,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_loop_jump(&mut self) -> Result<(Stmt, usize), Diagnostic> {
-        let is_break = matches!(&self.peek().kind, TokKind::Ident(k) if k == "break");
+        let is_break = matches!(self.peek().kind, TokKind::Ident("break"));
         let span = self.bump().span;
         self.eat_semi();
         let stmt = if is_break {
@@ -2522,7 +2534,7 @@ impl<'a> Parser<'a> {
             if prec < min_prec {
                 break;
             }
-            let span = self.bump().span;
+            let span = self.bump_span();
             let (rhs, rhs_h) = self.child(|p| p.parse_expr_tree(prec + 1))?;
             lhs_h = self.level(lhs_h.max(rhs_h), span)?;
             lhs = Expr::Bin {
@@ -2662,21 +2674,26 @@ impl<'a> Parser<'a> {
         match &self.peek().kind {
             TokKind::LParen => self.parse_paren(),
             TokKind::LBracket => self.parse_array(),
-            TokKind::Ident(k) if k == "if" => self.parse_if(),
-            TokKind::Ident(k) if k == "loop" => self.parse_loop(),
-            TokKind::Ident(k) if k == "match" => self.parse_match(),
+            TokKind::Ident("if") => self.parse_if(),
+            TokKind::Ident("loop") => self.parse_loop(),
+            TokKind::Ident("match") => self.parse_match(),
             _ => self.parse_atom(),
         }
     }
 
     fn parse_atom(&mut self) -> Result<(Expr, usize), Diagnostic> {
+        if let TokKind::Ident(name) = self.peek().kind {
+            let span = self.bump_span();
+            return match name {
+                "true" => Ok((Expr::Bool(true, span), self.level(0, span)?)),
+                "false" => Ok((Expr::Bool(false, span), self.level(0, span)?)),
+                _ => self.parse_path_expr(name.to_owned(), span),
+            };
+        }
         let tok = self.bump();
         let expr = match tok.kind {
             TokKind::Int(n) => Expr::Int(n, tok.span),
             TokKind::Str(s) => Expr::Str(s, tok.span),
-            TokKind::Ident(name) if name == "true" => Expr::Bool(true, tok.span),
-            TokKind::Ident(name) if name == "false" => Expr::Bool(false, tok.span),
-            TokKind::Ident(name) => return self.parse_path_expr(name, tok.span),
             other => {
                 let mut message = format!("Expected expression, found {other:?}.");
                 if matches!(other, TokKind::Star) {
@@ -2735,7 +2752,7 @@ impl<'a> Parser<'a> {
             let len_tok = self.bump();
             let (len, len_param) = match len_tok.kind {
                 TokKind::Int(n) => (usize::try_from(n).unwrap_or(0), None),
-                TokKind::Ident(param) => (0, Some(param)),
+                TokKind::Ident(param) => (0, Some(param.to_owned())),
                 _ => {
                     return Err(diag(
                         crate::catalog::DIAG_SYN_ARRAY_LEN,
@@ -2797,7 +2814,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_else_body(&mut self) -> Result<(Vec<Stmt>, usize), Diagnostic> {
-        if !matches!(&self.peek().kind, TokKind::Ident(k) if k == "if") {
+        if !matches!(self.peek().kind, TokKind::Ident("if")) {
             let (else_body, _, else_h) = self.parse_block()?;
             return Ok((else_body, else_h));
         }
@@ -2855,7 +2872,7 @@ impl<'a> Parser<'a> {
         let pat_tok = self.bump();
         match pat_tok.kind {
             TokKind::Ident(s) => {
-                let (full_pat, _) = self.parse_path_tail(s, pat_tok.span)?;
+                let (full_pat, _) = self.parse_path_tail(s.to_owned(), pat_tok.span)?;
                 if !matches!(self.peek().kind, TokKind::LParen) {
                     return Ok((full_pat, None));
                 }
