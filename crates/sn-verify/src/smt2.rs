@@ -2157,17 +2157,16 @@ impl<'a> SmtEmitter<'a> {
                     let mut b_ctx = ctx.clone();
                     b_ctx.remove_prefix(var);
                     b_ctx.shadowed_names.insert(var.clone());
-                    if matches!(start_sort, Some(SmtSort::Bv { .. }))
-                        && matches!(end_sort, Some(SmtSort::Bv { .. }))
+                    if let (Some(ss), Some(es)) = (start_sort, end_sort)
+                        && let Some(loop_sort) = arith_bv_sort(
+                            ss,
+                            is_int_literal_expr(start),
+                            es,
+                            is_int_literal_expr(end),
+                        )
+                        && let Some(loop_ty) = loop_sort.to_ir_ty()
                     {
-                        let is_signed =
-                            matches!(start_sort, Some(SmtSort::Bv { signed: true, .. }))
-                                || matches!(end_sort, Some(SmtSort::Bv { signed: true, .. }));
-                        let loop_sort = SmtSort::Bv {
-                            bits: 64,
-                            signed: is_signed,
-                        };
-                        let loop_ty = if is_signed { IrTy::I64 } else { IrTy::U64 };
+                        let is_signed = matches!(loop_sort, SmtSort::Bv { signed: true, .. });
                         let (ge_op, lt_op) = if is_signed {
                             ("bvsge", "bvslt")
                         } else {
@@ -2764,6 +2763,7 @@ pub(crate) fn emit_requires_sat_smt2(module: &ModuleIr, func: &FnIr) -> Option<S
 /// Emits `SMT-LIB 2.6` (`QF_BV`) queries for a lowered [`ModuleIr`].
 pub fn emit_module_smt2(module: &ModuleIr, only_unknown: bool) -> Smt2EmitReport {
     let mut report = Smt2EmitReport::default();
+    let module = &crate::domain::mark_for_vars(module);
     let summaries = only_unknown.then(|| build_module_summaries(module));
     for func in &module.functions {
         if is_opaque_secret_fn(module, func) {

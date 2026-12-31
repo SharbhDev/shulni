@@ -642,6 +642,7 @@ fn parse_cached_verdict(s: &str) -> VerifyVerdict {
 /// Verifies every function in an already lowered [`ModuleIr`].
 #[cfg(feature = "in-process-oracle")]
 pub fn verify_module_ir(module: &ModuleIr, config: &VerifyConfig) -> ModuleVerifyReport {
+    let module = &domain::mark_for_vars(module);
     let eff_rlimit = cvc5::clamp_rlimit(config.rlimit);
     let cvc5_bin = config
         .cvc5_path

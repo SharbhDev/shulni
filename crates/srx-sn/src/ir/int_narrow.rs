@@ -28,11 +28,11 @@
 //! inference only guesses (a unit enum variant, another method call) is not
 //! checked.
 
-use super::int_range::{IntVal, bin_val, int_bounds, typed_join};
+use super::int_range::{IntVal, bin_val, int_bounds};
 use super::{
     IrTy, IrTypeCtx, SpanKey, collect_mutated_roots_stmts, infer_ir_expr_ty, is_ir_int, span_key,
 };
-use crate::backend_common::{IntBuiltin, is_int_literal_expr};
+use crate::backend_common::{IntBuiltin, is_int_literal_expr, scoped_literal_expr};
 use crate::frontend::{BinOp, Expr, Stmt, UnOp};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -267,9 +267,12 @@ impl Env<'_> {
     /// through a `let` of literals, or inside an array, `Some`, `Ok`, or `Err`.
     fn is_literal_value(&self, e: &Expr) -> bool {
         match e {
-            Expr::Ident(name, _) => {
-                matches!(self.local(name), Some((_, Some(Binding::Literal(_)))))
-            }
+            // A `for` variable with literal bounds has no type of its own.
+            Expr::Ident(name, _) => match self.local(name) {
+                Some((_, Some(Binding::Literal(_)))) => true,
+                Some((_, Some(Binding::Range(v)))) => v.is_literal(),
+                _ => false,
+            },
             Expr::Unary { expr, .. } => self.is_literal_value(expr),
             Expr::Bin { lhs, rhs, .. } => self.is_literal_value(lhs) && self.is_literal_value(rhs),
             // The first element gives the array its type.
@@ -309,25 +312,40 @@ impl Env<'_> {
         }
     }
 
-    /// The fact for the variable of `for _ in start..end`.
-    pub(super) fn for_binding(&self, start: &Expr, end: &Expr) -> Binding {
-        // A `let` of literals bounds the loop as the literals do.
-        let bound = |e: &Expr| {
-            let v = self.int_val(e)?;
-            Some(if self.is_literal_value(e) {
-                IntVal::range(v.lo, v.hi)
-            } else {
-                v
-            })
+    /// The fact for the variable of `for _ in start..end`, which has the type
+    /// `ty`. A `literal` variable keeps only the range of its bounds. A variable
+    /// that the body changes can hold each value of its type.
+    pub(super) fn for_binding(
+        &self,
+        start: &Expr,
+        end: &Expr,
+        ty: &IrTy,
+        literal: bool,
+        changed: bool,
+    ) -> Binding {
+        let Some(full) = IntVal::of_ty(ty.clone()) else {
+            return Binding::Inexact;
         };
-        match (bound(start), bound(end)) {
-            (Some(s), Some(e)) if s.is_literal() && e.is_literal() => match e.hi.checked_sub(1) {
-                Some(hi) => Binding::Range(IntVal::range(s.lo, s.lo.max(hi))),
-                None => Binding::Inexact,
-            },
-            (Some(s), Some(e)) => typed_join(&s, &e).map_or(Binding::Inexact, Binding::Range),
-            _ => Binding::Inexact,
+        if changed {
+            return Binding::Range(full);
         }
+        let (Some(s), Some(e)) = (self.operand_val(start), self.operand_val(end)) else {
+            return if literal {
+                Binding::Inexact
+            } else {
+                Binding::Range(full)
+            };
+        };
+        let lo = s.lo.clamp(full.lo, full.hi);
+        let range = IntVal::range(lo, e.hi.saturating_sub(1).clamp(lo, full.hi));
+        Binding::Range(if literal {
+            range
+        } else {
+            IntVal {
+                ty: full.ty,
+                ..range
+            }
+        })
     }
 
     /// The fact for a `match` arm binding of `scrutinee`.
@@ -341,15 +359,19 @@ impl Env<'_> {
     pub(super) fn narrowing(&self, e: &Expr, target: &IrTy) -> Option<Narrowing> {
         let (tlo, thi) = int_bounds(target)?;
         // `~k` takes the width of its sink, so `k` must fit that width.
-        if matches!(
-            e,
-            Expr::Unary {
-                op: UnOp::BitNot,
-                ..
-            }
-        ) && is_int_literal_expr(e)
+        if let Expr::Unary {
+            op: UnOp::BitNot,
+            expr: inner,
+            ..
+        } = e
+            && scoped_literal_expr(e, self.scopes)
         {
-            return literal_operand(e, target);
+            // `inner` can hold a `for` variable; its range must then fit.
+            return if is_int_literal_expr(e) {
+                literal_operand(e, target)
+            } else {
+                self.narrowing(inner, target)
+            };
         }
         let v = self.int_val(e)?;
         if v.lo >= tlo && v.hi <= thi {
@@ -522,6 +544,10 @@ mod tests {
             span,
         };
         assert_eq!(env.int_val(&neg_x), None);
-        assert_eq!(env.for_binding(&Expr::Int(0, span), &x), Binding::Inexact);
+        // The bound below `i128::MIN` must not overflow.
+        assert_eq!(
+            env.for_binding(&Expr::Int(0, span), &x, &IrTy::I64, true, false),
+            Binding::Range(IntVal::range(0, 0))
+        );
     }
 }

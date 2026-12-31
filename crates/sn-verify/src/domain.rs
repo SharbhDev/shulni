@@ -2,7 +2,7 @@
 
 use crate::emitted::{bit_not_ty, bit_ty};
 use srx_sn::frontend::{BinOp, Expr, UnOp};
-use srx_sn::ir::IrTy;
+use srx_sn::ir::{IrTy, ModuleIr};
 use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_REL_ENTRIES: usize = 128;
@@ -363,9 +363,21 @@ pub(crate) fn int_join_ty(a: &IrTy, b: &IrTy) -> IrTy {
     IrTy::I64
 }
 
+/// `module` with each literal `for` variable marked by its name
+/// (`srx_sn::mark_literal_for_vars`), so `is_int_literal_expr` sees it.
+pub(crate) fn mark_for_vars(module: &ModuleIr) -> ModuleIr {
+    let mut module = module.clone();
+    for f in &mut module.functions {
+        srx_sn::mark_literal_for_vars(&mut f.body);
+    }
+    module
+}
+
 pub(crate) fn is_int_literal_expr(e: &Expr) -> bool {
     match e {
         Expr::Int(..) => true,
+        // A `for` variable with literal bounds (`srx_sn::mark_literal_for_vars`).
+        Expr::Ident(name, _) => name.ends_with(srx_sn::LITERAL_MARK),
         Expr::Unary {
             op: UnOp::Neg | UnOp::BitNot,
             expr,

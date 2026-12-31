@@ -1631,3 +1631,159 @@ pub fn l_match(c: U8, w: U8) -> U8 ! {} {
     }
     Ok(())
 }
+
+/// A `for` variable has the type of its bounds. With two literal bounds it is a
+/// literal operand and takes the type of the other operand (#403).
+const FOR_MODULE: &str = "\
+pub fn lit_add(a: U8) -> U8 ! {} {
+    let r: U8 = 0
+    for i in 0..200 {
+        r = i + a
+    }
+    r
+}
+pub fn lit_wrap(a: U8) -> U8 ! {} {
+    let r: U8 = 0
+    for i in 0..200 {
+        r = wrap_add(i, a)
+    }
+    r
+}
+pub fn lit_nested(a: U8) -> U8 ! {} {
+    let r: U8 = 0
+    for i in 0..3 {
+        for j in i..200 {
+            r = j + a
+        }
+    }
+    r
+}
+pub fn lit_compound(a: U8) -> U8 ! {} {
+    for i in 0..3 {
+        a += i
+    }
+    a
+}
+pub fn typed_twice(a: U8, b: U8) -> U8 ! {} {
+    let r: U8 = 0
+    for i in a..b {
+        r = i + i
+    }
+    r
+}
+pub fn lit_end(a: U8) -> U8 ! {} {
+    let r: U8 = 0
+    for i in a..200 {
+        r = i + i
+    }
+    r
+}
+pub fn lit_start(a: U8) -> U8 ! {} {
+    let r: U8 = 0
+    for i in 100..a {
+        r = i + i
+    }
+    r
+}
+pub fn assigned(a: U8) -> U8 ! {} {
+    let r: U8 = 0
+    for i in a..200 {
+        r += 1
+        i = i + 100
+    }
+    r
+}
+pub fn signed_end(a: I8) -> I8 ! {} {
+    let r: I8 = 0
+    for i in a..127 {
+        r = i + 1
+    }
+    r
+}
+";
+
+fn for_cases() -> Vec<(String, usize, Vec<i128>, Option<i128>)> {
+    let ty = |name: &str| INT_TYS.iter().position(|t| t.0 == name).unwrap_or(0);
+    let (u8t, i8t) = (ty("u8"), ty("i8"));
+    let mut cases = Vec::new();
+    let mut c = |f: &str, t: usize, args: &[i128], want: Option<i128>| {
+        cases.push((f.to_owned(), t, args.to_vec(), want));
+    };
+    c("lit_add", u8t, &[56], Some(255));
+    c("lit_add", u8t, &[57], None);
+    c("lit_add", u8t, &[100], None);
+    c("lit_wrap", u8t, &[100], Some(43));
+    c("lit_nested", u8t, &[56], Some(255));
+    c("lit_nested", u8t, &[57], None);
+    c("lit_compound", u8t, &[252], Some(255));
+    c("lit_compound", u8t, &[253], None);
+    c("typed_twice", u8t, &[1, 100], Some(198));
+    c("typed_twice", u8t, &[100, 200], None);
+    c("lit_end", u8t, &[198], None);
+    c("lit_end", u8t, &[200], Some(0));
+    c("lit_start", u8t, &[128], Some(254));
+    c("lit_start", u8t, &[129], None);
+    c("assigned", u8t, &[0], Some(2));
+    c("assigned", u8t, &[150], Some(1));
+    c("assigned", u8t, &[199], None);
+    c("signed_end", i8t, &[120], Some(127));
+    cases
+}
+
+#[test]
+fn a_for_variable_computes_at_the_type_of_its_bounds_on_c11_and_wasm() -> Result<(), String> {
+    assert_backends("for", FOR_MODULE, &for_cases())
+}
+
+#[test]
+fn a_for_variable_that_does_not_fit_its_use_is_rejected() {
+    for (body, code) in [
+        (
+            "for i in 0..1000 {\n        r = i + a\n    }",
+            "IR_INT_RANGE",
+        ),
+        ("for i in a..300 {\n        r = i\n    }", "IR_INT_RANGE"),
+        (
+            "for i in 0..300 {\n        r = wrap_add(i, a)\n    }",
+            "IR_INT_RANGE",
+        ),
+        (
+            "for i in 0..300 {\n        r = a | i\n    }",
+            "IR_INT_RANGE",
+        ),
+        ("for i in 0..1000 {\n        r = ~i\n    }", "IR_INT_RANGE"),
+        (
+            "for i in 0..9 {\n        r = a | (1 << i)\n    }",
+            "IR_INT_RANGE",
+        ),
+        (
+            "for i in 0..300 {\n        r = if a > 0 { i } else { a }\n    }",
+            "IR_INT_RANGE",
+        ),
+        (
+            "for i in 0..200 {\n        let x = i\n        r = x + a\n    }",
+            "IR_INT_NARROW",
+        ),
+        (
+            "for i in 0..3 {\n        i = 500\n        r = i\n    }",
+            "IR_INT_NARROW",
+        ),
+        (
+            "let n = 3\n    for i in 0..n {\n        r = i + a\n    }",
+            "IR_INT_NARROW",
+        ),
+    ] {
+        let src = one_fn("a: U8) -> U8", &format!("let r: U8 = 0\n    {body}\n    r"));
+        let got = codes(&src);
+        assert!(got.iter().any(|c| c == code), "{src}: {got:?}");
+    }
+    for body in [
+        "for i in 0..200 {\n        r = i + a\n    }",
+        "for i in 0..8 {\n        r = a | (1 << i)\n    }",
+        "for i in 0..300 {\n        r = if i > 200 { a } else { r }\n    }",
+        "let n = 3\n    for i in 0..n {\n        r = i\n    }",
+    ] {
+        let src = one_fn("a: U8) -> U8", &format!("let r: U8 = 0\n    {body}\n    r"));
+        assert!(codes(&src).is_empty(), "{src}: {:?}", codes(&src));
+    }
+}

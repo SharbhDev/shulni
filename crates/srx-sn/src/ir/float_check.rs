@@ -40,9 +40,10 @@
 use super::int_narrow::{Binding, Env, Narrowing, literal_operand};
 use super::int_range::{IntVal, arm_val};
 use super::{
-    IrTy, IrTypeCtx, SpanKey, arm_binding_ty, infer_ir_expr_ty, is_ir_float, is_ir_int,
-    is_signed_ir_int, lookup_local_ty, make_diag, span_key,
+    IrTy, IrTypeCtx, SpanKey, arm_binding_ty, body_changes, for_loop_var, infer_ir_expr_ty,
+    is_ir_float, is_ir_int, is_signed_ir_int, lookup_local_ty, make_diag, span_key,
 };
+use crate::backend_common::{is_int_literal_expr, scoped_literal_expr};
 use crate::frontend::{AssignOp, BinOp, Diagnostic, Expr, FixKind, MatchArm, Span, Stmt, UnOp};
 use std::collections::BTreeMap;
 
@@ -230,8 +231,8 @@ impl<'a> FloatCheck<'a> {
             return;
         }
         let (literal, ty) = match (
-            crate::backend_common::is_int_literal_expr(lhs),
-            crate::backend_common::is_int_literal_expr(rhs),
+            scoped_literal_expr(lhs, &self.scopes),
+            scoped_literal_expr(rhs, &self.scopes),
         ) {
             (true, false) => (lhs, rt),
             (false, true) => (rhs, lt),
@@ -239,6 +240,10 @@ impl<'a> FloatCheck<'a> {
         };
         if let Some(fault) = literal_operand(literal, ty) {
             self.narrowing(fault, literal.span());
+        } else if !is_int_literal_expr(literal) {
+            // The literal holds a `for` variable: its range must fit too.
+            let v = self.literal_operand_val(literal, true);
+            self.arith_operand(v, true, ty, literal.span());
         }
     }
 
@@ -249,14 +254,23 @@ impl<'a> FloatCheck<'a> {
             return;
         }
         let (ll, rl) = (
-            crate::backend_common::is_int_literal_expr(lhs),
-            crate::backend_common::is_int_literal_expr(rhs),
+            scoped_literal_expr(lhs, &self.scopes),
+            scoped_literal_expr(rhs, &self.scopes),
         );
         let w = crate::backend_common::arith_int_ty(lt, ll, rt, rl);
         for (operand, lit) in [(lhs, ll), (rhs, rl)] {
-            let v = self.env().operand_val(operand);
+            let v = self.literal_operand_val(operand, lit);
             self.arith_operand(v, lit, &w, span);
         }
+    }
+
+    /// The value of an operand. A literal that holds a `for` variable computes
+    /// in the type of the other operand, so a range that the pass cannot bound
+    /// counts as too large.
+    fn literal_operand_val(&self, e: &Expr, lit: bool) -> Option<IntVal> {
+        self.env()
+            .operand_val(e)
+            .or_else(|| (lit && !is_int_literal_expr(e)).then(|| IntVal::range(0, u64::MAX.into())))
     }
 
     /// Reports one operand value `v` that does not fit the arithmetic type `w`.
@@ -431,7 +445,7 @@ impl<'a> FloatCheck<'a> {
             self.float_to_int(&value_ty, target, value.span());
         }
         if matches!(bin_op, BinOp::Div | BinOp::Rem) && is_ir_int(target) && is_ir_int(&value_ty) {
-            let lit = crate::backend_common::is_int_literal_expr(value);
+            let lit = scoped_literal_expr(value, &self.scopes);
             let w = crate::backend_common::arith_int_ty(target, false, &value_ty, lit);
             self.arith_operand(IntVal::of_ty(target.clone()), false, &w, value.span());
             let v = self.env().int_val(value);
@@ -439,7 +453,7 @@ impl<'a> FloatCheck<'a> {
         }
         let bit_literal = matches!(bin_op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor)
             && is_ir_int(&value_ty)
-            && crate::backend_common::is_int_literal_expr(value);
+            && is_int_literal_expr(value);
         let value_can_widen = matches!(
             bin_op,
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::BitOr | BinOp::BitXor
@@ -537,19 +551,17 @@ impl<'a> FloatCheck<'a> {
                 body,
                 ..
             } => {
-                let loop_ty =
-                    if is_signed_ir_int(&self.ty(start)) || is_signed_ir_int(&self.ty(end)) {
-                        IrTy::I64
-                    } else {
-                        IrTy::U64
-                    };
+                let (loop_ty, literal) =
+                    for_loop_var(var, start, end, body, &self.scopes, self.ty_ctx);
                 self.expr(start, Some(&loop_ty));
                 self.expr(end, Some(&loop_ty));
-                let binding = self.env().for_binding(start, end);
-                self.push_scope(
-                    BTreeMap::from([(var.clone(), loop_ty)]),
-                    BTreeMap::from([(var.clone(), binding)]),
-                );
+                let changed = body_changes(body, var);
+                let binding = self
+                    .env()
+                    .for_binding(start, end, &loop_ty, literal, changed);
+                let mut scope = BTreeMap::new();
+                crate::backend_common::bind_for_var(&mut scope, var, loop_ty, literal);
+                self.push_scope(scope, BTreeMap::from([(var.clone(), binding)]));
                 let _ = self.block(body, None);
                 self.pop_scope();
             }

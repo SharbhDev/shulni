@@ -110,15 +110,13 @@ fn folded(op: BinOp, l: &IntVal, r: &IntVal) -> Option<IntVal> {
         BinOp::Add => corners(i128::checked_add),
         BinOp::Sub => corners(i128::checked_sub),
         BinOp::Mul => corners(i128::checked_mul),
+        // `l << k` grows with `l` and with `k`, so the two corners bound it.
         BinOp::Shl if l.lo >= 0 => {
-            let k = literal_shift(r)?;
-            if k >= 127 {
-                return None;
-            }
-            let factor = 1_i128.checked_shl(k)?;
-            let lo = l.lo.checked_mul(factor)?;
-            let hi = l.hi.checked_mul(factor)?;
-            Some(IntVal::range(lo, hi))
+            let shl = |v: i128, k: i128| {
+                let k = u32::try_from(k).ok().filter(|k| *k < 127)?;
+                v.checked_mul(1_i128.checked_shl(k)?)
+            };
+            Some(IntVal::range(shl(l.lo, r.lo)?, shl(l.hi, r.hi)?))
         }
         _ => None,
     }

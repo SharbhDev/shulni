@@ -4,6 +4,7 @@
 
 use crate::frontend::{Expr, Stmt};
 use crate::ir::{FnIr, IrTy};
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -839,15 +840,73 @@ pub(crate) fn int_range_fits_float(lo: i128, hi: i128, to: &IrTy) -> bool {
 /// also through an `if` or `match` whose values are all literal-only.
 /// Such a value has no declared type, so it takes the type of the other operand.
 pub(crate) fn is_int_literal_expr(e: &Expr) -> bool {
+    literal_expr_with(e, &|_| false)
+}
+
+/// `is_int_literal_expr` in `scopes`: the variable of a `for` loop with literal
+/// bounds is also a literal (`bind_for_var`).
+pub(crate) fn scoped_literal_expr<V>(e: &Expr, scopes: &[BTreeMap<String, V>]) -> bool {
+    literal_expr_with(e, &|name| {
+        scopes
+            .iter()
+            .rev()
+            .find(|s| s.contains_key(name))
+            .is_some_and(|s| s.contains_key(&literal_var_key(name)))
+    })
+}
+
+/// The scope key that marks `name` as a literal. No source name holds `#`.
+fn literal_var_key(name: &str) -> String {
+    format!("{name}#literal")
+}
+
+/// Adds the variable of a `for` loop to its scope, and marks a literal one.
+pub(crate) fn bind_for_var<V: Clone>(
+    scope: &mut BTreeMap<String, V>,
+    var: &str,
+    value: V,
+    literal: bool,
+) {
+    if literal {
+        scope.insert(literal_var_key(var), value.clone());
+    }
+    scope.insert(var.to_owned(), value);
+}
+
+/// The type of the variable of `for _ in start..end`, and whether the variable
+/// is a literal (`specs/sn.md`, Integer Semantics). Each bound is its type and
+/// whether it is a literal. A literal bound takes the type of the other bound.
+/// A variable that the body changes is never a literal.
+pub(crate) fn for_var_ty(start: (IrTy, bool), end: (IrTy, bool), changed: bool) -> (IrTy, bool) {
+    let value_ty = |t: IrTy| match t {
+        IrTy::Ref { inner, .. } => *inner,
+        t => t,
+    };
+    let ((s, s_lit), (e, e_lit)) = ((value_ty(start.0), start.1), (value_ty(end.0), end.1));
+    match (s_lit, e_lit) {
+        (true, false) if is_int_ty(&e) => (e, false),
+        (false, true) if is_int_ty(&s) => (s, false),
+        (false, false) if is_int_ty(&s) && is_int_ty(&e) => (int_join_ty(&s, &e), false),
+        _ => {
+            let signed = is_signed_int_ty(&s) || is_signed_int_ty(&e);
+            let ty = if signed { IrTy::I64 } else { IrTy::U64 };
+            (ty, s_lit && e_lit && !changed)
+        }
+    }
+}
+
+pub(crate) fn literal_expr_with(e: &Expr, literal_name: &dyn Fn(&str) -> bool) -> bool {
     use crate::frontend::{BinOp, UnOp};
-    let tail = |b: &[Stmt]| matches!(b.last(), Some(Stmt::Expr(t)) if is_int_literal_expr(t));
+    let lit = |x: &Expr| literal_expr_with(x, literal_name);
+    let tail = |b: &[Stmt]| matches!(b.last(), Some(Stmt::Expr(t)) if lit(t));
     match e {
         Expr::Int(..) => true,
+        Expr::Ident(name, _) => literal_name(name),
         Expr::Unary {
             op: UnOp::Neg | UnOp::BitNot,
             expr,
             ..
-        } => is_int_literal_expr(expr),
+        } => lit(expr),
         Expr::Bin { op, lhs, rhs, .. } => {
             matches!(
                 op,
@@ -861,17 +920,15 @@ pub(crate) fn is_int_literal_expr(e: &Expr) -> bool {
                     | BinOp::BitXor
                     | BinOp::Shl
                     | BinOp::Shr
-            ) && is_int_literal_expr(lhs)
-                && is_int_literal_expr(rhs)
+            ) && lit(lhs)
+                && lit(rhs)
         }
         Expr::If {
             then_body,
             else_body,
             ..
         } => tail(then_body) && tail(else_body),
-        Expr::Match { arms, .. } => {
-            !arms.is_empty() && arms.iter().all(|a| is_int_literal_expr(&a.expr))
-        }
+        Expr::Match { arms, .. } => !arms.is_empty() && arms.iter().all(|a| lit(&a.expr)),
         _ => false,
     }
 }
@@ -935,13 +992,14 @@ pub(crate) fn bit_join_ty(op: crate::frontend::BinOp, lhs: &IrTy, rhs: &IrTy) ->
 /// The integer type in which `&`, `|`, `^`, `<<`, or `>>` computes. `check` and
 /// both backends use it, so the result has the same width everywhere.
 /// Returns `None` for other operators and for non-integer operands. `check`
-/// rejects a literal operand that this type does not hold.
-pub fn bit_op_ty(
+/// rejects a literal operand that this type does not hold. A literal operand is an
+/// integer literal or a literal `for` variable (`scoped_literal_expr`).
+pub fn bit_op_ty_lit(
     op: crate::frontend::BinOp,
     lhs_ty: &IrTy,
-    lhs: &Expr,
+    lit_l: bool,
     rhs_ty: &IrTy,
-    rhs: &Expr,
+    lit_r: bool,
 ) -> Option<IrTy> {
     use crate::frontend::BinOp;
     match op {
@@ -952,7 +1010,6 @@ pub fn bit_op_ty(
     if !is_int_ty(lhs_ty) || !is_int_ty(rhs_ty) {
         return None;
     }
-    let (lit_l, lit_r) = (is_int_literal_expr(lhs), is_int_literal_expr(rhs));
     if !lit_l && !lit_r {
         return Some(bit_join_ty(op, lhs_ty, rhs_ty));
     }

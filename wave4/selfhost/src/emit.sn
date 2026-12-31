@@ -1793,6 +1793,10 @@ fn emit_expr_ity(s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root: U32, lvln:
                                 4
                             }
                         }
+                        if leaf >= 10 {
+                            neg = neg || leaf == 11
+                            leaf = 0
+                        }
                     }
                 }
             }
@@ -6604,39 +6608,74 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                 }
                 if sk == ST_FOR_START {
                     put_indent(o, depth)
-                    put_bytes_u64(o, 7956019031930204006, 8)
-                    put_bytes_u64(o, 35684185552500, 6)
+                    let lo_ic: U32 = emit_expr_ity(s, a, bi, cur_gfi, a.st_expr[gs], &lvln, &lvh, &lvsty, &lvety, &lvity, lvsigned, lvfloat, lvcnt)
+                    let hi_ic: U32 = emit_expr_ity(s, a, bi, cur_gfi, a.st_expr2[gs], &lvln, &lvh, &lvsty, &lvety, &lvity, lvsigned, lvfloat, lvcnt)
+                    let loop_ic: U32 = join_ity(if lo_ic == 9 {
+                        0
+                    } else {
+                        lo_ic
+                    }, if hi_ic == 9 {
+                        0
+                    } else {
+                        hi_ic
+                    })
+                    let loop_s: Bool = loop_ic >= 5 || loop_ic == 0 && (lo_ic == 9 || hi_ic == 9)
+                    if loop_s {
+                        put_bytes_u64(o, 8389758776901791590, 8)
+                        put_bytes_u64(o, 139391349814, 5)
+                    } else {
+                        put_bytes_u64(o, 7956019031930204006, 8)
+                        put_bytes_u64(o, 35684185552500, 6)
+                    }
                     put_var_ident(o, s, a, a.st_name_st[gs], a.st_name_ln[gs])
                     put_bytes_u64(o, 673201440, 4)
+                    if loop_s {
+                        put_bytes_u64(o, 2987117130710019689, 8)
+                        put_byte(o, 40)
+                    }
                     put_expr(o, s, a, bi, cur_gfi, a.st_expr[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &lvity, &mut used_traps)
                     put_bytes_u64(o, 2112297, 3)
                     put_var_ident(o, s, a, a.st_name_st[gs], a.st_name_ln[gs])
                     put_bytes_u64(o, 673201184, 4)
+                    if loop_s {
+                        put_bytes_u64(o, 2987117130710019689, 8)
+                        put_byte(o, 40)
+                    }
                     put_expr(o, s, a, bi, cur_gfi, a.st_expr2[gs], &try_ex, &try_tmp, hc[1], &ms_ex, &ms_tmp, hc[2], &lvln, &lvh, &lvsty, &lvety, lvcnt, frame_mask, lvsigned, lvfloat, &lvity, &mut used_traps)
                     put_bytes_u64(o, 2112297, 3)
                     put_var_ident(o, s, a, a.st_name_st[gs], a.st_name_ln[gs])
-                    put_bytes_u64(o, 5497862914595171104, 8)
+                    if loop_s {
+                        put_bytes_u64(o, 21475872107997984, 7)
+                    } else {
+                        put_bytes_u64(o, 5497862914595171104, 8)
+                    }
                     put_bytes_u64(o, 8069161, 3)
                     put_byte(o, 10)
                     if lsp < 64 {
                         lscope[lsp] = lvcnt
                         lsp += 1
                     }
-                    let lo_ic: U32 = emit_expr_ity(s, a, bi, cur_gfi, a.st_expr[gs], &lvln, &lvh, &lvsty, &lvety, &lvity, lvsigned, lvfloat, lvcnt)
-                    let hi_ic: U32 = emit_expr_ity(s, a, bi, cur_gfi, a.st_expr2[gs], &lvln, &lvh, &lvsty, &lvety, &lvity, lvsigned, lvfloat, lvcnt)
                     if lvcnt < 64 {
                         lvln[lvcnt] = a.st_name_ln[gs]
                         lvh[lvcnt] = a.st_name_h[gs]
-                        lvity[lvcnt] = if lo_ic >= 5 || hi_ic >= 5 {
-                            8
+                        lvity[lvcnt] = if loop_ic != 0 {
+                            loop_ic
                         } else {
-                            4
+                            if loop_s {
+                                11
+                            } else {
+                                10
+                            }
                         }
                         lvsty[lvcnt] = 255
                         lvety[lvcnt] = 255
                         lvwrap[lvcnt] = 0
                         lvgfi[lvcnt] = 255
-                        lvsigned = mask_clr(lvsigned, lvcnt)
+                        if loop_s {
+                            lvsigned = lvsigned | one_s << (lvcnt & 63)
+                        } else {
+                            lvsigned = mask_clr(lvsigned, lvcnt)
+                        }
                         lvfloat = mask_clr(lvfloat, lvcnt)
                         lvcnt += 1
                     }

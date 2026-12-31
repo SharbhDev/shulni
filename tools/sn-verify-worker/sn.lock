@@ -48,7 +48,7 @@ imports = ["stage2_core::lex", "stage2_core::parse"]
 [[module]]
 name = "stage2_core::emit"
 path = "stage2_core/src/emit.sn"
-sha256 = "63fc5374cf9e95a06d8858b34f9b1358f66f5735a7f70f36cbbc5e0b7190bd2c"
+sha256 = "5da03829a9b1577debd567d6c46509c805f5b5b458ec2cf09eea94e9a97c2a70"
 imports = ["stage2_core::lex", "stage2_core::parse"]
 
 [[module]]

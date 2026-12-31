@@ -7010,3 +7010,56 @@ pub fn ok_shl_assign_guarded(x: U8, s: U8) -> U8 ! {} requires s < 8 ensures res
     assert_eq!(ok.verdict, VerifyVerdict::Proved, "{ok:#?}");
     Ok(())
 }
+
+#[test]
+fn a_for_variable_has_the_type_of_its_bounds() -> Result<(), String> {
+    // Each function traps at runtime only when `i` computes at 8 bits.
+    let src = r"
+pub fn typed_not(n: U8) -> U8 ! {} {
+    let q: U8 = 0
+    for i in 0..n {
+        let x = ~i
+        q = 10 / (x ^ 255)
+    }
+    q
+}
+
+pub fn literal_wrap(a: U8) -> U8 ! {} requires a > 0 && a <= 100 {
+    let r: U8 = 0
+    for i in 0..200 {
+        r = 200 / wrap_add(i, a)
+    }
+    r
+}
+
+pub fn literal_shadowed(a: U8) -> U64 ! {} requires a > 0 && a <= 100 {
+    let r: U64 = 0
+    for i in 0..200 {
+        let i: U64 = 1
+        r = 200 / wrap_add(i, 1)
+    }
+    r
+}
+";
+    let report = verify_source("for_variable_type.sn", src, &VerifyConfig::default())
+        .map_err(|diags| format!("check failed: {diags:?}"))?;
+    for name in ["typed_not", "literal_wrap"] {
+        let rep = report
+            .find_fn(name)
+            .ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            rep.verdict,
+            VerifyVerdict::Refuted,
+            "expected '{name}' refuted, got {rep:#?}"
+        );
+    }
+    let shadowed = report
+        .find_fn("literal_shadowed")
+        .ok_or("missing literal_shadowed")?;
+    assert_eq!(
+        shadowed.verdict,
+        VerifyVerdict::Proved,
+        "expected 'literal_shadowed' proved, got {shadowed:#?}"
+    );
+    Ok(())
+}

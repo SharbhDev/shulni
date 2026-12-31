@@ -5242,6 +5242,50 @@ pub fn for_acc(a: U8, b: U8) -> U8 ! {} {
     }
     s
 }
+pub fn for_lit(a: U8) -> U8 ! {} {
+    let r: U8 = 0
+    for i in 0..200 {
+        r = i + a
+    }
+    r
+}
+pub fn for_nested(a: U8) -> U8 ! {} {
+    let r: U8 = 0
+    for i in 0..3 {
+        for j in i..200 {
+            r = j + a
+        }
+    }
+    r
+}
+pub fn for_wrap(a: U8) -> U8 ! {} {
+    let r: U8 = 0
+    for i in 0..200 {
+        r = wrap_add(i, a)
+    }
+    r
+}
+pub fn for_signed(a: I8) -> I64 ! {} {
+    let n: I64 = 0
+    for i in a..2 {
+        n += 1
+    }
+    n
+}
+pub fn for_negative(a: I8) -> I8 ! {} {
+    let r: I8 = 0
+    for i in -3..2 {
+        r = i + a
+    }
+    r
+}
+pub fn for_signed_end(a: I8) -> I8 ! {} {
+    let r: I8 = 0
+    for i in a..127 {
+        r = i + 1
+    }
+    r
+}
 fn ref_add(x: &mut U8, v: U8) -> Unit ! {} { x += v }
 pub fn ref_add_set(a: U8, b: U8) -> U8 ! {} {
     let y: U8 = a
@@ -5407,8 +5451,20 @@ const WIDTH_TRAP_CASES: &[(&str, &str, bool)] = &[
         "255, 1",
         true,
     ),
-    ("uint8_t sn_for_twice(uint8_t, uint8_t)", "100, 200", false),
-    ("uint8_t sn_for_plus(uint8_t, uint8_t)", "200, 255", false),
+    ("uint8_t sn_for_twice(uint8_t, uint8_t)", "1, 100", false),
+    ("uint8_t sn_for_twice(uint8_t, uint8_t)", "100, 200", true),
+    ("uint8_t sn_for_plus(uint8_t, uint8_t)", "1, 100", false),
+    ("uint8_t sn_for_plus(uint8_t, uint8_t)", "200, 255", true),
+    ("uint8_t sn_for_lit(uint8_t)", "56", false),
+    ("uint8_t sn_for_lit(uint8_t)", "57", true),
+    ("uint8_t sn_for_nested(uint8_t)", "56", false),
+    ("uint8_t sn_for_nested(uint8_t)", "57", true),
+    ("uint8_t sn_for_wrap(uint8_t)", "100", false),
+    ("int64_t sn_for_signed(int8_t)", "-3", false),
+    ("int8_t sn_for_negative(int8_t)", "126", false),
+    ("int8_t sn_for_negative(int8_t)", "127", true),
+    ("int8_t sn_for_negative(int8_t)", "-126", true),
+    ("int8_t sn_for_signed_end(int8_t)", "120", false),
     ("uint8_t sn_for_acc(uint8_t, uint8_t)", "200, 202", false),
     ("uint8_t sn_for_acc(uint8_t, uint8_t)", "200, 255", true),
     ("uint8_t sn_ref_add_set(uint8_t, uint8_t)", "200, 55", false),

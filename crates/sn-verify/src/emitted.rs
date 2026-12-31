@@ -23,7 +23,15 @@ pub(crate) fn bit_ty(
     };
     lhs_ty
         .zip(rhs_ty)
-        .and_then(|(l, r)| srx_sn::bit_op_ty(op, unwrap_ref_ty(l), lhs, unwrap_ref_ty(r), rhs))
+        .and_then(|(l, r)| {
+            srx_sn::bit_op_ty_lit(
+                op,
+                unwrap_ref_ty(l),
+                is_int_literal_expr(lhs),
+                unwrap_ref_ty(r),
+                is_int_literal_expr(rhs),
+            )
+        })
         .unwrap_or(IrTy::U64)
 }
 

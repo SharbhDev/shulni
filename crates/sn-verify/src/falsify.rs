@@ -1354,8 +1354,20 @@ impl<'a> Interp<'a> {
                 body,
                 ..
             } => {
-                let is_signed = self.expr_is_signed(start)? || self.expr_is_signed(end)?;
-                let loop_ty = if is_signed { IrTy::I64 } else { IrTy::U64 };
+                let bound_ty = |e| {
+                    resolve_expr_ty(&self.var_tys, &self.env, self.module, &self.func.arm_tys, e)
+                };
+                let loop_ty = match (bound_ty(start), bound_ty(end)) {
+                    (Some(st), Some(et)) => arith_int_ty(
+                        &st,
+                        is_int_literal_expr(start),
+                        &et,
+                        is_int_literal_expr(end),
+                    ),
+                    _ if self.expr_is_signed(start)? || self.expr_is_signed(end)? => IrTy::I64,
+                    _ => IrTy::U64,
+                };
+                let is_signed = is_signed_ir_ty(&loop_ty);
                 let lo_raw = self.eval_expr(start)?.as_i128().ok_or(Flow::Abort)?;
                 let hi_raw = self.eval_expr(end)?.as_i128().ok_or(Flow::Abort)?;
                 let lo = interpret_model_int(lo_raw, &loop_ty)

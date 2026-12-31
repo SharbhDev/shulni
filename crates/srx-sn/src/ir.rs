@@ -10,11 +10,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 mod float_check;
+mod for_literal;
 mod int_narrow;
 mod int_range;
 mod names;
 pub mod recursion;
 mod variant_paths;
+
+pub use for_literal::{LITERAL_MARK, mark_literal_for_vars};
 
 /// Typed basic-block index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -2505,17 +2508,12 @@ pub(crate) fn lower_and_check_cow(
                             FixKind::PqcUnsafe,
                         ));
                     }
-                    let start_ty = infer_ir_expr_ty(start, &locals_scope, &ty_ctx);
-                    let end_ty = infer_ir_expr_ty(end, &locals_scope, &ty_ctx);
-                    let loop_ty = if is_signed_ir_int(&start_ty) || is_signed_ir_int(&end_ty) {
-                        IrTy::I64
-                    } else {
-                        IrTy::U64
-                    };
+                    let (loop_ty, literal) =
+                        for_loop_var(var, start, end, body, &locals_scope, &ty_ctx);
                     let mut loop_secrets = secrets.clone();
                     loop_secrets.remove(var);
                     let mut loop_scope = BTreeMap::new();
-                    loop_scope.insert(var.clone(), loop_ty);
+                    crate::backend_common::bind_for_var(&mut loop_scope, var, loop_ty, literal);
                     locals_scope.push(loop_scope);
                     lock_scopes.push(BTreeSet::new());
                     check_nested_stmts(
@@ -3855,7 +3853,13 @@ fn arm_binding_ty(scr_ty: &IrTy, pat: &str, ty_ctx: &IrTypeCtx) -> IrTy {
     }
 }
 
-fn ir_arith_ty(lhs: &Expr, lt: &IrTy, rhs: &Expr, rt: &IrTy) -> IrTy {
+fn ir_arith_ty(
+    lhs: &Expr,
+    lt: &IrTy,
+    rhs: &Expr,
+    rt: &IrTy,
+    scopes: &[BTreeMap<String, IrTy>],
+) -> IrTy {
     // Literal context cannot change a shared default-width integer type.
     // Avoid recursively walking both operands again in that case.
     if lt == rt && matches!(lt, IrTy::I64 | IrTy::U64) {
@@ -3863,10 +3867,36 @@ fn ir_arith_ty(lhs: &Expr, lt: &IrTy, rhs: &Expr, rt: &IrTy) -> IrTy {
     }
     crate::backend_common::arith_int_ty(
         lt,
-        crate::backend_common::is_int_literal_expr(lhs),
+        crate::backend_common::scoped_literal_expr(lhs, scopes),
         rt,
-        crate::backend_common::is_int_literal_expr(rhs),
+        crate::backend_common::scoped_literal_expr(rhs, scopes),
     )
+}
+
+/// Whether the body of a `for` loop changes its variable.
+pub(crate) fn body_changes(body: &[Stmt], var: &str) -> bool {
+    let mut roots = BTreeSet::new();
+    collect_mutated_roots_stmts(body, &mut roots);
+    roots.contains(var)
+}
+
+/// The type of the variable of `for var in start..end { body }`, and whether it
+/// is a literal (`backend_common::for_var_ty`).
+fn for_loop_var(
+    var: &str,
+    start: &Expr,
+    end: &Expr,
+    body: &[Stmt],
+    locals_scope: &[BTreeMap<String, IrTy>],
+    ty_ctx: &IrTypeCtx,
+) -> (IrTy, bool) {
+    let bound = |e: &Expr| {
+        (
+            infer_ir_expr_ty(e, locals_scope, ty_ctx),
+            crate::backend_common::scoped_literal_expr(e, locals_scope),
+        )
+    };
+    crate::backend_common::for_var_ty(bound(start), bound(end), body_changes(body, var))
 }
 
 /// The `(type, literal)` of one `if` or `match` arm value.
@@ -3880,7 +3910,10 @@ fn infer_ir_arm_value_ty(
         (Expr::Ident(..), IrTy::Ref { inner, .. }) => *inner,
         (_, ty) => ty,
     };
-    (ty, crate::backend_common::is_int_literal_expr(tail))
+    (
+        ty,
+        crate::backend_common::scoped_literal_expr(tail, locals_scope),
+    )
 }
 
 /// The value of an `if` block: its tail, typed in the scope of the block.
@@ -3964,7 +3997,7 @@ fn infer_ir_expr_ty(
                     .collect();
                 match (&b, args.as_slice()) {
                     (crate::backend_common::IntBuiltin::Wrap(_), [l, r]) => {
-                        ir_arith_ty(l, &arg_tys[0], r, &arg_tys[1])
+                        ir_arith_ty(l, &arg_tys[0], r, &arg_tys[1], locals_scope)
                     }
                     _ => crate::backend_common::int_builtin_ret_ty(&b, &arg_tys),
                 }
@@ -4023,7 +4056,7 @@ fn infer_ir_expr_ty(
                 let lt = infer_ir_expr_ty(lhs, locals_scope, ty_ctx);
                 let rt = infer_ir_expr_ty(rhs, locals_scope, ty_ctx);
                 if is_ir_int(&lt) && is_ir_int(&rt) {
-                    ir_arith_ty(lhs, &lt, rhs, &rt)
+                    ir_arith_ty(lhs, &lt, rhs, &rt, locals_scope)
                 } else {
                     unify_ir_tys(lt, rt)
                 }
@@ -4031,7 +4064,8 @@ fn infer_ir_expr_ty(
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
                 let lt = infer_ir_expr_ty(lhs, locals_scope, ty_ctx);
                 let rt = infer_ir_expr_ty(rhs, locals_scope, ty_ctx);
-                crate::backend_common::bit_op_ty(*op, &lt, lhs, &rt, rhs)
+                let lit = |e| crate::backend_common::scoped_literal_expr(e, locals_scope);
+                crate::backend_common::bit_op_ty_lit(*op, &lt, lit(lhs), &rt, lit(rhs))
                     .unwrap_or(if matches!(lt, IrTy::Unit) { rt } else { lt })
             }
         },
@@ -4461,17 +4495,11 @@ fn check_nested_stmts(
                         FixKind::PqcUnsafe,
                     ));
                 }
-                let start_ty = infer_ir_expr_ty(start, locals_scope, ty_ctx);
-                let end_ty = infer_ir_expr_ty(end, locals_scope, ty_ctx);
-                let loop_ty = if is_signed_ir_int(&start_ty) || is_signed_ir_int(&end_ty) {
-                    IrTy::I64
-                } else {
-                    IrTy::U64
-                };
+                let (loop_ty, literal) = for_loop_var(var, start, end, body, locals_scope, ty_ctx);
                 let mut loop_secrets = secrets.clone();
                 loop_secrets.remove(var);
                 let mut loop_scope = BTreeMap::new();
-                loop_scope.insert(var.clone(), loop_ty);
+                crate::backend_common::bind_for_var(&mut loop_scope, var, loop_ty, literal);
                 locals_scope.push(loop_scope);
                 lock_scopes.push(BTreeSet::new());
                 check_nested_stmts(
@@ -8863,7 +8891,7 @@ impl<'a> NoTrapCtx<'a> {
                         let lt = infer_ir_expr_ty(lhs, &self.ty_scopes, self.ty_ctx);
                         let rt = infer_ir_expr_ty(rhs, &self.ty_scopes, self.ty_ctx);
                         if is_ir_int(&lt) && is_ir_int(&rt) {
-                            let w = ir_arith_ty(lhs, &lt, rhs, &rt);
+                            let w = ir_arith_ty(lhs, &lt, rhs, &rt, &self.ty_scopes);
                             self.check_arith_site(*op, lhs, rhs, &w, *span);
                         }
                     }
@@ -9296,13 +9324,8 @@ impl<'a> NoTrapCtx<'a> {
                 } => {
                     self.check_expr(start);
                     self.check_expr(end);
-                    let start_ty = infer_ir_expr_ty(start, &self.ty_scopes, self.ty_ctx);
-                    let end_ty = infer_ir_expr_ty(end, &self.ty_scopes, self.ty_ctx);
-                    let loop_ty = if is_signed_ir_int(&start_ty) || is_signed_ir_int(&end_ty) {
-                        IrTy::I64
-                    } else {
-                        IrTy::U64
-                    };
+                    let (loop_ty, literal) =
+                        for_loop_var(var, start, end, body, &self.ty_scopes, self.ty_ctx);
                     let mut fact = VarFact::default();
                     if !self.mutated_roots.contains(var)
                         && eval_const_nonneg_u64(start, self.const_ints) == Some(0)
@@ -9319,7 +9342,10 @@ impl<'a> NoTrapCtx<'a> {
                     let saved = (self.rel_facts.clone(), self.aliases.clone());
                     self.push_scope();
                     self.kill_root(var);
-                    self.bind(var, loop_ty, fact);
+                    self.bind(var, loop_ty.clone(), fact);
+                    if let Some(scope) = self.ty_scopes.last_mut() {
+                        crate::backend_common::bind_for_var(scope, var, loop_ty, literal);
+                    }
                     if !self.mutated_roots.contains(var) {
                         let mut body_roots = BTreeSet::new();
                         collect_mutated_roots_stmts(body, &mut body_roots);

@@ -1659,8 +1659,12 @@ impl<'a> Analyzer<'a> {
                         && is_int_ir_ty(st)
                         && is_int_ir_ty(et)
                     {
-                        let is_signed = is_signed_ir_ty(st) || is_signed_ir_ty(et);
-                        let loop_ty = if is_signed { IrTy::I64 } else { IrTy::U64 };
+                        let loop_ty = arith_int_ty(
+                            st,
+                            is_int_literal_expr(start),
+                            et,
+                            is_int_literal_expr(end),
+                        );
                         let (lo_iv, lo_kept) =
                             convert_to_ty(raw_lo_iv, &loop_ty).unwrap_or((raw_lo_iv, true));
                         let (hi_iv, hi_kept) =

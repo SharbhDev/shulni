@@ -2866,6 +2866,12 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
         None
     }
 
+    /// Whether `e` is a literal here, also through a `for` variable with literal
+    /// bounds.
+    fn is_literal(&self, e: &Expr) -> bool {
+        crate::backend_common::scoped_literal_expr(e, &self.scopes)
+    }
+
     fn infer_expr_ty(&self, expr: &Expr) -> IrTy {
         match expr {
             Expr::Int(_, _) => IrTy::U64,
@@ -2898,9 +2904,9 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                         (crate::backend_common::IntBuiltin::Wrap(_), [l, r]) => {
                             crate::backend_common::arith_int_ty(
                                 &self.infer_expr_ty(l),
-                                crate::backend_common::is_int_literal_expr(l),
+                                self.is_literal(l),
                                 &self.infer_expr_ty(r),
-                                crate::backend_common::is_int_literal_expr(r),
+                                self.is_literal(r),
                             )
                         }
                         _ => crate::backend_common::int_builtin_ret_ty(&b, &[]),
@@ -2950,9 +2956,9 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     if is_int_ty(&lt) && is_int_ty(&rt) {
                         crate::backend_common::arith_int_ty(
                             &lt,
-                            crate::backend_common::is_int_literal_expr(lhs),
+                            self.is_literal(lhs),
                             &rt,
-                            crate::backend_common::is_int_literal_expr(rhs),
+                            self.is_literal(rhs),
                         )
                     } else {
                         unify_expr_tys(lt, rt)
@@ -2961,8 +2967,14 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
                     let lt = self.infer_expr_ty(lhs);
                     let rt = self.infer_expr_ty(rhs);
-                    crate::backend_common::bit_op_ty(*op, &lt, lhs, &rt, rhs)
-                        .unwrap_or(if matches!(lt, IrTy::Unit) { rt } else { lt })
+                    crate::backend_common::bit_op_ty_lit(
+                        *op,
+                        &lt,
+                        self.is_literal(lhs),
+                        &rt,
+                        self.is_literal(rhs),
+                    )
+                    .unwrap_or(if matches!(lt, IrTy::Unit) { rt } else { lt })
                 }
             },
             Expr::Unary { op, expr, .. } => match op {
@@ -3321,9 +3333,9 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 let (rv, rt) = self.lower_expr(r, indent);
                 let w = crate::backend_common::arith_int_ty(
                     &lt,
-                    crate::backend_common::is_int_literal_expr(l),
+                    self.is_literal(l),
                     &rt,
-                    crate::backend_common::is_int_literal_expr(r),
+                    self.is_literal(r),
                 );
                 self.emit_int_arith(*op, &w, &lv, &rv, true, span, indent)
             }
@@ -3814,35 +3826,61 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                 } => {
                     let (start_expr, start_ty) = self.lower_expr(start, indent);
                     let (end_expr, end_ty) = self.lower_expr(end, indent);
-                    let is_signed = is_signed_int_ty(&start_ty) || is_signed_int_ty(&end_ty);
+                    let (var_ty, literal) = crate::backend_common::for_var_ty(
+                        (start_ty.clone(), self.is_literal(start)),
+                        (end_ty.clone(), self.is_literal(end)),
+                        crate::ir::body_changes(body, var),
+                    );
+                    let is_signed = is_signed_int_ty(&var_ty);
                     let loop_ty = if is_signed { IrTy::I64 } else { IrTy::U64 };
                     let start_c = self.coerce_val(&start_expr, &start_ty, &loop_ty);
                     let end_c = self.coerce_val(&end_expr, &end_ty, &loop_ty);
                     let end_tmp = self.fresh_tmp();
                     let idx_var = self.fresh_local(var);
-                    self.writeln(indent, "{");
-                    if is_signed {
+                    // A narrow variable is a typed copy of a 64-bit counter, so
+                    // the increment cannot wrap.
+                    let narrow = is_int_ty(&var_ty) && var_ty != loop_ty;
+                    let counter = if narrow {
+                        self.fresh_tmp()
+                    } else {
+                        idx_var.clone()
+                    };
+                    let var_cty = var_ty.c_name();
+                    let counter_cty = loop_ty.c_name();
+                    let step = if narrow {
+                        format!("{counter} = ({counter_cty}){idx_var} + 1")
+                    } else if is_signed {
                         self.used_helpers.u64_to_i64 = true;
                         self.used_helpers.wrap_add_u64 = true;
-                        self.writeln(indent + 1, &format!("int64_t {end_tmp} = {end_c};"));
-                        self.writeln(
-                            indent + 1,
-                            &format!(
-                                "for (int64_t {idx_var} = {start_c}; {idx_var} < {end_tmp}; {idx_var} = srx_sn_u64_to_i64(srx_sn_wrap_add_u64((uint64_t){idx_var}, 1ull))) {{"
-                            ),
-                        );
+                        format!(
+                            "{idx_var} = srx_sn_u64_to_i64(srx_sn_wrap_add_u64((uint64_t){idx_var}, 1ull))"
+                        )
                     } else {
-                        self.writeln(indent + 1, &format!("uint64_t {end_tmp} = {end_c};"));
-                        self.writeln(
-                            indent + 1,
-                            &format!(
-                                "for (uint64_t {idx_var} = {start_c}; {idx_var} < {end_tmp}; {idx_var} += 1ull) {{"
-                            ),
-                        );
+                        format!("{idx_var} += 1ull")
+                    };
+                    self.writeln(indent, "{");
+                    self.writeln(indent + 1, &format!("{counter_cty} {end_tmp} = {end_c};"));
+                    if narrow {
+                        self.writeln(indent + 1, &format!("{var_cty} {idx_var};"));
+                    }
+                    self.writeln(
+                        indent + 1,
+                        &format!(
+                            "for ({counter_cty} {counter} = {start_c}; {counter} < {end_tmp}; {step}) {{"
+                        ),
+                    );
+                    if narrow {
+                        self.writeln(indent + 2, &format!("{idx_var} = ({var_cty}){counter};"));
                     }
                     self.writeln(indent + 2, &format!("(void){idx_var};"));
                     let mut loop_scope = BTreeMap::new();
-                    loop_scope.insert(var.clone(), (idx_var, loop_ty));
+                    let var_ty = if narrow { var_ty } else { loop_ty };
+                    crate::backend_common::bind_for_var(
+                        &mut loop_scope,
+                        var,
+                        (idx_var, var_ty),
+                        literal,
+                    );
                     self.scopes.push(loop_scope);
                     self.loop_depth += 1;
                     let _ = self.lower_block_value(body, indent + 2, false, None);
@@ -3974,7 +4012,7 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                                     target_ty,
                                     false,
                                     val_ty,
-                                    crate::backend_common::is_int_literal_expr(value),
+                                    self.is_literal(value),
                                 )
                             } else {
                                 IrTy::I64
@@ -4249,9 +4287,9 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     if is_int_ty(&lty) && is_int_ty(&rty) {
                         let w = crate::backend_common::arith_int_ty(
                             &lty,
-                            crate::backend_common::is_int_literal_expr(lhs),
+                            self.is_literal(lhs),
                             &rty,
-                            crate::backend_common::is_int_literal_expr(rhs),
+                            self.is_literal(rhs),
                         );
                         if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
                             return self
@@ -4432,7 +4470,13 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                     let (rval, rty) = self.lower_expr(rhs, indent);
                     self.refuse_float_operand(op.as_str(), [&lty, &rty]);
                     let sym = op.as_str();
-                    let w = crate::backend_common::bit_op_ty(*op, &lty, lhs, &rty, rhs);
+                    let w = crate::backend_common::bit_op_ty_lit(
+                        *op,
+                        &lty,
+                        self.is_literal(lhs),
+                        &rty,
+                        self.is_literal(rhs),
+                    );
                     let bits = format!("(uint64_t)({lval}) {sym} (uint64_t)({rval})");
                     self.emit_int_bits(&bits, w, indent)
                 }
@@ -4471,7 +4515,13 @@ impl<'a, 'b> FnLowerCtx<'a, 'b> {
                         };
                         self.writeln(indent, &format!("uint64_t {tmp} = {call};"));
                     }
-                    match crate::backend_common::bit_op_ty(*op, &lty, lhs, &rty, rhs) {
+                    match crate::backend_common::bit_op_ty_lit(
+                        *op,
+                        &lty,
+                        self.is_literal(lhs),
+                        &rty,
+                        self.is_literal(rhs),
+                    ) {
                         Some(w) if w != IrTy::U64 => self.emit_int_bits(&tmp, Some(w), indent),
                         _ => (tmp, IrTy::U64),
                     }

@@ -818,12 +818,18 @@ impl<'a> MonoCtx<'a> {
                 } => {
                     let st_ty = self.rewrite_expr(start, subst, scopes, None, depth);
                     let en_ty = self.rewrite_expr(end, subst, scopes, None, depth);
-                    let loop_ty = if matches!(st_ty, Ty::Named(ref n) if n.starts_with('I'))
-                        || matches!(en_ty, Ty::Named(ref n) if n.starts_with('I'))
-                    {
-                        Ty::Named("I64".to_owned())
-                    } else {
-                        Ty::Named("U64".to_owned())
+                    // A typed bound gives the type of the variable.
+                    let lit = crate::backend_common::is_int_literal_expr;
+                    let loop_ty = match (lit(start), lit(end)) {
+                        (true, false) => en_ty,
+                        (false, true) => st_ty,
+                        _ if st_ty == en_ty && !lit(start) => st_ty,
+                        _ if matches!(st_ty, Ty::Named(ref n) if n.starts_with('I'))
+                            || matches!(en_ty, Ty::Named(ref n) if n.starts_with('I')) =>
+                        {
+                            Ty::Named("I64".to_owned())
+                        }
+                        _ => Ty::Named("U64".to_owned()),
                     };
                     let mut sc = BTreeMap::new();
                     sc.insert(var.clone(), loop_ty);

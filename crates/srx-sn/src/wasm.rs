@@ -2563,6 +2563,12 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         }
     }
 
+    /// Whether `e` is a literal here, also through a `for` variable with literal
+    /// bounds.
+    fn is_literal(&self, e: &Expr) -> bool {
+        crate::backend_common::scoped_literal_expr(e, &self.scopes)
+    }
+
     fn infer_expr_ty(&self, expr: &Expr) -> IrTy {
         match expr {
             Expr::Int(_, _) => IrTy::U64,
@@ -2603,9 +2609,9 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                         (crate::backend_common::IntBuiltin::Wrap(_), [l, r]) => {
                             crate::backend_common::arith_int_ty(
                                 &self.infer_expr_ty(l),
-                                crate::backend_common::is_int_literal_expr(l),
+                                self.is_literal(l),
                                 &self.infer_expr_ty(r),
-                                crate::backend_common::is_int_literal_expr(r),
+                                self.is_literal(r),
                             )
                         }
                         _ => crate::backend_common::int_builtin_ret_ty(&b, &[]),
@@ -2681,9 +2687,9 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     } else if is_int_ty(&lt) && is_int_ty(&rt) {
                         crate::backend_common::arith_int_ty(
                             &lt,
-                            crate::backend_common::is_int_literal_expr(lhs),
+                            self.is_literal(lhs),
                             &rt,
-                            crate::backend_common::is_int_literal_expr(rhs),
+                            self.is_literal(rhs),
                         )
                     } else if is_signed_int_ty(&lt) || is_signed_int_ty(&rt) {
                         IrTy::I64
@@ -3095,10 +3101,30 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     let end_l = self.alloc_local(ValType::I64);
                     self.emit_widen_to_i64(&ety);
                     self.emit_local_set(end_l);
-                    let is_signed = is_signed_int_ty(&sty) || is_signed_int_ty(&ety);
+                    let (var_ty, literal) = crate::backend_common::for_var_ty(
+                        (sty, self.is_literal(start)),
+                        (ety, self.is_literal(end)),
+                        crate::ir::body_changes(body, var),
+                    );
+                    let is_signed = is_signed_int_ty(&var_ty);
                     let iter_ty = if is_signed { IrTy::I64 } else { IrTy::U64 };
+                    // A narrow variable is an `i32` copy of the `i64` counter.
+                    let narrow = (self.mod_ctx.val_type(&var_ty) == Some(ValType::I32))
+                        .then(|| self.alloc_local(ValType::I32));
+                    let binding = match narrow {
+                        Some(local_idx) => LocalBinding {
+                            local_idx,
+                            ty: var_ty.clone(),
+                        },
+                        None => LocalBinding {
+                            local_idx: start_l,
+                            ty: iter_ty,
+                        },
+                    };
                     self.scopes.push(BTreeMap::new());
-                    self.bind_local(var, start_l, iter_ty.clone());
+                    if let Some(scope) = self.scopes.last_mut() {
+                        crate::backend_common::bind_for_var(scope, var, binding, literal);
+                    }
                     self.code.push(0x02); // block void
                     self.code.push(0x40);
                     self.code.push(0x03); // loop void
@@ -3117,12 +3143,24 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
                     self.code.push(0x02); // block void (body; `continue` target)
                     self.code.push(0x40);
                     self.label_depth += 1;
+                    if let Some(var_l) = narrow {
+                        self.emit_local_get(start_l);
+                        self.code.push(0xA7); // i32.wrap_i64
+                        self.emit_local_set(var_l);
+                    }
                     self.scopes.push(BTreeMap::new());
                     let _ = self.lower_stmts(body, false, None);
                     self.scopes.pop();
                     self.label_depth -= 1;
                     self.code.push(0x0B); // end body block
-                    self.emit_local_get(start_l);
+                    match narrow {
+                        Some(var_l) => {
+                            self.emit_local_get(var_l);
+                            // i64.extend_i32_s / i64.extend_i32_u
+                            self.code.push(if is_signed { 0xAC } else { 0xAD });
+                        }
+                        None => self.emit_local_get(start_l),
+                    }
                     self.emit_i64_const(1);
                     self.code.push(0x7C); // i64.add
                     self.emit_local_set(start_l);
@@ -3389,7 +3427,7 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
             && is_int_ty(rhs_ty)
             && (is_signed_int_ty(lhs_ty) || is_signed_int_ty(rhs_ty))
         {
-            let lit = crate::backend_common::is_int_literal_expr(value);
+            let lit = self.is_literal(value);
             let w = crate::backend_common::arith_int_ty(lhs_ty, false, rhs_ty, lit);
             let r64 = self.alloc_temp(ValType::I64);
             self.emit_widen_to_i64(rhs_ty);
@@ -3460,8 +3498,8 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         wrap: bool,
         proven: bool,
     ) -> IrTy {
-        let lit_l = crate::backend_common::is_int_literal_expr(lhs);
-        let lit_r = crate::backend_common::is_int_literal_expr(rhs);
+        let lit_l = self.is_literal(lhs);
+        let lit_r = self.is_literal(rhs);
         if !wrap {
             let lt_inf = self.infer_expr_ty(lhs);
             let rt_inf = self.infer_expr_ty(rhs);
@@ -3483,9 +3521,9 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         self.emit_widen_to_i64(&rt);
         let w = crate::backend_common::arith_int_ty(
             &lt,
-            crate::backend_common::is_int_literal_expr(lhs),
+            self.is_literal(lhs),
             &rt,
-            crate::backend_common::is_int_literal_expr(rhs),
+            self.is_literal(rhs),
         );
         let out = self.emit_int_arith_i64(op, &w, wrap, proven);
         if self.mod_ctx.val_type(&w) == Some(ValType::I32) {
@@ -3500,7 +3538,13 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
     fn bit_ty(&self, op: BinOp, lhs: &Expr, rhs: &Expr) -> Option<IrTy> {
         let lt = self.infer_expr_ty(lhs);
         let rt = self.infer_expr_ty(rhs);
-        crate::backend_common::bit_op_ty(op, &lt, lhs, &rt, rhs)
+        crate::backend_common::bit_op_ty_lit(
+            op,
+            &lt,
+            self.is_literal(lhs),
+            &rt,
+            self.is_literal(rhs),
+        )
     }
 
     /// Lowers a binary operator other than the checked arithmetic, logic, and
@@ -3599,9 +3643,9 @@ impl<'a, 'b> FnEmitter<'a, 'b> {
         let (li, ri) = (self.infer_expr_ty(lhs), self.infer_expr_ty(rhs));
         let w = crate::backend_common::arith_int_ty(
             &li,
-            crate::backend_common::is_int_literal_expr(lhs),
+            self.is_literal(lhs),
             &ri,
-            crate::backend_common::is_int_literal_expr(rhs),
+            self.is_literal(rhs),
         );
         if !is_signed_int_ty(&li) && !is_signed_int_ty(&ri) {
             // An unsigned quotient or remainder of operands in `w` lies in `w`.
