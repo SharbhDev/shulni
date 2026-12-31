@@ -91,4 +91,4 @@ jobs:
             BIN=.srx-brand-bin/srx-brand
           fi
           test "$("$BIN" --print-commit)" = "${{ steps.pin.outputs.tool_commit }}"
-          "$BIN" check --allow-untracked --repo .
+          "$BIN" check --strict --repo .
