@@ -177,6 +177,16 @@ fn put_yield_done_set(o: &mut OutBuf, a: &AstBuf) -> Unit {
     put_bytes_u64(o, 2880124288515360, 7)
 }
 
+fn put_enum_qual(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, ei: U32) -> Unit {
+    put_mod_prefix(o, s, a, a.en_mod[ei])
+    put_slice(o, s, a.en_name_st[ei], a.en_name_ln[ei])
+}
+
+fn put_struct_qual(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, si: U32) -> Unit {
+    put_mod_prefix(o, s, a, a.sd_mod[si])
+    put_slice(o, s, a.sd_name_st[si], a.sd_name_ln[si])
+}
+
 fn put_var_ident(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, st: U32, ln: U32) -> Unit {
     let vh: U64 = m61_hash_step(m61_hash_step(0, 118), 95)
     let eh: U64 = m61_hash_step(m61_hash_step(m61_hash_step(0, 115), 110), 95)
@@ -517,8 +527,7 @@ fn put_struct_wrap_ty(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, si: U32, is_opt: B
     } else {
         put_bytes_u64(o, 6877952597827285619, 8)
     }
-    put_mod_prefix(o, s, a, a.sd_mod[si % STRUCT_CAP])
-    put_slice(o, s, a.sd_name_st[si % STRUCT_CAP], a.sd_name_ln[si % STRUCT_CAP])
+    put_struct_qual(o, s, a, si % STRUCT_CAP)
     put_byte(o, 95)
     put_byte(o, 116)
     if add_space {
@@ -1094,8 +1103,7 @@ fn emit_expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 
 
 fn put_struct_ty_name(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, si: U32) -> Unit {
     put_bytes_u64(o, 1601729139, 4)
-    put_mod_prefix(o, s, a, a.sd_mod[si % STRUCT_CAP])
-    put_slice(o, s, a.sd_name_st[si % STRUCT_CAP], a.sd_name_ln[si % STRUCT_CAP])
+    put_struct_qual(o, s, a, si % STRUCT_CAP)
     put_bytes_u64(o, 2126943, 3)
 }
 
@@ -2693,8 +2701,7 @@ fn put_int_conv_suffix(o: &mut OutBuf, code: U32, is_signed_in: Bool) -> Unit {
 
 fn put_enum_ty_name(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, ei: U32) -> Unit {
     put_bytes_u64(o, 1601729139, 4)
-    put_mod_prefix(o, s, a, a.en_mod[ei % ENUM_CAP])
-    put_slice(o, s, a.en_name_st[ei % ENUM_CAP], a.en_name_ln[ei % ENUM_CAP])
+    put_enum_qual(o, s, a, ei % ENUM_CAP)
     put_bytes_u64(o, 2126943, 3)
 }
 
@@ -2777,8 +2784,7 @@ fn put_enums(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
         put_bytes_u64(o, 2334664938711185780, 8)
         put_bytes_u64(o, 8385476227765266805, 8)
         put_bytes_u64(o, 410042659616, 5)
-        put_mod_prefix(o, s, a, a.en_mod[eii])
-        put_slice(o, s, a.en_name_st[eii], a.en_name_ln[eii])
+        put_enum_qual(o, s, a, eii)
         put_bytes_u64(o, 171668575, 4)
         let vst = a.en_v_st[eii]
         let vcnt = a.en_v_cnt[eii]
@@ -2786,8 +2792,7 @@ fn put_enums(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
         while vi < vcnt {
             put_bytes_u64(o, 2334393380830012451, 8)
             put_bytes_u64(o, 1599623763, 4)
-            put_mod_prefix(o, s, a, a.en_mod[eii])
-            put_slice(o, s, a.en_name_st[eii], a.en_name_ln[eii])
+            put_enum_qual(o, s, a, eii)
             put_byte(o, 95)
             let evi: U32 = (vst + vi) % VARIANT_CAP
             put_slice(o, s, a.ev_name_st[evi], a.ev_name_ln[evi])
@@ -2820,8 +2825,7 @@ fn put_tagged_enums(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
         while vi < vcnt {
             put_bytes_u64(o, 2334393380830012451, 8)
             put_bytes_u64(o, 1599623763, 4)
-            put_mod_prefix(o, s, a, a.en_mod[eii])
-            put_slice(o, s, a.en_name_st[eii], a.en_name_ln[eii])
+            put_enum_qual(o, s, a, eii)
             put_byte(o, 95)
             let evi: U32 = (vst + vi) % VARIANT_CAP
             put_slice(o, s, a.ev_name_st[evi], a.ev_name_ln[evi])
@@ -2834,8 +2838,7 @@ fn put_tagged_enums(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
         put_bytes_u64(o, 2334664938711185780, 8)
         put_bytes_u64(o, 8295758484137473139, 8)
         put_bytes_u64(o, 6256754, 3)
-        put_mod_prefix(o, s, a, a.en_mod[eii])
-        put_slice(o, s, a.en_name_st[eii], a.en_name_ln[eii])
+        put_enum_qual(o, s, a, eii)
         put_bytes_u64(o, 8439781024040909600, 8)
         put_bytes_u64(o, 2338598775728402025, 8)
         put_bytes_u64(o, 43946303860, 5)
@@ -2856,8 +2859,7 @@ fn put_tagged_enums(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
         put_bytes_u64(o, 7017769841132052512, 8)
         put_bytes_u64(o, 171663732, 4)
         put_bytes_u64(o, 104970920861821, 6)
-        put_mod_prefix(o, s, a, a.en_mod[eii])
-        put_slice(o, s, a.en_name_st[eii], a.en_name_ln[eii])
+        put_enum_qual(o, s, a, eii)
         put_bytes_u64(o, 43121341535, 5)
         ei += 1
     }
@@ -2910,8 +2912,7 @@ fn put_structs(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
         put_bytes_u64(o, 2334664938711185780, 8)
         put_bytes_u64(o, 8295758484137473139, 8)
         put_bytes_u64(o, 6256754, 3)
-        put_mod_prefix(o, s, a, a.sd_mod[sdii])
-        put_slice(o, s, a.sd_name_st[sdii], a.sd_name_ln[sdii])
+        put_struct_qual(o, s, a, sdii)
         put_bytes_u64(o, 686880, 3)
         let fst = a.sd_f_st[sdii]
         let fcnt = a.sd_f_cnt[sdii]
@@ -2931,8 +2932,7 @@ fn put_structs(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
             fi += 1
         }
         put_bytes_u64(o, 104970920861821, 6)
-        put_mod_prefix(o, s, a, a.sd_mod[sdii])
-        put_slice(o, s, a.sd_name_st[sdii], a.sd_name_ln[sdii])
+        put_struct_qual(o, s, a, sdii)
         put_bytes_u64(o, 43121341535, 5)
         sdi += 1
     }
@@ -2951,8 +2951,7 @@ fn put_structs(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
         put_bytes_u64(o, 2334664938711185780, 8)
         put_bytes_u64(o, 8295758484137473139, 8)
         put_bytes_u64(o, 6256754, 3)
-        put_mod_prefix(o, s, a, a.sd_mod[sdii])
-        put_slice(o, s, a.sd_name_st[sdii], a.sd_name_ln[sdii])
+        put_struct_qual(o, s, a, sdii)
         put_gen_suffix(o, s, a.gs_ty_st[g_i], a.gs_ty_ln[g_i], a.gs_n[g_i])
         put_bytes_u64(o, 686880, 3)
         let fst = a.sd_f_st[sdii]
@@ -2983,8 +2982,7 @@ fn put_structs(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
             fi += 1
         }
         put_bytes_u64(o, 104970920861821, 6)
-        put_mod_prefix(o, s, a, a.sd_mod[sdii])
-        put_slice(o, s, a.sd_name_st[sdii], a.sd_name_ln[sdii])
+        put_struct_qual(o, s, a, sdii)
         put_gen_suffix(o, s, a.gs_ty_st[g_i], a.gs_ty_ln[g_i], a.gs_n[g_i])
         put_bytes_u64(o, 43121341535, 5)
         gsi += 1
@@ -4191,8 +4189,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                     if m_callee != 255 {
                         let if_ei_m: U32 = a.fn_impl_if[m_callee] % ENUM_CAP
                         put_bytes_u64(o, 6254195, 3)
-                        put_mod_prefix(o, s, a, a.en_mod[if_ei_m])
-                        put_slice(o, s, a.en_name_st[if_ei_m], a.en_name_ln[if_ei_m])
+                        put_enum_qual(o, s, a, if_ei_m)
                         put_byte(o, 95)
                         put_byte(o, 95)
                         put_slice(o, s, a.fn_impl_ty_st[m_callee], a.fn_impl_ty_ln[m_callee])
@@ -4203,8 +4200,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                         put_bytes_u64(o, 7021238715563339379, 8)
                         put_bytes_u64(o, 409622569844, 5)
                         if m_iface != 255 {
-                            put_mod_prefix(o, s, a, a.en_mod[m_iface % ENUM_CAP])
-                            put_slice(o, s, a.en_name_st[m_iface % ENUM_CAP], a.en_name_ln[m_iface % ENUM_CAP])
+                            put_enum_qual(o, s, a, m_iface % ENUM_CAP)
                             put_byte(o, 95)
                             put_byte(o, 95)
                         }
@@ -4273,12 +4269,10 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                 }
                 if ctor_ei != 255 {
                     put_bytes_u64(o, 104970920863784, 6)
-                    put_mod_prefix(o, s, a, a.en_mod[ctor_ei % ENUM_CAP])
-                    put_slice(o, s, a.en_name_st[ctor_ei % ENUM_CAP], a.en_name_ln[ctor_ei % ENUM_CAP])
+                    put_enum_qual(o, s, a, ctor_ei % ENUM_CAP)
                     put_bytes_u64(o, 7022288436017591391, 8)
                     put_bytes_u64(o, 6870331748530331751, 8)
-                    put_mod_prefix(o, s, a, a.en_mod[ctor_ei % ENUM_CAP])
-                    put_slice(o, s, a.en_name_st[ctor_ei % ENUM_CAP], a.en_name_ln[ctor_ei % ENUM_CAP])
+                    put_enum_qual(o, s, a, ctor_ei % ENUM_CAP)
                     put_byte(o, 95)
                     put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
                     put_bytes_u64(o, 3342080360127012908, 8)
@@ -4346,8 +4340,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                 let lsi = find_struct_idx(a, a.fn_mod[fi], a.ex_name_ln[val], a.ex_name_h[val])
                 put_bytes_u64(o, 410042659624, 5)
                 if lsi != 255 {
-                    put_mod_prefix(o, s, a, a.sd_mod[lsi])
-                    put_slice(o, s, a.sd_name_st[lsi], a.sd_name_ln[lsi])
+                    put_struct_qual(o, s, a, lsi)
                     if a.sd_gen_ord[lsi % STRUCT_CAP] != 0 && cur_gfi != 255 {
                         let g_i: U32 = cur_gfi % GEN_FN_CAP
                         put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], a.gf_n[g_i])
@@ -4547,8 +4540,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                 }
                 put_bytes_u64(o, 1599623763, 4)
                 if pei != 255 {
-                    put_mod_prefix(o, s, a, a.en_mod[pei])
-                    put_slice(o, s, a.en_name_st[pei], a.en_name_ln[pei])
+                    put_enum_qual(o, s, a, pei)
                 } else {
                     put_slice(o, s, a.ma_en_st[val], a.ma_en_ln[val])
                 }
@@ -4605,19 +4597,16 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                 if uei != 255 {
                     if a.en_is_tagged[uei % ENUM_CAP] {
                         put_bytes_u64(o, 104970920863784, 6)
-                        put_mod_prefix(o, s, a, a.en_mod[uei % ENUM_CAP])
-                        put_slice(o, s, a.en_name_st[uei % ENUM_CAP], a.en_name_ln[uei % ENUM_CAP])
+                        put_enum_qual(o, s, a, uei % ENUM_CAP)
                         put_bytes_u64(o, 7022288436017591391, 8)
                         put_bytes_u64(o, 6870331748530331751, 8)
-                        put_mod_prefix(o, s, a, a.en_mod[uei % ENUM_CAP])
-                        put_slice(o, s, a.en_name_st[uei % ENUM_CAP], a.en_name_ln[uei % ENUM_CAP])
+                        put_enum_qual(o, s, a, uei % ENUM_CAP)
                         put_byte(o, 95)
                         put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
                         put_bytes_u64(o, 2719008, 3)
                     } else {
                         put_bytes_u64(o, 1599623763, 4)
-                        put_mod_prefix(o, s, a, a.en_mod[uei])
-                        put_slice(o, s, a.en_name_st[uei], a.en_name_ln[uei])
+                        put_enum_qual(o, s, a, uei)
                         put_byte(o, 95)
                         put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
                     }
@@ -4631,20 +4620,17 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
             let rei = find_enum_idx(a, a.fn_mod[fi], a.ex_name_ln[val], a.ex_name_h[val])
             if rei != 255 && a.en_is_tagged[rei % ENUM_CAP] {
                 put_bytes_u64(o, 104970920863784, 6)
-                put_mod_prefix(o, s, a, a.en_mod[rei % ENUM_CAP])
-                put_slice(o, s, a.en_name_st[rei % ENUM_CAP], a.en_name_ln[rei % ENUM_CAP])
+                put_enum_qual(o, s, a, rei % ENUM_CAP)
                 put_bytes_u64(o, 7022288436017591391, 8)
                 put_bytes_u64(o, 6870331748530331751, 8)
-                put_mod_prefix(o, s, a, a.en_mod[rei % ENUM_CAP])
-                put_slice(o, s, a.en_name_st[rei % ENUM_CAP], a.en_name_ln[rei % ENUM_CAP])
+                put_enum_qual(o, s, a, rei % ENUM_CAP)
                 put_byte(o, 95)
                 put_slice(o, s, a.ex_lhs[val], a.ex_rhs[val])
                 put_bytes_u64(o, 2719008, 3)
             } else {
                 put_bytes_u64(o, 1599623763, 4)
                 if rei != 255 {
-                    put_mod_prefix(o, s, a, a.en_mod[rei])
-                    put_slice(o, s, a.en_name_st[rei], a.en_name_ln[rei])
+                    put_enum_qual(o, s, a, rei)
                 } else {
                     put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
                 }
@@ -5089,8 +5075,7 @@ fn put_sig(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32) -> Uni
             if rsi != 255 && a.sd_gen_ord[rsi % STRUCT_CAP] != 0 {
                 let g_i: U32 = cur_gfi % GEN_FN_CAP
                 put_bytes_u64(o, 1601729139, 4)
-                put_mod_prefix(o, s, a, a.sd_mod[rsi % STRUCT_CAP])
-                put_slice(o, s, a.sd_name_st[rsi % STRUCT_CAP], a.sd_name_ln[rsi % STRUCT_CAP])
+                put_struct_qual(o, s, a, rsi % STRUCT_CAP)
                 put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], a.gf_n[g_i])
                 put_bytes_u64(o, 2126943, 3)
                 emitted_gen_ret = true
@@ -5107,8 +5092,7 @@ fn put_sig(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32) -> Uni
         if a.fn_impl_if[fii] < ENUM_CAP {
             let if_ei_s: U32 = a.fn_impl_if[fii] % ENUM_CAP
             if if_ei_s < ENUM_CAP {
-                put_mod_prefix(o, s, a, a.en_mod[if_ei_s])
-                put_slice(o, s, a.en_name_st[if_ei_s], a.en_name_ln[if_ei_s])
+                put_enum_qual(o, s, a, if_ei_s)
                 put_byte(o, 95)
                 put_byte(o, 95)
                 put_slice(o, s, a.fn_impl_ty_st[fii], a.fn_impl_ty_ln[fii])
@@ -5154,8 +5138,7 @@ fn put_sig(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32) -> Uni
                 if psi != 255 && a.sd_gen_ord[psi % STRUCT_CAP] != 0 {
                     let g_i: U32 = cur_gfi % GEN_FN_CAP
                     put_bytes_u64(o, 1601729139, 4)
-                    put_mod_prefix(o, s, a, a.sd_mod[psi % STRUCT_CAP])
-                    put_slice(o, s, a.sd_name_st[psi % STRUCT_CAP], a.sd_name_ln[psi % STRUCT_CAP])
+                    put_struct_qual(o, s, a, psi % STRUCT_CAP)
                     put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], a.gf_n[g_i])
                     put_bytes_u64(o, 2126943, 3)
                     emitted_gen_p = true
@@ -5165,8 +5148,7 @@ fn put_sig(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32) -> Uni
                 let psi = find_struct_idx(a, a.fn_mod[fii], pln, ph)
                 if psi != 255 && a.sd_gen_ord[psi % STRUCT_CAP] != 0 {
                     put_bytes_u64(o, 1601729139, 4)
-                    put_mod_prefix(o, s, a, a.sd_mod[psi % STRUCT_CAP])
-                    put_slice(o, s, a.sd_name_st[psi % STRUCT_CAP], a.sd_name_ln[psi % STRUCT_CAP])
+                    put_struct_qual(o, s, a, psi % STRUCT_CAP)
                     put_gen_suffix(o, s, a.p_gty_st[gp], a.p_gty_ln[gp], a.p_gn[gp])
                     put_bytes_u64(o, 2126943, 3)
                     emitted_gen_p = true
@@ -5218,8 +5200,7 @@ fn put_iface_dispatchers(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, forward_only: B
         }
         put_bytes_u64(o, 7021238715563339379, 8)
         put_bytes_u64(o, 409622569844, 5)
-        put_mod_prefix(o, s, a, a.en_mod[ei])
-        put_slice(o, s, a.en_name_st[ei], a.en_name_ln[ei])
+        put_enum_qual(o, s, a, ei)
         put_byte(o, 95)
         put_byte(o, 95)
         put_slice(o, s, a.ifm_name_st[ifmi], a.ifm_name_ln[ifmi])
@@ -5278,8 +5259,7 @@ fn put_iface_dispatchers(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, forward_only: B
                 put_bytes_u64(o, 7449363001283208563, 8)
                 put_bytes_u64(o, 357023169824, 5)
                 put_bytes_u64(o, 6248530, 3)
-                put_mod_prefix(o, s, a, a.en_mod[ei])
-                put_slice(o, s, a.en_name_st[ei], a.en_name_ln[ei])
+                put_enum_qual(o, s, a, ei)
                 put_byte(o, 95)
                 put_slice(o, s, a.ev_name_st[evi], a.ev_name_ln[evi])
                 put_bytes_u64(o, 544940073, 4)
@@ -5288,8 +5268,7 @@ fn put_iface_dispatchers(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, forward_only: B
                 put_bytes_u64(o, 9128637130630514, 7)
             }
             put_bytes_u64(o, 6254195, 3)
-            put_mod_prefix(o, s, a, a.en_mod[ei])
-            put_slice(o, s, a.en_name_st[ei], a.en_name_ln[ei])
+            put_enum_qual(o, s, a, ei)
             put_byte(o, 95)
             put_byte(o, 95)
             put_slice(o, s, a.ev_name_st[evi], a.ev_name_ln[evi])
@@ -5890,8 +5869,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                         if cur_gfi != 255 && rsi != 255 && a.sd_gen_ord[rsi % STRUCT_CAP] != 0 {
                             let g_i: U32 = cur_gfi % GEN_FN_CAP
                             put_bytes_u64(o, 1601729139, 4)
-                            put_mod_prefix(o, s, a, a.sd_mod[rsi % STRUCT_CAP])
-                            put_slice(o, s, a.sd_name_st[rsi % STRUCT_CAP], a.sd_name_ln[rsi % STRUCT_CAP])
+                            put_struct_qual(o, s, a, rsi % STRUCT_CAP)
                             put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], a.gf_n[g_i])
                             put_bytes_u64(o, 2126943, 3)
                             emitted_yr = true
@@ -6286,8 +6264,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                                         if a.sd_gen_ord[sty % STRUCT_CAP] != 0 && let_gfi != 255 {
                                             let g_i: U32 = let_gfi % GEN_FN_CAP
                                             put_bytes_u64(o, 1601729139, 4)
-                                            put_mod_prefix(o, s, a, a.sd_mod[sty % STRUCT_CAP])
-                                            put_slice(o, s, a.sd_name_st[sty % STRUCT_CAP], a.sd_name_ln[sty % STRUCT_CAP])
+                                            put_struct_qual(o, s, a, sty % STRUCT_CAP)
                                             put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], a.gf_n[g_i])
                                             put_bytes_u64(o, 2126943, 3)
                                         } else {
@@ -6462,8 +6439,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                                     if rsi != 255 && a.sd_gen_ord[rsi % STRUCT_CAP] != 0 {
                                         let g_i: U32 = cur_gfi % GEN_FN_CAP
                                         put_bytes_u64(o, 1601729139, 4)
-                                        put_mod_prefix(o, s, a, a.sd_mod[rsi % STRUCT_CAP])
-                                        put_slice(o, s, a.sd_name_st[rsi % STRUCT_CAP], a.sd_name_ln[rsi % STRUCT_CAP])
+                                        put_struct_qual(o, s, a, rsi % STRUCT_CAP)
                                         put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], a.gf_n[g_i])
                                         put_bytes_u64(o, 2126943, 3)
                                         emitted_gr = true
