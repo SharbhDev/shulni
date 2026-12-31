@@ -2843,7 +2843,7 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf, ret_is_unit: Bool) -> U32 {
                     a.ca_count = saved_ca
                     a.uses_result = saved_ur
                     a.uses_option = saved_uo
-                    let zr = push_expr(a, EX_INT, 0, 0, 0, 0, 0, 0, 0, 0)
+                    let zr = push_expr(a, EX_INT, 1, 0, 0, 0, 0, 0, 0, 0)
                     if is_err_u32(zr) {
                         return err_of(zr)
                     }
@@ -3048,7 +3048,7 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf, ret_is_unit: Bool) -> U32 {
                 if is_err_u32(ir) {
                     return err_of(ir)
                 }
-                let br = push_expr(a, EX_BIN, bop, unwrap_u32(ir), rhs_id, 0, 0, 0, 0, 0)
+                let br = push_expr(a, EX_BIN, bop, unwrap_u32(ir), rhs_id, 0, 0, 0, 1, 0)
                 if is_err_u32(br) {
                     return err_of(br)
                 }
@@ -3089,14 +3089,6 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf, ret_is_unit: Bool) -> U32 {
             let p = a.pos
             let fp = p + 2
             let op_tok = peek_at(t, p + 3)
-            let fop: U32 = 0
-            if op_tok == TK_PLUSEQ {
-                fop = 1
-            } else {
-                if op_tok == TK_MINUSEQ {
-                    fop = 2
-                }
-            }
             a.pos = p + 4
             let er = parse_expr_iter(t, a)
             if is_err_u32(er) {
@@ -3104,7 +3096,7 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf, ret_is_unit: Bool) -> U32 {
             }
             let rhs_id = unwrap_u32(er)
             let bop = compound_assign_binop(op_tok)
-            if bop != 0 && fop == 0 {
+            if bop != 0 {
                 let vr = push_expr(a, EX_VAR, 0, 0, 0, t.starts[p], t.lens[p], t.hashes[p], 0, 0)
                 if is_err_u32(vr) {
                     return err_of(vr)
@@ -3113,13 +3105,13 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf, ret_is_unit: Bool) -> U32 {
                 if is_err_u32(fr) {
                     return err_of(fr)
                 }
-                let br = push_expr(a, EX_BIN, bop, unwrap_u32(fr), rhs_id, 0, 0, 0, 0, 0)
+                let br = push_expr(a, EX_BIN, bop, unwrap_u32(fr), rhs_id, 0, 0, 0, 1, 0)
                 if is_err_u32(br) {
                     return err_of(br)
                 }
                 rhs_id = unwrap_u32(br)
             }
-            let pe = push_stmt_arr(a, ST_FIELD_ASSIGN, t.starts[p], t.lens[p], t.hashes[p], t.starts[fp], t.lens[fp], t.hashes[fp], fop, rhs_id, 0)
+            let pe = push_stmt_arr(a, ST_FIELD_ASSIGN, t.starts[p], t.lens[p], t.hashes[p], t.starts[fp], t.lens[fp], t.hashes[fp], 0, rhs_id, 0)
             if pe != 0 {
                 return pe
             }
@@ -3165,7 +3157,7 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf, ret_is_unit: Bool) -> U32 {
                 if is_err_u32(ir) {
                     return err_of(ir)
                 }
-                let br = push_expr(a, EX_BIN, bop, unwrap_u32(ir), rhs_id, 0, 0, 0, 0, 0)
+                let br = push_expr(a, EX_BIN, bop, unwrap_u32(ir), rhs_id, 0, 0, 0, 1, 0)
                 if is_err_u32(br) {
                     return err_of(br)
                 }
@@ -3198,7 +3190,7 @@ fn parse_fn_body_iter(t: &TokBuf, a: &mut AstBuf, ret_is_unit: Bool) -> U32 {
                 if is_err_u32(vr) {
                     return err_of(vr)
                 }
-                let br = push_expr(a, EX_BIN, bop, unwrap_u32(vr), rhs_id, 0, 0, 0, 0, 0)
+                let br = push_expr(a, EX_BIN, bop, unwrap_u32(vr), rhs_id, 0, 0, 0, 1, 0)
                 if is_err_u32(br) {
                     return err_of(br)
                 }

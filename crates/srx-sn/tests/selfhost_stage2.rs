@@ -691,7 +691,9 @@ int main(int argc, char **argv) {
                 && emitted_s101.contains("srx_sn_tadd_u64")
                 && emitted_s101.contains("0ULL")
                 && emitted_s101.contains("100ULL")
-                && emitted_s101.matches("abort();").count() == 4,
+                && emitted_s101
+                    .contains("srx_sn_tchk_u(srx_sn_tadd_u64(sn_v_x, sn_v_y), 4294967295ULL)")
+                && emitted_s101.matches("abort();").count() == 5,
             "missing expected s101 C11 requires-trap output:\n{emitted_s101}"
         );
         assert!(
@@ -837,7 +839,9 @@ int main(int argc, char **argv) {
                 && emitted_s14.contains("uint64_t sn_v_buf[4] = { 0 };")
                 && emitted_s14.contains("sn_run_arr")
                 && emitted_s17.contains("srx_Counter_t *sn_v_c")
-                && emitted_s17.contains("sn_v_c->sn_f_total +=")
+                && emitted_s17.contains(
+                    "sn_v_c->sn_f_total = srx_sn_tadd_u64((sn_v_c)->sn_f_total, sn_v_v);"
+                )
                 && emitted_s17.contains("continue;")
                 && emitted_s17.contains("break;")
                 && emitted_s17.contains("sn_tally_odds")
@@ -4298,7 +4302,7 @@ fn selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1() -> Resu
             ("p_gn", "U32", "0"),
         ],
         64,
-        768,
+        1024,
     )?;
     scale_ast_group(
         &mut host_parse,
@@ -4353,7 +4357,7 @@ fn selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1() -> Resu
             ("ex_argc", "U32", "0"),
         ],
         512,
-        49152,
+        61440,
     )?;
     scale_ast_group(
         &mut host_parse,
@@ -4408,19 +4412,19 @@ fn selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1() -> Resu
     replace_exact_once(
         &mut host_emit,
         "pub const OUT_CAP: U32 = 16384",
-        "pub const OUT_CAP: U32 = 1048576",
+        "pub const OUT_CAP: U32 = 1572864",
         "OUT_CAP",
     )?;
     replace_exact_once(
         &mut host_emit,
         "bytes: [U8; 16384]",
-        "bytes: [U8; 1048576]",
+        "bytes: [U8; 1572864]",
         "OutBuf.bytes",
     )?;
     replace_exact_once(
         &mut host_emit,
         "bytes: [0; 16384]",
-        "bytes: [0; 1048576]",
+        "bytes: [0; 1572864]",
         "out_new",
     )?;
 
@@ -5000,6 +5004,479 @@ int main(int argc, char **argv) {
     }
 
     let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+const WIDTH_TRAP_SN: &str = r#"
+pub const BIG: U8 = 200
+
+pub struct Cell8 {
+    v: U8,
+    w: I8,
+}
+
+pub enum Item {
+    Small(U8),
+    Empty,
+}
+
+pub fn u8_add(a: U8, b: U8) -> U8 ! {} { a + b }
+pub fn u8_sub(a: U8, b: U8) -> U8 ! {} { a - b }
+pub fn u8_mul(a: U8, b: U8) -> U8 ! {} { a * b }
+pub fn u16_add(a: U16, b: U16) -> U16 ! {} { a + b }
+pub fn u16_mul(a: U16, b: U16) -> U16 ! {} { a * b }
+pub fn u32_add(a: U32, b: U32) -> U32 ! {} { a + b }
+pub fn u32_mul(a: U32, b: U32) -> U32 ! {} { a * b }
+pub fn u64_add(a: U64, b: U64) -> U64 ! {} { a + b }
+pub fn i8_add(a: I8, b: I8) -> I8 ! {} { a + b }
+pub fn i8_sub(a: I8, b: I8) -> I8 ! {} { a - b }
+pub fn i8_mul(a: I8, b: I8) -> I8 ! {} { a * b }
+pub fn i8_neg(a: I8) -> I8 ! {} { -a }
+pub fn i8_neg_neg(a: I8) -> I8 ! {} { -(-a) }
+pub fn i8_div(a: I8, b: I8) -> I8 ! {} { a / b }
+pub fn i8_rem(a: I8, b: I8) -> I8 ! {} { a % b }
+pub fn i16_add(a: I16, b: I16) -> I16 ! {} { a + b }
+pub fn i16_mul(a: I16, b: I16) -> I16 ! {} { a * b }
+pub fn i16_neg(a: I16) -> I16 ! {} { -a }
+pub fn i32_sub(a: I32, b: I32) -> I32 ! {} { a - b }
+pub fn i32_mul(a: I32, b: I32) -> I32 ! {} { a * b }
+pub fn i32_neg(a: I32) -> I32 ! {} { -a }
+pub fn i64_add(a: I64, b: I64) -> I64 ! {} { a + b }
+pub fn mix_u8_i8(a: U8, b: I8) -> I16 ! {} { a + b }
+pub fn mix_mul(a: U8, b: I8) -> I16 ! {} { a * b }
+pub fn lit_add(a: U8) -> U8 ! {} { a + 1 }
+pub fn lit_left(a: U8) -> U8 ! {} { 10 - a }
+pub fn const_add(a: U8) -> U8 ! {} { BIG + a }
+pub fn chain(a: U8, b: U8) -> U8 ! {} { a + b - 100 }
+pub fn add_set(a: U8, b: U8) -> U8 ! {} {
+    let x: U8 = a
+    x += b
+    x
+}
+pub fn sub_set(a: I8, b: I8) -> I8 ! {} {
+    let x: I8 = a
+    x -= b
+    x
+}
+pub fn mul_set(a: U16, b: U16) -> U16 ! {} {
+    let x: U16 = a
+    x *= b
+    x
+}
+pub fn div_set(a: I8, b: I8) -> I8 ! {} {
+    let x: I8 = a
+    x /= b
+    x
+}
+pub fn inferred(a: U8, b: U8) -> U8 ! {} {
+    let x = a
+    let y = x + b
+    y
+}
+pub fn field_read(a: U8, b: U8) -> U8 ! {} {
+    let c = Cell8 { v: a, w: 0 }
+    c.v + b
+}
+pub fn field_add_set(a: U8, b: U8) -> U8 ! {} {
+    let c = Cell8 { v: a, w: 0 }
+    c.v += b
+    c.v
+}
+pub fn field_sub_set(a: I8, b: I8) -> I8 ! {} {
+    let c = Cell8 { v: 0, w: a }
+    c.w -= b
+    c.w
+}
+pub fn field_mul_set(a: U8, b: U8) -> U8 ! {} {
+    let c = Cell8 { v: a, w: 0 }
+    c.v *= b
+    c.v
+}
+pub fn elem_add_set(a: U8, b: U8) -> U8 ! {} {
+    let xs: [U8; 2] = [0; 2]
+    xs[0] = a
+    xs[0] += b
+    xs[0]
+}
+pub fn elem_i8_add(a: I8, b: I8) -> I8 ! {} {
+    let xs: [I8; 2] = [0; 2]
+    xs[1] = a
+    xs[1] + b
+}
+pub fn elem_i64_add(a: I64, b: I64) -> I64 ! {} {
+    let xs: [I64; 2] = [0; 2]
+    xs[1] = a
+    xs[1] + b
+}
+pub fn call_add(a: U8, b: U8) -> U8 ! {} { u8_sub(a, 0) + b }
+fn some8(a: U8) -> Option<U8> ! {} { Some(a) }
+pub fn match_call(a: U8, b: U8) -> U8 ! {} {
+    match some8(a) {
+        Some(v) => v + b,
+        None => 0,
+    }
+}
+pub fn match_var(a: U8, b: U8) -> U8 ! {} {
+    let o: Option<U8> = some8(a)
+    match o {
+        Some(v) => v * b,
+        None => 0,
+    }
+}
+fn try_body(a: U8, b: U8) -> Option<U8> ! {} {
+    let v = some8(a)?
+    Some(v + b)
+}
+pub fn try_add(a: U8, b: U8) -> U8 ! {} {
+    match try_body(a, b) {
+        Some(v) => v,
+        None => 0,
+    }
+}
+pub fn enum_add(a: U8, b: U8) -> U8 ! {} {
+    let it = Item::Small(a)
+    match it {
+        Item::Small(v) => v + b,
+        Item::Empty => 0,
+    }
+}
+pub fn if_add(a: U8, b: U8) -> U8 ! {} {
+    (if a > b { a } else { b }) + b
+}
+pub fn loop_add(n: U64, b: U8) -> U8 ! {} {
+    let acc: U8 = 0
+    for i in 0..n {
+        acc += b
+    }
+    acc
+}
+pub fn as_add(a: U64, b: U8) -> U8 ! {} { as_u8_wrap(a) + b }
+pub fn not_add(a: U8) -> U8 ! {} { ~a + 1 }
+pub fn shl_add(a: U8) -> U8 ! {} { (a << 4) + 1 }
+pub fn wrap_u_add(a: U8, b: U8) -> U8 ! {} { wrap_add(a, b) + 1 }
+pub fn wrap_i_add(a: I8, b: I8) -> I8 ! {} { wrap_add(a, b) + 1 }
+pub fn wrap_i_sub(a: I8, b: I8) -> I8 ! {} { wrap_add(a, b) - 1 }
+pub fn let_if_add(a: U8, b: U8) -> U8 ! {} {
+    let x = if a > b { a } else { b }
+    x + b
+}
+pub fn let_if_lit(a: U8, b: U8) -> U8 ! {} {
+    let x = if a > b { 1 } else { b }
+    x + a
+}
+fn some_param(o: Option<U8>, b: U8) -> U8 ! {} {
+    match o {
+        Some(v) => v + b,
+        None => 0,
+    }
+}
+pub fn opt_param(a: U8, b: U8) -> U8 ! {} { some_param(Some(a), b) }
+fn res8(a: U8) -> Result<U8, U8> ! {} {
+    if a > 100 { Err(a) } else { Ok(a) }
+}
+pub fn res_add(a: U8, b: U8) -> U8 ! {} {
+    match res8(a) {
+        Ok(v) => v + b,
+        Err(e) => e + b,
+    }
+}
+pub fn res_var(a: U8, b: U8) -> U8 ! {} {
+    let r = res8(a)
+    match r {
+        Ok(v) => v + b,
+        Err(e) => e + b,
+    }
+}
+fn twice<T>(x: T, y: T) -> T ! {} { x + y }
+pub fn generic_u8(a: U8, b: U8) -> U8 ! {} { twice::<U8>(a, b) }
+pub fn or_not(a: U8, b: U8) -> U8 ! {} { (a | ~3) - b }
+pub fn assign_expr(a: I16, b: I16) -> I16 ! {} {
+    let x: I16 = 0
+    x = a * b
+    x
+}
+pub fn neg_field(a: I8) -> I8 ! {} {
+    let c = Cell8 { v: 0, w: a }
+    let z: I8 = -c.w
+    z
+}
+fn some_cell(a: U8) -> Option<Cell8> ! {} { Some(Cell8 { v: a, w: 0 }) }
+pub fn some_call(a: U8, b: U8) -> U8 ! {} {
+    match some_cell(a) {
+        Some(c) => c.v + b,
+        None => 0,
+    }
+}
+pub fn some_local(a: U8, b: U8) -> U8 ! {} {
+    let p = some_cell(a)
+    match p {
+        Some(c) => c.v + b,
+        None => 0,
+    }
+}
+fn cell_param(p: Option<Cell8>, b: U8) -> U8 ! {} {
+    match p {
+        Some(c) => c.v + b,
+        None => 0,
+    }
+}
+pub fn some_cell_param(a: U8, b: U8) -> U8 ! {} { cell_param(some_cell(a), b) }
+pub fn for_twice(a: U8, b: U8) -> U8 ! {} {
+    let s: U8 = 0
+    for i in a..b {
+        s = i + i
+    }
+    s
+}
+pub fn for_plus(a: U8, b: U8) -> U8 ! {} {
+    let s: U8 = 0
+    for i in a..b {
+        s = i + b
+    }
+    s
+}
+pub fn for_acc(a: U8, b: U8) -> U8 ! {} {
+    let s: U8 = 0
+    for i in a..b {
+        s += 100
+    }
+    s
+}
+"#;
+
+/// C prototype, argument list, and whether `srx-sn` traps on it.
+const WIDTH_TRAP_CASES: &[(&str, &str, bool)] = &[
+    ("uint8_t sn_u8_add(uint8_t, uint8_t)", "254, 1", false),
+    ("uint8_t sn_u8_add(uint8_t, uint8_t)", "255, 1", true),
+    ("uint8_t sn_u8_sub(uint8_t, uint8_t)", "0, 1", true),
+    ("uint8_t sn_u8_mul(uint8_t, uint8_t)", "51, 5", false),
+    ("uint8_t sn_u8_mul(uint8_t, uint8_t)", "128, 2", true),
+    ("uint16_t sn_u16_add(uint16_t, uint16_t)", "65534, 1", false),
+    ("uint16_t sn_u16_add(uint16_t, uint16_t)", "65535, 1", true),
+    ("uint16_t sn_u16_mul(uint16_t, uint16_t)", "256, 256", true),
+    (
+        "uint32_t sn_u32_add(uint32_t, uint32_t)",
+        "4294967295u, 0",
+        false,
+    ),
+    (
+        "uint32_t sn_u32_add(uint32_t, uint32_t)",
+        "4294967295u, 1",
+        true,
+    ),
+    (
+        "uint32_t sn_u32_mul(uint32_t, uint32_t)",
+        "65536u, 65536u",
+        true,
+    ),
+    (
+        "uint64_t sn_u64_add(uint64_t, uint64_t)",
+        "UINT64_MAX, 1",
+        true,
+    ),
+    ("int8_t sn_i8_add(int8_t, int8_t)", "126, 1", false),
+    ("int8_t sn_i8_add(int8_t, int8_t)", "127, 1", true),
+    ("int8_t sn_i8_add(int8_t, int8_t)", "-128, -1", true),
+    ("int8_t sn_i8_sub(int8_t, int8_t)", "-128, 1", true),
+    ("int8_t sn_i8_mul(int8_t, int8_t)", "-64, 2", false),
+    ("int8_t sn_i8_mul(int8_t, int8_t)", "64, 2", true),
+    ("int8_t sn_i8_neg(int8_t)", "127", false),
+    ("int8_t sn_i8_neg(int8_t)", "-128", true),
+    ("int8_t sn_i8_neg_neg(int8_t)", "-128", true),
+    ("int8_t sn_i8_div(int8_t, int8_t)", "-127, -1", false),
+    ("int8_t sn_i8_div(int8_t, int8_t)", "-128, -1", true),
+    ("int8_t sn_i8_rem(int8_t, int8_t)", "-128, 3", false),
+    ("int8_t sn_i8_rem(int8_t, int8_t)", "-128, -1", true),
+    ("int16_t sn_i16_add(int16_t, int16_t)", "32767, 1", true),
+    ("int16_t sn_i16_mul(int16_t, int16_t)", "-16384, 2", false),
+    ("int16_t sn_i16_mul(int16_t, int16_t)", "16384, 2", true),
+    ("int16_t sn_i16_neg(int16_t)", "-32768", true),
+    ("int32_t sn_i32_sub(int32_t, int32_t)", "INT32_MIN, 1", true),
+    ("int32_t sn_i32_mul(int32_t, int32_t)", "65536, 32768", true),
+    ("int32_t sn_i32_neg(int32_t)", "INT32_MIN", true),
+    ("int64_t sn_i64_add(int64_t, int64_t)", "INT64_MAX, 1", true),
+    ("int16_t sn_mix_u8_i8(uint8_t, int8_t)", "255, 127", false),
+    ("int16_t sn_mix_u8_i8(uint8_t, int8_t)", "0, -128", false),
+    ("int16_t sn_mix_mul(uint8_t, int8_t)", "255, -128", false),
+    ("uint8_t sn_lit_add(uint8_t)", "255", true),
+    ("uint8_t sn_lit_left(uint8_t)", "11", true),
+    ("uint8_t sn_const_add(uint8_t)", "55", false),
+    ("uint8_t sn_const_add(uint8_t)", "56", true),
+    ("uint8_t sn_chain(uint8_t, uint8_t)", "200, 55", false),
+    ("uint8_t sn_chain(uint8_t, uint8_t)", "200, 56", true),
+    ("uint8_t sn_add_set(uint8_t, uint8_t)", "200, 55", false),
+    ("uint8_t sn_add_set(uint8_t, uint8_t)", "200, 56", true),
+    ("int8_t sn_sub_set(int8_t, int8_t)", "-128, 1", true),
+    ("uint16_t sn_mul_set(uint16_t, uint16_t)", "256, 256", true),
+    ("int8_t sn_div_set(int8_t, int8_t)", "-128, -1", true),
+    ("uint8_t sn_inferred(uint8_t, uint8_t)", "255, 1", true),
+    ("uint8_t sn_field_read(uint8_t, uint8_t)", "255, 1", true),
+    (
+        "uint8_t sn_field_add_set(uint8_t, uint8_t)",
+        "254, 1",
+        false,
+    ),
+    ("uint8_t sn_field_add_set(uint8_t, uint8_t)", "255, 1", true),
+    ("int8_t sn_field_sub_set(int8_t, int8_t)", "-128, 1", true),
+    ("uint8_t sn_field_mul_set(uint8_t, uint8_t)", "128, 2", true),
+    ("uint8_t sn_elem_add_set(uint8_t, uint8_t)", "255, 1", true),
+    ("int8_t sn_elem_i8_add(int8_t, int8_t)", "-100, 1", false),
+    ("int8_t sn_elem_i8_add(int8_t, int8_t)", "-128, -1", true),
+    ("int64_t sn_elem_i64_add(int64_t, int64_t)", "-5, 1", false),
+    (
+        "int64_t sn_elem_i64_add(int64_t, int64_t)",
+        "INT64_MAX, 1",
+        true,
+    ),
+    ("uint8_t sn_call_add(uint8_t, uint8_t)", "255, 1", true),
+    ("uint8_t sn_match_call(uint8_t, uint8_t)", "255, 1", true),
+    ("uint8_t sn_match_var(uint8_t, uint8_t)", "128, 2", true),
+    ("uint8_t sn_try_add(uint8_t, uint8_t)", "255, 1", true),
+    ("uint8_t sn_enum_add(uint8_t, uint8_t)", "255, 1", true),
+    ("uint8_t sn_if_add(uint8_t, uint8_t)", "255, 1", true),
+    ("uint8_t sn_loop_add(uint64_t, uint8_t)", "5, 51", false),
+    ("uint8_t sn_loop_add(uint64_t, uint8_t)", "6, 51", true),
+    ("uint8_t sn_as_add(uint64_t, uint8_t)", "511, 1", true),
+    ("uint8_t sn_not_add(uint8_t)", "5", false),
+    ("uint8_t sn_not_add(uint8_t)", "0", true),
+    ("uint8_t sn_shl_add(uint8_t)", "31", false),
+    ("uint8_t sn_wrap_u_add(uint8_t, uint8_t)", "200, 100", false),
+    ("uint8_t sn_wrap_u_add(uint8_t, uint8_t)", "200, 55", true),
+    ("int8_t sn_wrap_i_add(int8_t, int8_t)", "127, 1", false),
+    ("int8_t sn_wrap_i_sub(int8_t, int8_t)", "127, 1", true),
+    ("uint8_t sn_let_if_add(uint8_t, uint8_t)", "200, 56", true),
+    ("uint8_t sn_let_if_add(uint8_t, uint8_t)", "100, 55", false),
+    ("uint8_t sn_let_if_lit(uint8_t, uint8_t)", "254, 3", false),
+    ("uint8_t sn_let_if_lit(uint8_t, uint8_t)", "255, 3", true),
+    ("uint8_t sn_let_if_lit(uint8_t, uint8_t)", "200, 201", true),
+    ("uint8_t sn_opt_param(uint8_t, uint8_t)", "255, 1", true),
+    ("uint8_t sn_res_add(uint8_t, uint8_t)", "99, 156", false),
+    ("uint8_t sn_res_add(uint8_t, uint8_t)", "99, 157", true),
+    ("uint8_t sn_res_add(uint8_t, uint8_t)", "200, 56", true),
+    ("uint8_t sn_res_var(uint8_t, uint8_t)", "200, 56", true),
+    ("uint8_t sn_res_var(uint8_t, uint8_t)", "99, 157", true),
+    ("uint8_t sn_generic_u8(uint8_t, uint8_t)", "255, 1", true),
+    ("uint8_t sn_or_not(uint8_t, uint8_t)", "1, 2", false),
+    ("uint8_t sn_or_not(uint8_t, uint8_t)", "0, 253", true),
+    ("int16_t sn_assign_expr(int16_t, int16_t)", "16384, 2", true),
+    ("int8_t sn_neg_field(int8_t)", "-128", true),
+    ("uint8_t sn_some_call(uint8_t, uint8_t)", "254, 1", false),
+    ("uint8_t sn_some_call(uint8_t, uint8_t)", "255, 1", true),
+    ("uint8_t sn_some_local(uint8_t, uint8_t)", "255, 1", true),
+    (
+        "uint8_t sn_some_cell_param(uint8_t, uint8_t)",
+        "255, 1",
+        true,
+    ),
+    ("uint8_t sn_for_twice(uint8_t, uint8_t)", "100, 200", false),
+    ("uint8_t sn_for_plus(uint8_t, uint8_t)", "200, 255", false),
+    ("uint8_t sn_for_acc(uint8_t, uint8_t)", "200, 202", false),
+    ("uint8_t sn_for_acc(uint8_t, uint8_t)", "200, 255", true),
+];
+
+/// Builds `WIDTH_TRAP_SN` with the self-hosted compiler and with `srx-sn`, then requires
+/// the same exit status and output from both binaries for each case.
+fn assert_width_traps_match_stage1(
+    cc: &str,
+    is_msvc: bool,
+    host_bin: &Path,
+    out_dir: &Path,
+) -> Result<(), String> {
+    let sn = out_dir.join("width_trap.sn");
+    fs::write(&sn, WIDTH_TRAP_SN).map_err(|e| e.to_string())?;
+    let emitted = Command::new(host_bin)
+        .arg(&sn)
+        .arg(out_dir.join("width_trap_self.c"))
+        .output()
+        .map_err(|e| format!("run host stage2 on width_trap: {e}"))?;
+    assert!(
+        emitted.status.success(),
+        "self-compile width_trap failed: {}",
+        String::from_utf8_lossy(&emitted.stderr)
+    );
+
+    let ir = srx_sn::check_source("width_trap.sn", WIDTH_TRAP_SN)
+        .map_err(|e| format!("check width_trap: {e:?}"))?;
+    let art = srx_sn::c11::emit_c11(&ir, "width_trap")
+        .map_err(|e| format!("emit_c11 width_trap: {e:?}"))?;
+    let ref_dir = out_dir.join("width_trap_ref");
+    let abi_dir = ref_dir.join("abi");
+    srx_sn::c11::write_artifacts(&art, &ref_dir, &abi_dir, "width_trap")?;
+
+    let mut harness =
+        String::from("#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n");
+    let protos: BTreeSet<&str> = WIDTH_TRAP_CASES.iter().map(|c| c.0).collect();
+    for proto in protos {
+        harness.push_str(&format!("{proto};\n"));
+    }
+    harness.push_str(
+        "int main(int argc, char **argv) {\n    switch (argc > 1 ? atoi(argv[1]) : -1) {\n",
+    );
+    for (i, (proto, args, _)) in WIDTH_TRAP_CASES.iter().enumerate() {
+        let name = proto
+            .split_whitespace()
+            .nth(1)
+            .and_then(|s| s.split('(').next())
+            .ok_or_else(|| format!("bad prototype {proto}"))?;
+        harness.push_str(&format!(
+            "    case {i}: printf(\"%llu\\n\", (unsigned long long){name}({args})); return 0;\n"
+        ));
+    }
+    harness.push_str("    default: return 99;\n    }\n}\n");
+    fs::write(out_dir.join("width_trap_harness.c"), &harness).map_err(|e| e.to_string())?;
+    fs::write(ref_dir.join("width_trap_harness.c"), &harness).map_err(|e| e.to_string())?;
+
+    let exe = if cfg!(windows) { ".exe" } else { "" };
+    let self_bin = out_dir.join(format!("width_trap_self{exe}"));
+    compile_c11(
+        cc,
+        is_msvc,
+        out_dir,
+        out_dir,
+        &["width_trap_self.c", "width_trap_harness.c"],
+        &self_bin,
+        true,
+    )?;
+    let ref_bin = ref_dir.join(format!("width_trap_ref{exe}"));
+    compile_c11(
+        cc,
+        is_msvc,
+        &ref_dir,
+        &abi_dir,
+        &["width_trap.c", "width_trap_harness.c"],
+        &ref_bin,
+        true,
+    )?;
+
+    let mut diverged = Vec::new();
+    for (i, (proto, args, traps)) in WIDTH_TRAP_CASES.iter().enumerate() {
+        let run = |bin: &Path| {
+            Command::new(bin)
+                .arg(i.to_string())
+                .output()
+                .map_err(|e| format!("run {} case {i}: {e}", bin.display()))
+        };
+        let (own, reference) = (run(&self_bin)?, run(&ref_bin)?);
+        let own_err = String::from_utf8_lossy(&own.stderr);
+        if reference.status.success() == *traps
+            || own.status != reference.status
+            || own.stdout != reference.stdout
+            || own_err.contains("runtime error:")
+        {
+            diverged.push(format!(
+                "case {i} {proto} ({args}) traps={traps}: self {:?} {:?}, srx-sn {:?} {:?}",
+                own.status.code(),
+                String::from_utf8_lossy(&own.stdout),
+                reference.status.code(),
+                String::from_utf8_lossy(&reference.stdout)
+            ));
+        }
+    }
+    assert!(
+        diverged.is_empty(),
+        "self-hosted width traps diverge from srx-sn:\n{}",
+        diverged.join("\n")
+    );
     Ok(())
 }
 
@@ -7244,6 +7721,9 @@ int main(void) {
             );
         }
     }
+
+    // #378: `+ - *`, unary `-`, and compound forms trap at the declared width, as `srx-sn` does.
+    assert_width_traps_match_stage1(&cc, is_msvc, &host_bin, &out_dir)?;
 
     let _ = fs::remove_dir_all(&dir);
     Ok(())

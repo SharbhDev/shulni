@@ -261,7 +261,7 @@ const HOST_AST_GROUPS: &[AstGroupSpec] = &[
             ("p_gn", "U32", "0"),
         ],
         64,
-        768,
+        1024,
     ),
     (
         "REQ_CAP",
@@ -324,7 +324,7 @@ const HOST_AST_GROUPS: &[AstGroupSpec] = &[
             ("ex_argc", "U32", "0"),
         ],
         512,
-        49152,
+        61440,
     ),
     ("CALL_ARG_CAP", &[("ca_expr", "U32", "0")], 256, 12288),
     (
@@ -409,7 +409,7 @@ fn scale_ast_group(
 }
 
 /// Scales live `wave4/selfhost` sources deterministically to host compiler capacities
-/// (`SRC_CAP=655360`, `TOK_CAP=131072`, `OUT_CAP=1048576`).
+/// (`SRC_CAP=655360`, `TOK_CAP=131072`, `OUT_CAP=1572864`).
 pub fn scale_wave4_selfhost_to_host(
     lex_src: &str,
     parse_src: &str,
@@ -471,19 +471,19 @@ pub fn scale_wave4_selfhost_to_host(
     replace_exact_once(
         &mut host_emit,
         "pub const OUT_CAP: U32 = 16384",
-        "pub const OUT_CAP: U32 = 1048576",
+        "pub const OUT_CAP: U32 = 1572864",
         "OUT_CAP",
     )?;
     replace_exact_once(
         &mut host_emit,
         "bytes: [U8; 16384]",
-        "bytes: [U8; 1048576]",
+        "bytes: [U8; 1572864]",
         "OutBuf.bytes",
     )?;
     replace_exact_once(
         &mut host_emit,
         "bytes: [0; 16384]",
-        "bytes: [0; 1048576]",
+        "bytes: [0; 1572864]",
         "out_new",
     )?;
 
@@ -605,8 +605,8 @@ mod tests {
         assert!(scaled.lex.contains("pub const TOK_CAP: U32 = 131072"));
         assert!(scaled.parse.contains("pub const INIT_CAP: U32 = 512"));
         assert!(scaled.parse.contains("pub const FN_CAP: U32 = 256"));
-        assert!(scaled.parse.contains("pub const EXPR_CAP: U32 = 49152"));
-        assert!(scaled.emit.contains("pub const OUT_CAP: U32 = 1048576"));
+        assert!(scaled.parse.contains("pub const EXPR_CAP: U32 = 61440"));
+        assert!(scaled.emit.contains("pub const OUT_CAP: U32 = 1572864"));
         assert_eq!(scaled.check, check);
         let lpce = bundle_host_lpce_sources(&scaled);
         for expected in ["mod lex {", "mod parse {", "mod check {", "mod emit {"] {
