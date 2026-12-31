@@ -690,6 +690,19 @@ jobs:
           LOCK_DRIFT_RC=$?
           set -e
           [[ "${LOCK_DRIFT_RC}" -eq 7 ]]
+          rm -rf "${OUT}/caps_test"
+          mkdir -p "${OUT}/caps_test/app/src" "${OUT}/caps_test/dep/src"
+          printf '[package]\nname = "cap_dep"\nversion = "0.1.0"\nentry = "src/lib.sn"\n' > "${OUT}/caps_test/dep/sn.toml"
+          printf 'pub extern fn host_ping() -> U32 ! {Io}\n' > "${OUT}/caps_test/dep/src/ext.sn"
+          printf 'pub fn zero() -> U32 ! {} { 0 }\n' > "${OUT}/caps_test/dep/src/lib.sn"
+          printf '[package]\nname = "cap_app"\nversion = "0.1.0"\nentry = "src/main.sn"\n\n[dependencies]\ncap_dep = { path = "../dep" }\n' > "${OUT}/caps_test/app/sn.toml"
+          printf 'use cap_dep::ext::host_ping\npub fn run() -> U32 ! {} { 0 }\n' > "${OUT}/caps_test/app/src/main.sn"
+          set +e
+          "${OUT}/stage2b_gcc" pkg-check --profile host --strict-caps "${OUT}/caps_test/app/sn.toml" >/dev/null 2>&1
+          STRICT_CAPS_RC=$?
+          set -e
+          [[ "${STRICT_CAPS_RC}" -eq 7 ]]
+          "${OUT}/stage2b_gcc" pkg-check --profile host --legacy-permissive-caps "${OUT}/caps_test/app/sn.toml"
           set +e
           SRX_SN_BACKEND=rust "${OUT}/stage2b_gcc" --version >/dev/null 2>&1 # adr-0009-rollback-test
           RETIRED_RC=$?

@@ -126,14 +126,34 @@ pub(crate) const SHA256_AND_LOCK_C_SRC: &str = concat!(
     "    }\n",
     "}\n",
     "\n",
-    "static int s0_sha256_hex_file(const char *path, char out_hex[65]) {\n",
+    "static void s0_sha256_update_str(S0Sha256 *ctx, const char *s) {\n",
+    "    s0_sha256_update(ctx, (const uint8_t *)s, strlen(s));\n",
+    "}\n",
+    "\n",
+    "static void s0_sha256_hex_finish(S0Sha256 *ctx, char out_hex[65]) {\n",
     "    static const char hex[] = \"0123456789abcdef\";\n",
+    "    uint8_t digest[32];\n",
+    "    size_t i = 0u;\n",
+    "    s0_sha256_final(ctx, digest);\n",
+    "    for (i = 0u; i < 32u; ++i) {\n",
+    "        out_hex[i * 2u] = hex[(digest[i] >> 4) & 0x0fu];\n",
+    "        out_hex[i * 2u + 1u] = hex[digest[i] & 0x0fu];\n",
+    "    }\n",
+    "    out_hex[64] = '\\0';\n",
+    "}\n",
+    "\n",
+    "static void s0_sha256_hex_buf(const uint8_t *data, size_t len, char out_hex[65]) {\n",
+    "    S0Sha256 ctx;\n",
+    "    s0_sha256_init(&ctx);\n",
+    "    if (len > 0u) s0_sha256_update(&ctx, data, len);\n",
+    "    s0_sha256_hex_finish(&ctx, out_hex);\n",
+    "}\n",
+    "\n",
+    "static int s0_sha256_hex_file(const char *path, char out_hex[65]) {\n",
     "    FILE *f = NULL;\n",
     "    uint8_t chunk[4096];\n",
-    "    uint8_t digest[32];\n",
     "    S0Sha256 ctx;\n",
     "    size_t n = 0u;\n",
-    "    size_t i = 0u;\n",
     "    if (!s0_is_regular_file(path)) return 0;\n",
     "    f = fopen(path, \"rb\");\n",
     "    if (!f) return 0;\n",
@@ -146,12 +166,7 @@ pub(crate) const SHA256_AND_LOCK_C_SRC: &str = concat!(
     "        return 0;\n",
     "    }\n",
     "    fclose(f);\n",
-    "    s0_sha256_final(&ctx, digest);\n",
-    "    for (i = 0u; i < 32u; ++i) {\n",
-    "        out_hex[i * 2u] = hex[(digest[i] >> 4) & 0x0fu];\n",
-    "        out_hex[i * 2u + 1u] = hex[digest[i] & 0x0fu];\n",
-    "    }\n",
-    "    out_hex[64] = '\\0';\n",
+    "    s0_sha256_hex_finish(&ctx, out_hex);\n",
     "    return 1;\n",
     "}\n",
     "\n",
@@ -166,6 +181,9 @@ mod tests {
         assert!(SHA256_AND_LOCK_C_SRC.contains("0x6a09e667u"));
         assert!(SHA256_AND_LOCK_C_SRC.contains("0x428a2f98u"));
         assert!(SHA256_AND_LOCK_C_SRC.contains("s0_sha256_transform"));
+        assert!(SHA256_AND_LOCK_C_SRC.contains("s0_sha256_update_str"));
+        assert!(SHA256_AND_LOCK_C_SRC.contains("s0_sha256_hex_finish"));
+        assert!(SHA256_AND_LOCK_C_SRC.contains("s0_sha256_hex_buf"));
         assert!(SHA256_AND_LOCK_C_SRC.contains("s0_sha256_hex_file"));
         assert!(SHA256_AND_LOCK_C_SRC.contains("s0_is_regular_file"));
         assert!(!SHA256_AND_LOCK_C_SRC.contains("strncpy"));

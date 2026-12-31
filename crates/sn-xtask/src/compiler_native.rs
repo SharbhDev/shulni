@@ -1,7 +1,9 @@
 //! Native self-hosted `srx-sn` CLI driver and `cargo xtask compiler build-native` (`ADR-0009`).
 
 use crate::cc_driver::{CStd, CcDriver, CcToolchain};
-use crate::compiler_native_pkg::{LOCK_AND_BUNDLE_C_SRC, PKG_AND_FS_C_SRC};
+use crate::compiler_native_depot::DEPOT_C_SRC;
+use crate::compiler_native_fs::PKG_AND_FS_C_SRC;
+use crate::compiler_native_pkg::LOCK_AND_BUNDLE_C_SRC;
 use crate::compiler_native_sha256::SHA256_AND_LOCK_C_SRC;
 use crate::compiler_seed::SeedScale;
 use crate::compiler_seed_scale::HOST_STAGE2_LIB_SN;
@@ -53,11 +55,14 @@ const CLI_MAIN_C_SRC: &str = concat!(
     "    const char *input = NULL;\n",
     "    const char *out_file = NULL;\n",
     "    const char *out_dir = NULL;\n",
+    "    const char *depot_dir = NULL;\n",
     "    char pkg_name[S0_MAX_STEM];\n",
     "    int is_pkg = 0;\n",
     "    int is_emit = 0;\n",
     "    int is_lock = 0;\n",
+    "    int is_mcu = 0;\n",
     "    int locked = 0;\n",
+    "    int strict_caps = 1;\n",
     "    int lock_err = 0;\n",
     "    int rc = 0;\n",
     "    int i = 0;\n",
@@ -85,12 +90,29 @@ const CLI_MAIN_C_SRC: &str = concat!(
     "    }\n",
     "    for (i = 2; i < argc; ++i) {\n",
     "        const char *a = argv[i];\n",
-    "        if (strcmp(a, \"--profile\") == 0 || strcmp(a, \"--trap-sink\") == 0 || strcmp(a, \"--abi-dir\") == 0 || (is_pkg && strcmp(a, \"--depot\") == 0)) {\n",
+    "        if (strcmp(a, \"--profile\") == 0) {\n",
+    "            const char *pv = NULL;\n",
+    "            if (i + 1 >= argc || !s0_valid_opt_val(argv[i + 1])) return 2;\n",
+    "            pv = argv[++i];\n",
+    "            if (strcmp(pv, \"mcu\") == 0 || strcmp(pv, \"rp2350\") == 0 || strcmp(pv, \"McuStaticVault\") == 0 || strcmp(pv, \"McuRp2350\") == 0) {\n",
+    "                is_mcu = 1;\n",
+    "            } else if (strcmp(pv, \"host\") == 0) {\n",
+    "                is_mcu = 0;\n",
+    "            } else {\n",
+    "                return 2;\n",
+    "            }\n",
+    "        } else if (strcmp(a, \"--trap-sink\") == 0 || strcmp(a, \"--abi-dir\") == 0) {\n",
     "            if (i + 1 >= argc || !s0_valid_opt_val(argv[i + 1])) return 2;\n",
     "            ++i;\n",
+    "        } else if (is_pkg && strcmp(a, \"--depot\") == 0) {\n",
+    "            if (depot_dir || i + 1 >= argc || !s0_valid_opt_val(argv[i + 1])) return 2;\n",
+    "            depot_dir = argv[++i];\n",
     "        } else if (strcmp(a, \"--locked\") == 0 && is_pkg && !is_lock) {\n",
     "            locked = 1;\n",
-    "        } else if ((strcmp(a, \"--strict-caps\") == 0 || strcmp(a, \"--legacy-permissive-caps\") == 0) && is_pkg && !is_emit && !is_lock) {\n",
+    "        } else if (strcmp(a, \"--strict-caps\") == 0 && is_pkg && !is_emit && !is_lock) {\n",
+    "            strict_caps = 1;\n",
+    "        } else if (strcmp(a, \"--legacy-permissive-caps\") == 0 && is_pkg && !is_emit && !is_lock) {\n",
+    "            strict_caps = 0;\n",
     "        } else if (!is_pkg && is_emit && (strcmp(a, \"-o\") == 0 || strcmp(a, \"--out\") == 0)) {\n",
     "            if (out_file || i + 1 >= argc || !s0_valid_opt_val(argv[i + 1])) return 2;\n",
     "            out_file = argv[++i];\n",
@@ -108,7 +130,7 @@ const CLI_MAIN_C_SRC: &str = concat!(
     "    if (!is_pkg && is_emit && !out_file) return 2;\n",
     "    if (is_pkg && is_emit && !out_dir) return 2;\n",
     "    if (is_lock) {\n",
-    "        return s0_write_pkg_lock(input);\n",
+    "        return s0_write_pkg_lock(input, depot_dir);\n",
     "    }\n",
     "    src = (srx_lex__SrcBuf_t *)calloc(1u, sizeof(*src));\n",
     "    toks = (srx_lex__TokBuf_t *)calloc(1u, sizeof(*toks));\n",
@@ -123,16 +145,8 @@ const CLI_MAIN_C_SRC: &str = concat!(
     "            rc = s0_is_regular_file(input) ? 6 : 5;\n",
     "        }\n",
     "    } else {\n",
-    "        char (*emitted)[S0_MAX_STEM] = (char (*)[S0_MAX_STEM])calloc(S0_MAX_MODS, S0_MAX_STEM);\n",
-    "        char (*visited)[S0_MAX_PATH] = (char (*)[S0_MAX_PATH])calloc(S0_MAX_VISITED, S0_MAX_PATH);\n",
-    "        size_t emitted_cnt = 0u;\n",
-    "        size_t visited_cnt = 0u;\n",
-    "        int ok = 0;\n",
-    "        if (emitted && visited) {\n",
-    "            ok = s0_load_pkg_rec(input, 1, 0, locked, &lock_err, pkg_name, sizeof(pkg_name), src, emitted, &emitted_cnt, visited, &visited_cnt);\n",
-    "        }\n",
-    "        free(emitted);\n",
-    "        free(visited);\n",
+    "        int check_caps = (!is_emit) ? 1 : 0;\n",
+    "        int ok = s0_load_pkg_bundle(input, depot_dir, locked, check_caps, strict_caps, is_mcu, &lock_err, pkg_name, sizeof(pkg_name), src);\n",
     "        if (!ok || src->len == 0u) rc = lock_err ? 7 : 5;\n",
     "    }\n",
     "    if (rc == 0) rc = s0_compile_buf(src, toks, ast, out, is_emit);\n",
@@ -172,11 +186,13 @@ pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
         let mut s = String::with_capacity(
             PKG_AND_FS_C_SRC.len()
                 + SHA256_AND_LOCK_C_SRC.len()
+                + DEPOT_C_SRC.len()
                 + LOCK_AND_BUNDLE_C_SRC.len()
                 + CLI_MAIN_C_SRC.len(),
         );
         s.push_str(PKG_AND_FS_C_SRC);
         s.push_str(SHA256_AND_LOCK_C_SRC);
+        s.push_str(DEPOT_C_SRC);
         s.push_str(LOCK_AND_BUNDLE_C_SRC);
         s.push_str(CLI_MAIN_C_SRC);
         s
@@ -283,6 +299,56 @@ fn smoke_test_pkg_lock_and_tamper(bin_path: &Path) -> Result<(), String> {
                 crate::verify::sanitize_stderr_snippet(&drifted.stderr)
             ));
         }
+
+        let cap_root = tmp.join("cap_root");
+        let cap_dep = tmp.join("cap_dep");
+        crate::ensure_safe_dir_nofollow(&cap_root.join("src"))?;
+        crate::ensure_safe_dir_nofollow(&cap_dep.join("src"))?;
+        let cap_manifest = cap_root.join("sn.toml");
+        crate::write_atomic_nofollow(
+            &cap_dep.join("sn.toml"),
+            b"[package]\nname = \"cap_dep\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n",
+        )?;
+        crate::write_atomic_nofollow(
+            &cap_dep.join("src/ext.sn"),
+            b"pub extern fn host_ping() -> U32 ! {Io}\n",
+        )?;
+        crate::write_atomic_nofollow(
+            &cap_dep.join("src/lib.sn"),
+            b"pub fn zero() -> U32 ! {} { 0 }\n",
+        )?;
+        crate::write_atomic_nofollow(
+            &cap_manifest,
+            b"[package]\nname = \"cap_app\"\nversion = \"0.1.0\"\nentry = \"src/main.sn\"\n\n[dependencies]\ncap_dep = { path = \"../cap_dep\" }\n",
+        )?;
+        crate::write_atomic_nofollow(
+            &cap_root.join("src/main.sn"),
+            b"use cap_dep::ext::host_ping\npub fn run() -> U32 ! {} { 0 }\n",
+        )?;
+        let strict_res = Command::new(bin_path)
+            .args(["pkg-check", "--profile", "host", "--strict-caps"])
+            .arg(&cap_manifest)
+            .output()
+            .map_err(|e| format!("Failed spawning native srx-sn strict-caps probe: {e}"))?;
+        if strict_res.status.code() != Some(7) {
+            return Err(format!(
+                "native srx-sn --strict-caps probe exited {:?}, expected 7.",
+                strict_res.status.code()
+            ));
+        }
+        let strict_stderr = String::from_utf8_lossy(&strict_res.stderr);
+        if !strict_stderr.contains("SN_CAP_CEILING") {
+            return Err(format!(
+                "native srx-sn --strict-caps stderr missing SN_CAP_CEILING: {}",
+                crate::verify::sanitize_stderr_snippet(&strict_res.stderr)
+            ));
+        }
+        crate::compiler::run_checked_cmd(
+            Command::new(bin_path)
+                .args(["pkg-check", "--profile", "host", "--legacy-permissive-caps"])
+                .arg(&cap_manifest),
+            "native srx-sn --legacy-permissive-caps smoke",
+        )?;
         Ok(())
     })();
     let _ = fs::remove_dir_all(&tmp);
@@ -410,12 +476,16 @@ mod tests {
         assert!(src.contains("pkg-lock"));
         assert!(src.contains("--legacy-permissive-caps"));
         assert!(src.contains("--depot"));
+        assert!(src.contains("SN-BUNDLE-V1"));
+        assert!(src.contains("DEPOT_TAMPER"));
+        assert!(src.contains("SN_CAP_CEILING"));
+        assert!(src.contains("SN-MEM-03"));
         assert!(src.contains("pkg-emit-c11"));
         assert!(src.contains("pkg-emit-c23"));
         assert!(src.contains("emit-c11"));
         assert!(src.contains("emit-c23"));
         assert!(src.contains("S_ISREG"));
-        assert!(src.contains("FindFirstFileA"));
+        assert!(!src.contains("FindFirstFileA"));
         assert!(src.contains("FILE_ATTRIBUTE_REPARSE_POINT"));
         assert!(src.contains("sizeof(src->bytes)"));
         assert!(src.contains("out->bytes"));
