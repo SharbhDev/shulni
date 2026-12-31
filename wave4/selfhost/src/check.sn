@@ -529,7 +529,7 @@ fn scrut_wrapped_struct_ty(a: &AstBuf, m: U32, scrut: U32, vln: &[U32; 64], vh: 
 }
 
 fn expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vsty: &[U32; 64], vety: &[U32; 64], vcnt: U32) -> U32 {
-    let fchain: [U32; 4] = [0; 4]
+    let fchain: [U32; 8] = [0; 8]
     let fsp: U32 = 0
     let cur = ex
     let hops: U32 = 0
@@ -541,17 +541,18 @@ fn expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], 
         cur = a.ex_rhs[hi_i]
         hops += 1
     }
-    while fsp < 4 {
+    while fsp < 8 {
         let step_i: U32 = cur % EXPR_CAP
-        if a.ex_kind[step_i] != EX_FIELD {
+        let sk = a.ex_kind[step_i]
+        if sk != EX_FIELD && sk != EX_INDEX {
             break
         }
-        fchain[fsp & 3] = cur
+        fchain[fsp & 7] = cur
         fsp += 1
         cur = a.ex_lhs[step_i]
     }
     let ci: U32 = cur % EXPR_CAP
-    if a.ex_kind[ci] == EX_FIELD {
+    if a.ex_kind[ci] == EX_FIELD || a.ex_kind[ci] == EX_INDEX {
         return 255
     }
     let k = a.ex_kind[ci]
@@ -687,21 +688,36 @@ fn expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], 
             }
         }
     }
+    let in_arr: Bool = false
     while fsp > 0 && bsi != 255 {
         fsp -= 1
-        let fnid: U32 = fchain[fsp & 3] % EXPR_CAP
+        let fnid: U32 = fchain[fsp & 7] % EXPR_CAP
         if fnid >= EXPR_CAP {
             return 255
         }
-        let sfi = find_struct_field(a, bsi, a.ex_name_ln[fnid], a.ex_name_h[fnid])
-        if sfi == 255 {
-            return 255
+        if a.ex_kind[fnid] == EX_INDEX {
+            if !in_arr {
+                return 255
+            }
+            in_arr = false
+        } else {
+            if in_arr {
+                return 255
+            }
+            let sfi = find_struct_field(a, bsi, a.ex_name_ln[fnid], a.ex_name_h[fnid])
+            if sfi == 255 {
+                return 255
+            }
+            let gfi: U32 = (a.sd_f_st[bsi % STRUCT_CAP] + sfi) % FIELD_CAP
+            if gfi >= FIELD_CAP {
+                return 255
+            }
+            in_arr = a.sf_arr_len[gfi] > 0
+            bsi = resolve_struct(a, a.sd_mod[bsi % STRUCT_CAP], a.sf_ty_ln[gfi], a.sf_ty_h[gfi])
         }
-        let gfi: U32 = (a.sd_f_st[bsi % STRUCT_CAP] + sfi) % FIELD_CAP
-        if gfi >= FIELD_CAP || a.sf_arr_len[gfi] > 0 {
-            return 255
-        }
-        bsi = resolve_struct(a, a.sd_mod[bsi % STRUCT_CAP], a.sf_ty_ln[gfi], a.sf_ty_h[gfi])
+    }
+    if in_arr {
+        return 255
     }
     bsi
 }
@@ -911,6 +927,22 @@ fn expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vs
                 let gfi: U32 = (a.sd_f_st[bsi % STRUCT_CAP] + sfi) % FIELD_CAP
                 if gfi < FIELD_CAP && a.sf_arr_len[gfi] == 0 {
                     return resolve_enum(a, a.sd_mod[bsi % STRUCT_CAP], a.sf_ty_ln[gfi], a.sf_ty_h[gfi])
+                }
+            }
+        }
+        return 255
+    }
+    if k == EX_INDEX {
+        let ibase: U32 = a.ex_lhs[ei] % EXPR_CAP
+        if a.ex_kind[ibase] == EX_FIELD {
+            let bsi = expr_struct_ty(a, m, a.ex_lhs[ibase], vln, vh, vsty, vety, vcnt)
+            if bsi != 255 {
+                let sfi = find_struct_field(a, bsi, a.ex_name_ln[ibase], a.ex_name_h[ibase])
+                if sfi != 255 {
+                    let gfi: U32 = (a.sd_f_st[bsi % STRUCT_CAP] + sfi) % FIELD_CAP
+                    if gfi < FIELD_CAP && a.sf_arr_len[gfi] > 0 {
+                        return resolve_enum(a, a.sd_mod[bsi % STRUCT_CAP], a.sf_ty_ln[gfi], a.sf_ty_h[gfi])
+                    }
                 }
             }
         }

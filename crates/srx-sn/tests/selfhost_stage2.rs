@@ -8612,6 +8612,7 @@ int main(void) {
             &tc_sn,
             r#"pub struct Holder {
     slot: Slot,
+    slots: [Slot; 2],
     tail: U32,
 }
 pub struct Outer {
@@ -8658,6 +8659,7 @@ enum OuterMsg {
 }
 struct Envelope {
     msg: PrivMsg,
+    msgs: [PrivMsg; 2],
     tail: U32,
 }
 enum PrivMsg {
@@ -8670,18 +8672,30 @@ pub struct Node {
 }
 pub fn run_topo() -> U32 ! {} {
     let c = Cell { v: 10 }
-    let h = Holder { slot: Slot::Cell(c), tail: 7 }
+    let p = Pair { a: 3, b: 4 }
+    let s0 = Slot::Cell(c)
+    let s1 = Slot::Pair(p)
+    let h = Holder { slot: s0, slots: [s0, s1], tail: 7 }
     h.slot.set(42)
     let g1: U32 = h.slot.get()
-    let p = Pair { a: 3, b: 4 }
-    let h2 = Holder { slot: Slot::Pair(p), tail: 9 }
+    h.slots[1].set(25)
+    let gs: U32 = h.slots[1].get()
+    let h2 = Holder { slot: s1, slots: [s1, s0], tail: 9 }
     let g2: U32 = h2.slot.get()
     let inner = Inner { x: 1, y: 2, z: 3 }
     let inner2 = Inner { x: 4, y: 5, z: 6 }
     let outer = Outer { inner: inner, arr: [inner, inner2], tag: 11 }
-    let o_sum: U32 = outer.inner.x + outer.inner.z + outer.tag
-    let env = Envelope { msg: PrivMsg::Big(inner), tail: 5 }
+    let idx: U32 = 1
+    let el = outer.arr[1]
+    let o_sum: U32 = outer.inner.x + outer.arr[1].z + outer.arr[idx].x + el.y + outer.tag
+    let pm_big = PrivMsg::Big(inner)
+    let pm_sm = PrivMsg::Small(19)
+    let env = Envelope { msg: pm_big, msgs: [pm_big, pm_sm], tail: 5 }
     let e_sum: U32 = match env.msg {
+        PrivMsg::Small(v) => v,
+        PrivMsg::Big(b) => b.x + b.y + b.z,
+    }
+    let em_sum: U32 = match env.msgs[1] {
         PrivMsg::Small(v) => v,
         PrivMsg::Big(b) => b.x + b.y + b.z,
     }
@@ -8690,7 +8704,7 @@ pub fn run_topo() -> U32 ! {} {
         OuterMsg::Wrap(pm) => 13,
         OuterMsg::Empty => 0,
     }
-    g1 + h.tail + g2 + h2.tail + o_sum + e_sum + env.tail + m_sum
+    g1 + h.tail + gs + g2 + h2.tail + o_sum + e_sum + em_sum + env.tail + m_sum
 }
 "#,
         )
@@ -8735,7 +8749,7 @@ pub fn run_topo() -> U32 ! {} {
 #include <stdint.h>
 uint32_t sn_run_topo(void);
 int main(void) {
-    return sn_run_topo() == 104U ? 0 : 1;
+    return sn_run_topo() == 161U ? 0 : 1;
 }
 "#,
         )
@@ -8757,6 +8771,24 @@ int main(void) {
             ok_run.status.success() && !ok_err.contains("runtime error:"),
             "topo_composites runtime failed ({:?}): {ok_err}",
             ok_run.status.code()
+        );
+        let neg_sn = out_dir.join("neg_arr_field_no_idx.sn");
+        let neg_c = out_dir.join("neg_arr_field_no_idx.c");
+        fs::write(
+            &neg_sn,
+            "struct Inner { x: U32 }\nstruct Outer { arr: [Inner; 2] }\npub fn bad() -> U32 ! {} { let i = Inner { x: 1 }\nlet o = Outer { arr: [i, i] }\no.arr.x }\n",
+        )
+        .map_err(|e| e.to_string())?;
+        let neg_r = Command::new(&host_bin)
+            .arg(&neg_sn)
+            .arg(&neg_c)
+            .output()
+            .map_err(|e| format!("run host stage2 on neg_arr_field_no_idx: {e}"))?;
+        let neg_err = String::from_utf8_lossy(&neg_r.stderr);
+        assert!(
+            !neg_r.status.success() && neg_err.contains("rc=28 ovf=0"),
+            "expected `rc=28 ovf=0` for neg_arr_field_no_idx, got status={:?} stderr={neg_err}",
+            neg_r.status.code()
         );
     }
 
