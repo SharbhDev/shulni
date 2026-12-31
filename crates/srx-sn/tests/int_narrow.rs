@@ -330,3 +330,188 @@ fn compound_division_takes_the_operand_rule_of_division() {
 ";
     assert_eq!(codes("common_type", ok), Vec::<String>::new());
 }
+
+fn read_fn(ret: &str, body: &str) -> String {
+    format!(
+        "pub struct W {{ v: U64 }}
+pub enum E {{ A(U64), B }}
+pub fn take(v: U8) -> U8 ! {{}} {{ v }}
+pub fn f(x: U64, b: U8) -> {ret} ! {{}} {{
+    {body}
+}}
+"
+    )
+}
+
+const ARMS: &str = "{\n        Some(v) => v,\n        None => 0,\n    }";
+
+#[test]
+fn a_read_from_an_inferred_aggregate_is_checked_for_narrowing() {
+    let option = |let_o: &str| format!("{let_o}\n    match o {ARMS}");
+    let variant = |let_e: &str| {
+        format!("{let_e}\n    match e {{\n        E::A(v) => v,\n        E::B => 0,\n    }}")
+    };
+    let mut wrong = Vec::new();
+    for (name, ret, body) in [
+        ("element", "U8", "let t = [x, x]\n    t[0]".to_owned()),
+        ("repeat", "U8", "let t = [x; 4]\n    t[0]".to_owned()),
+        ("literal_index", "U8", "[x, x][0]".to_owned()),
+        ("nested", "U8", "[[x, x], [x, x]][1][1]".to_owned()),
+        (
+            "let_element",
+            "U8",
+            "let t = [x]\n    let v: U8 = t[0]\n    v".to_owned(),
+        ),
+        (
+            "untyped_let",
+            "U8",
+            "let t = [x]\n    let v = t[0]\n    v".to_owned(),
+        ),
+        ("call_arg", "U8", "let t = [x]\n    take(t[0])".to_owned()),
+        ("operand", "U8", "let t = [x]\n    b + t[0]".to_owned()),
+        (
+            "compound",
+            "U8",
+            "let t = [x]\n    let s: U8 = 0\n    s += t[0]\n    s".to_owned(),
+        ),
+        (
+            "if_array",
+            "U8",
+            "let t = if b > 0 { [x] } else { [x] }\n    t[0]".to_owned(),
+        ),
+        (
+            "match_array",
+            "U8",
+            "let t = match b {\n        0 => [x],\n        _ => [x],\n    }\n    t[0]".to_owned(),
+        ),
+        (
+            "if_struct",
+            "U8",
+            "let t = if b > 0 { W { v: x } } else { W { v: x } }\n    t.v".to_owned(),
+        ),
+        (
+            "match_struct",
+            "U8",
+            "let t = match b {\n        0 => W { v: x },\n        _ => W { v: x },\n    }\n    t.v"
+                .to_owned(),
+        ),
+        (
+            "struct_element",
+            "U8",
+            "let t = [W { v: x }]\n    let q = t[0]\n    q.v".to_owned(),
+        ),
+        ("some", "U8", option("let o = Some(x)")),
+        (
+            "some_array",
+            "U8",
+            "let o = Some([x])\n    match o {\n        Some(t) => t[0],\n        None => 0,\n    }"
+                .to_owned(),
+        ),
+        ("some_direct", "U8", format!("match Some(x) {ARMS}")),
+        (
+            "if_some",
+            "U8",
+            option("let o = if b > 0 { Some(x) } else { None }"),
+        ),
+        (
+            "if_none",
+            "U8",
+            option("let o = if b > 0 { None } else { Some(x) }"),
+        ),
+        (
+            "nested_some",
+            "U8",
+            format!(
+                "let p = Some(Some(x))\n    match p {{\n        Some(o) => match o {ARMS},\n        None => 0,\n    }}"
+            ),
+        ),
+        (
+            "ok",
+            "U8",
+            "let r = Ok(x)\n    match r {\n        Ok(v) => v,\n        Err(e) => 0,\n    }"
+                .to_owned(),
+        ),
+        (
+            "err",
+            "U8",
+            "let r = Err(x)\n    match r {\n        Ok(v) => 0,\n        Err(e) => e,\n    }"
+                .to_owned(),
+        ),
+        ("variant", "U8", variant("let e = E::A(x)")),
+        ("unit_variant", "U8", variant("let e = E::B")),
+        (
+            "try_direct",
+            "Option<U8>",
+            "let v = Some(x)?\n    Some(v)".to_owned(),
+        ),
+        (
+            "try_local",
+            "Option<U8>",
+            "let o = Some(x)\n    let v = o?\n    Some(v)".to_owned(),
+        ),
+    ] {
+        let got = codes(name, &read_fn(ret, &body));
+        if got != ["IR_INT_NARROW"] {
+            wrong.push(format!("{name}: {got:?}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "want IR_INT_NARROW:\n{}",
+        wrong.join("\n")
+    );
+}
+
+#[test]
+fn a_read_from_an_inferred_aggregate_that_fits_stays_accepted() {
+    let option = |let_o: &str| format!("{let_o}\n    match o {ARMS}");
+    // The IR type inference guesses the other side of `Ok(b)` and `Err(b)`.
+    // An arm for that side is dead code, so the check must skip it.
+    let result = |let_r: &str| {
+        format!("{let_r}\n    match r {{\n        Ok(v) => v,\n        Err(e) => e,\n    }}")
+    };
+    for (name, body) in [
+        ("element", "let t = [b, b]\n    t[0]".to_owned()),
+        ("repeat", "let t = [b; 4]\n    t[1]".to_owned()),
+        ("nested", "[[b], [b]][1][0]".to_owned()),
+        (
+            "if_array",
+            "let t = if x > 0 { [b] } else { [b] }\n    t[0]".to_owned(),
+        ),
+        ("some", option("let o = Some(b)")),
+        (
+            "if_none",
+            option("let o = if x > 0 { None } else { Some(b) }"),
+        ),
+        // A literal arm takes the type of the typed arm.
+        (
+            "literal_arm_last",
+            "let t = if x > 0 { [b] } else { [0] }\n    t[0]".to_owned(),
+        ),
+        (
+            "literal_arm_first",
+            "let t = if x > 0 { [0] } else { [b] }\n    t[0]".to_owned(),
+        ),
+        (
+            "literal_arm_some",
+            option("let o = if x > 0 { Some(b) } else { Some(0) }"),
+        ),
+        (
+            "literal_arm_chain",
+            option("let o = if x > 1 { Some(b) } else if x > 0 { Some(0) } else { Some(1) }"),
+        ),
+        (
+            "literal_arm_match",
+            "let t = match x {\n        0 => [0],\n        _ => [b],\n    }\n    t[0]".to_owned(),
+        ),
+        ("ok", result("let r = Ok(b)")),
+        ("err", result("let r = Err(b)")),
+        (
+            "ok_or_err",
+            result("let r = if x > 0 { Ok(b) } else { Err(b) }"),
+        ),
+    ] {
+        let src = read_fn("U8", &body);
+        assert_eq!(codes(name, &src), Vec::<String>::new(), "{name}");
+    }
+}

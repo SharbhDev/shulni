@@ -10,10 +10,9 @@
 //! * `IR_INT_RANGE` (error): a value that comes from integer literals and is
 //!   out of the range of the target type (for example `300` into `U8`). The
 //!   value is wrong in every backend, so no backend sees this form.
-//! * `IR_INT_NARROW` (warning): a value whose range comes from an integer
+//! * `IR_INT_NARROW` (error): a value whose range comes from an integer
 //!   type that the target type cannot hold (for example `U64` into `U8`, or
-//!   `I64` into `U64`). Both backends wrap such a value modulo `2^N`. This
-//!   is a warning because tracked Stage 2 sources still use this form.
+//!   `I64` into `U64`). No backend wraps such a value.
 //!
 //! The pass tracks a value range, not only a type. A mask with a
 //! non-negative operand (`x & 255`), a remainder or a quotient by a positive
@@ -23,10 +22,11 @@
 //!
 //! The pass reports only values with an exact type: a parameter, an annotated
 //! `let`, a `const`, a function or `extern fn` result, a `Handle` accessor, a
-//! `let` of literals (`U64` or `I64`, as both backends store it), and fields,
-//! elements, and `?` payloads of these values. A value that the IR type
-//! inference only guesses (a unit enum variant, another method call) is not
-//! checked.
+//! `let` of literals (`U64` or `I64`, as both backends store it), an array,
+//! `if`, `match`, `Some`, `Ok`, `Err`, or enum variant value built from these,
+//! and fields, elements, `match` bindings, and `?` payloads of all of them. A
+//! value or part that the IR type inference only guesses (the `Err` side of
+//! `Ok(x)`, another method call) is not checked.
 
 use super::int_range::{IntVal, bin_val, int_bounds};
 use super::{
@@ -41,10 +41,23 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) enum Binding {
     /// The scope type is a guess of the IR type inference.
     Inexact,
+    /// The declared type, where it differs from the scope type. `Unit` marks a
+    /// part that the IR type inference only guesses.
+    Known(IrTy),
     /// The value range of a `for` variable.
     Range(IntVal),
     /// The value range of a `let` of literals that the function does not change.
     Literal(IntVal),
+}
+
+/// The value of one `if` or `match` arm, or of the whole expression.
+#[derive(Clone, Debug)]
+pub(super) struct ArmValue {
+    pub(super) int: Option<IntVal>,
+    /// The type as `Env::value_ty` gives it.
+    pub(super) known: Option<IrTy>,
+    /// The arm value comes only from literals.
+    pub(super) literal: bool,
 }
 
 /// The scopes of one function body, as `FloatCheck` walks them.
@@ -54,7 +67,7 @@ pub(super) struct Env<'a> {
     pub(super) bindings: &'a [BTreeMap<String, Binding>],
     pub(super) ty_ctx: &'a IrTypeCtx,
     /// The value of each walked `if` and `match`, keyed by its span.
-    pub(super) arm_vals: &'a BTreeMap<SpanKey, IntVal>,
+    pub(super) arm_vals: &'a BTreeMap<SpanKey, ArmValue>,
 }
 
 impl Env<'_> {
@@ -67,12 +80,36 @@ impl Env<'_> {
 
     /// The type of `e` when it comes from a declaration, not from a guess.
     fn exact_ty(&self, e: &Expr) -> Option<IrTy> {
+        self.declared_ty(e).filter(|t| *t != IrTy::Unit)
+    }
+
+    /// `exact_ty`, or the scope type of a value that comes only from literals,
+    /// which both backends store.
+    pub(super) fn value_ty(&self, e: &Expr) -> Option<IrTy> {
+        if self.is_literal_value(e) {
+            Some(infer_ir_expr_ty(e, self.scopes, self.ty_ctx))
+        } else {
+            self.exact_ty(e)
+        }
+    }
+
+    /// `exact_ty` with `Unit` for a guessed part. The match has no catch-all
+    /// arm: a value of an unknown type skips the narrowing check.
+    fn declared_ty(&self, e: &Expr) -> Option<IrTy> {
         match e {
+            Expr::Int(..) | Expr::Loop { .. } => None,
+            Expr::Bool(..) => Some(IrTy::Bool),
+            Expr::Str(..) => Some(IrTy::Str),
             Expr::Ident(name, _) => match self.local(name) {
                 Some((ty, None)) => Some(ty.clone()),
+                Some((_, Some(Binding::Known(ty)))) => Some(ty.clone()),
                 Some((_, Some(Binding::Range(v) | Binding::Literal(v)))) => v.ty.clone(),
                 Some((_, Some(Binding::Inexact))) => None,
-                None => self.ty_ctx.consts_ty.get(name).cloned(),
+                None if name == "None" => Some(IrTy::Option(Box::new(IrTy::Unit))),
+                None => self.ty_ctx.consts_ty.get(name).cloned().or_else(|| {
+                    let en = self.ty_ctx.tagged_variants.get(name)?;
+                    Some(IrTy::Named(en.clone()))
+                }),
             },
             Expr::Field { target, name, .. } => match strip_refs(self.exact_ty(target)?) {
                 IrTy::Named(struct_name) => self
@@ -88,36 +125,98 @@ impl Env<'_> {
                 IrTy::Array(elem, _) => Some(*elem),
                 _ => None,
             },
-            Expr::Call { callee, args, .. } => {
-                if let Some(ret) = self
-                    .ty_ctx
-                    .fn_rets
-                    .get(callee)
-                    .or_else(|| self.ty_ctx.extern_rets.get(callee))
-                {
-                    return Some(ret.clone());
-                }
-                match (crate::backend_common::int_builtin(callee)?, args.as_slice()) {
-                    (IntBuiltin::Wrap(_), [l, r]) => {
-                        let lv = self.int_val(l)?;
-                        let rv = self.int_val(r)?;
-                        match (lv.ty, rv.ty) {
-                            (Some(a), Some(b)) => Some(crate::backend_common::int_join_ty(&a, &b)),
-                            (Some(a), None) | (None, Some(a)) => Some(a),
-                            (None, None) => None,
-                        }
-                    }
-                    (IntBuiltin::AsWrap(t) | IntBuiltin::AsFloat(t), _) => Some(t),
-                    (IntBuiltin::Try(t), _) => Some(IrTy::Option(Box::new(t))),
+            Expr::Call { callee, args, .. } => self.call_ty(callee, args),
+            // Only the `Handle` accessors are methods.
+            Expr::MethodCall {
+                receiver, method, ..
+            } => {
+                let recv = strip_refs(infer_ir_expr_ty(receiver, self.scopes, self.ty_ctx));
+                match method.as_str() {
+                    _ if !matches!(recv, IrTy::Handle(_)) => None,
+                    "index" | "generation" => Some(IrTy::U32),
+                    "is_valid" => Some(IrTy::Bool),
                     _ => None,
                 }
             }
+            // The first element gives the array its type.
+            Expr::ArrayLit(elems, _) => Some(IrTy::Array(
+                Box::new(self.value_ty(elems.first()?)?),
+                elems.len(),
+            )),
+            Expr::ArrayRepeat { value, len, .. } => {
+                Some(IrTy::Array(Box::new(self.value_ty(value)?), *len))
+            }
             Expr::StructLit { name, .. } => Some(IrTy::Named(name.clone())),
+            Expr::Borrow { is_mut, target, .. } => Some(IrTy::Ref {
+                is_mut: *is_mut,
+                inner: Box::new(self.exact_ty(target)?),
+            }),
             Expr::Try(inner, _) => match self.exact_ty(inner)? {
                 IrTy::Result(ok, _) | IrTy::Option(ok) => Some(*ok),
                 _ => None,
             },
+            Expr::Bin {
+                op:
+                    BinOp::Eq
+                    | BinOp::Ne
+                    | BinOp::Lt
+                    | BinOp::Le
+                    | BinOp::Gt
+                    | BinOp::Ge
+                    | BinOp::And
+                    | BinOp::Or,
+                ..
+            } => Some(IrTy::Bool),
+            Expr::Unary { op: UnOp::Not, .. } => Some(IrTy::Bool),
             Expr::Bin { .. } | Expr::Unary { .. } => self.int_val(e)?.ty,
+            Expr::If { .. } | Expr::Match { .. } => {
+                self.arm_vals.get(&span_key(e.span()))?.known.clone()
+            }
+        }
+    }
+
+    fn call_ty(&self, callee: &str, args: &[Expr]) -> Option<IrTy> {
+        match (callee, args) {
+            ("ct_eq", _) => return Some(IrTy::Bool),
+            ("handle_new" | "Handle::new", _) => {
+                return Some(IrTy::Handle(Box::new(IrTy::U64)));
+            }
+            ("Some", [v]) => return Some(IrTy::Option(Box::new(self.value_ty(v)?))),
+            // The other side of `Ok` and `Err` is a guess.
+            ("Ok", [v]) => {
+                let ok = Box::new(self.value_ty(v)?);
+                return Some(IrTy::Result(ok, Box::new(IrTy::Unit)));
+            }
+            ("Err", [v]) => {
+                let err = Box::new(self.value_ty(v)?);
+                return Some(IrTy::Result(Box::new(IrTy::Unit), err));
+            }
+            _ => {}
+        }
+        if let Some(ret) = self
+            .ty_ctx
+            .fn_rets
+            .get(callee)
+            .or_else(|| self.ty_ctx.extern_rets.get(callee))
+        {
+            return Some(ret.clone());
+        }
+        let variant = callee.split_once("::").map_or(callee, |(_, v)| v);
+        if let Some(en) = self.ty_ctx.tagged_variants.get(variant) {
+            return Some(IrTy::Named(en.clone()));
+        }
+        match (crate::backend_common::int_builtin(callee)?, args) {
+            (IntBuiltin::Wrap(_), [l, r]) => {
+                let lv = self.int_val(l)?;
+                let rv = self.int_val(r)?;
+                match (lv.ty, rv.ty) {
+                    (Some(a), Some(b)) => Some(crate::backend_common::int_join_ty(&a, &b)),
+                    (Some(a), None) | (None, Some(a)) => Some(a),
+                    (None, None) => None,
+                }
+            }
+            (IntBuiltin::AsWrap(t) | IntBuiltin::AsFloat(t), _) => Some(t),
+            (IntBuiltin::Try(t), _) => Some(IrTy::Option(Box::new(t))),
             _ => None,
         }
     }
@@ -189,7 +288,9 @@ impl Env<'_> {
             }
             // Each `if` and `match` branch value is checked at its own sink.
             // The whole value matters when an operator or a `let` reads it.
-            Expr::If { .. } | Expr::Match { .. } => self.arm_vals.get(&span_key(e.span())).cloned(),
+            Expr::If { .. } | Expr::Match { .. } => {
+                self.arm_vals.get(&span_key(e.span()))?.int.clone()
+            }
             Expr::Loop { .. }
             | Expr::Bool(..)
             | Expr::Str(..)
@@ -254,13 +355,30 @@ impl Env<'_> {
                 ..range
             }));
         }
-        let exact = if is_ir_int(scope_ty) {
-            self.int_val(value)
-                .is_some_and(|v| v.ty.as_ref() == Some(scope_ty))
-        } else {
-            self.exact_ty(value).is_some()
-        };
+        // The IR can guess an integer for an aggregate, as for `None`.
+        match self.exact_ty(value) {
+            Some(ty) if !is_ir_int(&ty) || !is_ir_int(scope_ty) => {
+                return (ty != *scope_ty).then_some(Binding::Known(ty));
+            }
+            None if !is_ir_int(scope_ty) => return Some(Binding::Inexact),
+            _ => {}
+        }
+        let exact = self
+            .int_val(value)
+            .is_some_and(|v| v.ty.as_ref() == Some(scope_ty));
         (!exact).then_some(Binding::Inexact)
+    }
+
+    /// Whether the arm value `e` comes only from literals, also through an `if`
+    /// or `match` in the arm.
+    pub(super) fn is_literal_arm(&self, e: &Expr) -> bool {
+        match e {
+            Expr::If { .. } | Expr::Match { .. } => self
+                .arm_vals
+                .get(&span_key(e.span()))
+                .is_some_and(|v| v.literal),
+            _ => self.is_literal_value(e),
+        }
     }
 
     /// Whether the value of `e` comes only from integer literals: directly,
@@ -348,10 +466,30 @@ impl Env<'_> {
         })
     }
 
-    /// The fact for a `match` arm binding of `scrutinee`.
-    pub(super) fn arm_binding(&self, scrutinee: &Expr) -> Option<Binding> {
-        (!self.is_literal_value(scrutinee) && self.exact_ty(scrutinee).is_none())
-            .then_some(Binding::Inexact)
+    /// The fact for the binding of a `match` arm of `scrutinee` with the pattern
+    /// `pat`, which has the type `scope_ty` in the arm scope.
+    pub(super) fn arm_binding(
+        &self,
+        scrutinee: &Expr,
+        pat: &str,
+        scope_ty: &IrTy,
+    ) -> Option<Binding> {
+        // A variant declares the type of its payload.
+        if self.is_literal_value(scrutinee) || self.ty_ctx.tagged_variant_payloads.contains_key(pat)
+        {
+            return None;
+        }
+        let payload = match (self.exact_ty(scrutinee).map(strip_refs), pat) {
+            (Some(IrTy::Option(t)), "Some")
+            | (Some(IrTy::Result(t, _)), "Ok")
+            | (Some(IrTy::Result(_, t)), "Err")
+                if *t != IrTy::Unit =>
+            {
+                *t
+            }
+            _ => return Some(Binding::Inexact),
+        };
+        (payload != *scope_ty).then_some(Binding::Known(payload))
     }
 
     /// The narrowing fault when the value of `e` can be out of the range of
@@ -479,8 +617,25 @@ fn literal_exact(e: &Expr) -> Option<i128> {
 pub(super) enum Narrowing {
     /// `IR_INT_RANGE` (error): a literal-derived value is out of range.
     Range(String),
-    /// `IR_INT_NARROW` (warning): a typed value can be out of range.
+    /// `IR_INT_NARROW` (error): a typed value can be out of range.
     Narrow(String),
+}
+
+/// The type of an `if` or `match` whose arm values have the types `a` and `b`.
+/// `Unit` marks a guessed part, so the known side wins. Two integer types join
+/// when `widen` is set. A literal arm takes the type of a typed arm instead.
+pub(super) fn merge_known(a: IrTy, b: IrTy, widen: bool) -> IrTy {
+    let join = |x: Box<IrTy>, y: Box<IrTy>| Box::new(merge_known(*x, *y, widen));
+    match (a, b) {
+        (IrTy::Unit, t) | (t, IrTy::Unit) => t,
+        (IrTy::Option(x), IrTy::Option(y)) => IrTy::Option(join(x, y)),
+        (IrTy::Result(x, e), IrTy::Result(y, f)) => IrTy::Result(join(x, y), join(e, f)),
+        (IrTy::Array(x, n), IrTy::Array(y, _)) => IrTy::Array(join(x, y), n),
+        (a, b) if widen && is_ir_int(&a) && is_ir_int(&b) => {
+            crate::backend_common::int_join_ty(&a, &b)
+        }
+        (a, _) => a,
+    }
 }
 
 fn strip_refs(mut ty: IrTy) -> IrTy {

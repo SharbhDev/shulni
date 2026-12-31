@@ -752,7 +752,7 @@ pub fn buggy_arr_if_i8_add_div(flag: Bool, x: I8, y: U8) -> I64 ! {} {
     1
 }
 
-pub fn arr_const_i8_shift(s: U64) -> U64 ! {} requires s == 16 {
+pub fn arr_const_i8_shift(s: U64) -> I64 ! {} requires s == 16 {
     let arr = [C_I8]
     arr[0] >> s
 }

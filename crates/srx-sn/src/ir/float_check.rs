@@ -37,7 +37,7 @@
 //! Both backends store a `Bool` as the integer 0 or 1, so the implicit
 //! conversion gave no diagnostic.
 
-use super::int_narrow::{Binding, Env, Narrowing, literal_operand};
+use super::int_narrow::{ArmValue, Binding, Env, Narrowing, literal_operand, merge_known};
 use super::int_range::{IntVal, arm_val};
 use super::{
     IrTy, IrTypeCtx, SpanKey, arm_binding_ty, body_changes, for_loop_var, infer_ir_expr_ty,
@@ -58,7 +58,7 @@ pub(super) struct FloatCheck<'a> {
     /// The result type of each `if` and `match`, keyed by its span.
     pub(super) arm_tys: &'a mut BTreeMap<SpanKey, IrTy>,
     /// The value of each `if` and `match`, for the integer narrowing check.
-    pub(super) arm_vals: BTreeMap<SpanKey, IntVal>,
+    pub(super) arm_vals: BTreeMap<SpanKey, ArmValue>,
     pub(super) errs: &'a mut Vec<Diagnostic>,
 }
 
@@ -154,21 +154,42 @@ impl<'a> FloatCheck<'a> {
 
     /// The value of one arm in the current scope. The outer `None` marks an
     /// arm that gives no value, such as one that returns.
-    fn tail_val(&self, tail: &Expr) -> Option<Option<IntVal>> {
-        match self.env().int_val(tail) {
-            Some(value) => Some(Some(value)),
-            None => (!matches!(self.ty(tail), IrTy::Unit)).then_some(None),
-        }
+    fn tail_val(&self, tail: &Expr) -> Option<ArmValue> {
+        let env = self.env();
+        let int = env.int_val(tail);
+        (int.is_some() || !matches!(self.ty(tail), IrTy::Unit)).then(|| ArmValue {
+            int,
+            known: env.value_ty(tail),
+            literal: env.is_literal_arm(tail),
+        })
     }
 
-    fn record_arm_val(&mut self, e: &Expr, arms: impl IntoIterator<Item = Option<Option<IntVal>>>) {
-        let arms: Vec<Option<IntVal>> = arms.into_iter().flatten().collect();
+    fn record_arm_val(&mut self, e: &Expr, arms: impl IntoIterator<Item = Option<ArmValue>>) {
+        let mut arms: Vec<ArmValue> = arms.into_iter().flatten().collect();
         let key = span_key(e.span());
         // `result_ty` recorded the type of this `if` or `match` under `key`.
-        match self.arm_tys.get(&key).and_then(|ty| arm_val(ty, &arms)) {
-            Some(v) => self.arm_vals.insert(key, v),
-            None => self.arm_vals.remove(&key),
-        };
+        let ints: Vec<Option<IntVal>> = arms.iter().map(|a| a.int.clone()).collect();
+        let int = self.arm_tys.get(&key).and_then(|ty| arm_val(ty, &ints));
+        let literal = arms.iter().all(|a| a.literal);
+        // Typed arms first: a literal arm only fills a guessed part.
+        arms.sort_by_key(|a| a.literal);
+        let known = arms
+            .into_iter()
+            .map(|a| Some((a.known?, a.literal)))
+            .collect::<Option<Vec<_>>>()
+            .and_then(|tys| {
+                tys.into_iter()
+                    .reduce(|(a, al), (b, bl)| (merge_known(a, b, al || !bl), al))
+            })
+            .map(|(ty, _)| ty);
+        self.arm_vals.insert(
+            key,
+            ArmValue {
+                int,
+                known,
+                literal,
+            },
+        );
     }
 
     fn push_scope(&mut self, scope: BTreeMap<String, IrTy>, bindings: BTreeMap<String, Binding>) {
@@ -472,7 +493,7 @@ impl<'a> FloatCheck<'a> {
 
     /// Walks a block. The tail expression flows into `tail_ty`.
     /// Returns the value of the tail, as `tail_val` gives it.
-    fn block(&mut self, stmts: &[Stmt], tail_ty: Option<&IrTy>) -> Option<Option<IntVal>> {
+    fn block(&mut self, stmts: &[Stmt], tail_ty: Option<&IrTy>) -> Option<ArmValue> {
         self.push_scope(BTreeMap::new(), BTreeMap::new());
         let tail_idx = stmts.len().checked_sub(1);
         let mut value = None;
@@ -792,19 +813,18 @@ impl<'a> FloatCheck<'a> {
         scrutinee: &Expr,
         arms: &[MatchArm],
         result_ty: Option<&IrTy>,
-    ) -> Vec<Option<Option<IntVal>>> {
+    ) -> Vec<Option<ArmValue>> {
         let scrutinee_ty = self.ty(scrutinee);
-        let arm_fact = self.env().arm_binding(scrutinee);
         let mut values = Vec::with_capacity(arms.len());
         for arm in arms {
             let mut scope = BTreeMap::new();
             let mut facts = BTreeMap::new();
             if let Some(binding) = &arm.binding {
                 let binding_ty = arm_binding_ty(&scrutinee_ty, &arm.pat, self.ty_ctx);
-                scope.insert(binding.clone(), binding_ty);
-                if let Some(fact) = &arm_fact {
-                    facts.insert(binding.clone(), fact.clone());
+                if let Some(fact) = self.env().arm_binding(scrutinee, &arm.pat, &binding_ty) {
+                    facts.insert(binding.clone(), fact);
                 }
+                scope.insert(binding.clone(), binding_ty);
             }
             self.push_scope(scope, facts);
             self.expr(&arm.expr, result_ty);

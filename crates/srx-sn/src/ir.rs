@@ -1813,7 +1813,7 @@ pub(crate) fn lower_and_check_cow(
     let mut ensures_params: BTreeSet<String> = BTreeSet::new();
     let mut fc_scopes: Vec<BTreeMap<String, IrTy>> = vec![BTreeMap::new()];
     let mut fc_bindings: Vec<BTreeMap<String, int_narrow::Binding>> = vec![BTreeMap::new()];
-    let mut fc_arm_vals: BTreeMap<SpanKey, int_range::IntVal> = BTreeMap::new();
+    let mut fc_arm_vals: BTreeMap<SpanKey, int_narrow::ArmValue> = BTreeMap::new();
     let mut nc_scopes: Vec<BTreeSet<&str>> = vec![BTreeSet::new()];
     let mut sig_buf = String::new();
     for idx in 0..fn_count {
