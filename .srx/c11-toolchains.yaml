@@ -10,8 +10,12 @@ targets:
     flags: ["-std=c11", "-pedantic-errors", "-Werror", "-ffp-contract=off"]
     sanitizers: ["undefined", "address", "thread"]
     objdump: "llvm-objdump"
-    ci_receipt: pending
-    reason: "Record the selected Apple Clang binary on macos-15 and macos-15-intel."
+    # Apple Clang 17.0.0: macos-15 ARM64 image 20261215.0602.1.
+    # https://github.com/Tantrh/shulni/actions/runs/52906001534/job/163791837799
+    sha256: "4c458256bcdf913774de1bb4a37768244d3b41f32ad55afb2dfec3432f46f4fe"
+    # macos-15-intel image 20261215.0925.1 reports the same binary digest on X64.
+    # https://github.com/Tantrh/shulni/actions/runs/52847826437/job/163597617071
+    x86_64_clang_sha256: "4c458256bcdf913774de1bb4a37768244d3b41f32ad55afb2dfec3432f46f4fe"
 
   - target: "x86_64-unknown-linux-gnu"
     cc: "clang"
@@ -19,13 +23,14 @@ targets:
     flags: ["-std=c11", "-pedantic-errors", "-Werror", "-ffp-contract=off"]
     sanitizers: ["undefined", "address", "thread", "memory"]
     objdump: "objdump"
-    ci_receipt: pending
-    reason: "Confirm the Ubuntu 26.04 compiler binaries with the ubuntu-latest receipt."
-    # Unconfirmed x86_64 archive digests. clang++ resolves to the same LLVM binary.
-    clang_candidate_sha256: "412bbe8c60571a1eb06f48fde89635033621caeb01a9b4ee76d46711bae8e932"
-    gcc_candidate_sha256: "b5f1b773a7c733738352000c92a077dc5852a1a2fc6d836b1e411be1e9ec5f88"
-    gcc_14_candidate_sha256: "99ad017f50ef4d7f0a1e8286edf79b23af3c8fc8233fd5706e47f108c794bdea"
-    gpp_14_candidate_sha256: "97095a6c20919e1e8634b0e434190741453a8a80c029c7441414645154fc9661"
+    # ubuntu-latest X64 image 20261214.36.1.
+    # https://github.com/Tantrh/shulni/actions/runs/52847826437/job/163597617502
+    # Clang and Clang++ 21.1.8 share a digest. GCC is 15.2.0. GCC/G++ 14 are 14.3.0.
+    sha256: "78e9dd2ccc9e88859b3a29109a44bfab00e3d6cb70f00f3daae063eed3d05251"
+    clangpp_sha256: "78e9dd2ccc9e88859b3a29109a44bfab00e3d6cb70f00f3daae063eed3d05251"
+    gcc_sha256: "864711037b900acdb7a449cf48d912cefa935b527fb60c767ccb956779e66136"
+    gcc_14_sha256: "dd8bd1d7a883bc24dd1838e894ee86f6f4cc9c56f4740b5768a1a4ab43f31fd7"
+    gpp_14_sha256: "924fead087cf4879d5f187f05d8d90e8e81097c22113538090d2720a387c0614"
 
   - target: "aarch64-unknown-linux-gnu"
     cc: "gcc"
@@ -34,7 +39,7 @@ targets:
     sanitizers: ["undefined", "address", "thread"]
     objdump: "objdump"
     pinned: false
-    reason: "CI does not run an AArch64 Linux job."
+    reason: "The AArch64 Linux release job does not publish a GCC identity receipt."
 
   - target: "x86_64-pc-windows-msvc"
     cc: "cl"
@@ -42,8 +47,9 @@ targets:
     flags: ["/std:c11", "/W4", "/WX", "/permissive-", "/fp:strict"]
     sanitizers: []
     objdump: "dumpbin"
-    ci_receipt: pending
-    reason: "Record cl.exe from the developer command prompt on windows-latest."
+    # MSVC 19.52.37032.0: windows-latest X64 image 20261213.340.1.
+    # https://github.com/Tantrh/shulni/actions/runs/52847826437/job/163597617575
+    sha256: "d8c46a127d398eba987caecda686ec54f8563774535d364a784aaffac7daadee"
 
   - target: "thumbv8m.main-none-eabi"
     cc: "arm-none-eabi-gcc"
