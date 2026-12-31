@@ -178,6 +178,10 @@ mod tests {
             "dir./sn.assets.toml",
             "dir/sn.assets.toml.",
             "dir /sn.assets.toml",
+            r"dir\CON.toml",
+            r"dir\out.\sn.assets.toml",
+            r"dir\sub \sn.assets.toml",
+            r"dir\sn.assets.toml:ads",
         ] {
             assert!(
                 parse_args(&[OsString::from(bad_path)]).is_err(),
