@@ -2617,7 +2617,10 @@ pub fn driver(p: &Config, flag: Bool) -> U32 ! {Io} {
         (
             "params",
             Json::obj([
-                ("rootUri", Json::s(format!("file://{}", pkg_dir.display()))),
+                (
+                    "rootUri",
+                    Json::s(sn_lsp::workspace::path_to_file_uri(&pkg_dir)),
+                ),
                 ("capabilities", Json::obj([])),
             ]),
         ),
@@ -3002,7 +3005,10 @@ impl H for SafeHash {
         (
             "params",
             Json::obj([
-                ("rootUri", Json::s(format!("file://{}", pkg_dir.display()))),
+                (
+                    "rootUri",
+                    Json::s(sn_lsp::workspace::path_to_file_uri(&pkg_dir)),
+                ),
                 ("capabilities", Json::obj([])),
             ]),
         ),
@@ -3240,7 +3246,10 @@ impl Hasher for Alt {
         (
             "params",
             Json::obj([
-                ("rootUri", Json::s(format!("file://{}", pkg_dir.display()))),
+                (
+                    "rootUri",
+                    Json::s(sn_lsp::workspace::path_to_file_uri(&pkg_dir)),
+                ),
                 ("capabilities", Json::obj([])),
             ]),
         ),
@@ -3424,7 +3433,10 @@ pub fn second(val: U32) -> U32 ! {} {
         (
             "params",
             Json::obj([
-                ("rootUri", Json::s(format!("file://{}", pkg_dir.display()))),
+                (
+                    "rootUri",
+                    Json::s(sn_lsp::workspace::path_to_file_uri(&pkg_dir)),
+                ),
                 ("capabilities", Json::obj([])),
             ]),
         ),
@@ -3504,7 +3516,9 @@ pub fn second(val: U32) -> U32 ! {} {
                 Json::Array(vec![Json::obj([
                     (
                         "uri",
-                        Json::s(format!("file://{}/README.md", pkg_dir.display())),
+                        Json::s(sn_lsp::workspace::path_to_file_uri(
+                            &pkg_dir.join("README.md"),
+                        )),
                     ),
                     ("type", Json::Number(2)),
                 ])]),
@@ -5775,8 +5789,9 @@ fn temp_test_dir(label: &str) -> std::path::PathBuf {
 fn inlay_hint_code_lens_and_document_link_resolve_end_to_end() -> Result<(), String> {
     let dir = temp_test_dir("resolve-providers");
     let pkg_dir = dir.join("pkg");
+    let _ = fs::create_dir_all(pkg_dir.join("src"));
+    let pkg_dir = fs::canonicalize(&pkg_dir).unwrap_or(pkg_dir);
     let src_dir = pkg_dir.join("src");
-    let _ = fs::create_dir_all(&src_dir);
     let _ = fs::write(
         pkg_dir.join("sn.toml"),
         "[package]\nname = \"resolve-demo\"\nversion = \"0.1.0\"\n",
@@ -5811,9 +5826,9 @@ pub fn invoke(v: U32) -> U32 ! {} {
 ";
     let _ = fs::write(&math_path, math_src);
     let _ = fs::write(&main_path, main_src);
-    let math_uri = format!("file://{}", math_path.display());
-    let main_uri = format!("file://{}", main_path.display());
-    let caller_uri = format!("file://{}", caller_path.display());
+    let math_uri = sn_lsp::workspace::path_to_file_uri(&math_path);
+    let main_uri = sn_lsp::workspace::path_to_file_uri(&main_path);
+    let caller_uri = sn_lsp::workspace::path_to_file_uri(&caller_path);
 
     let mut server = LspServer::new(TargetProfile::HostOsSlab);
     server.handle_message(&json::to_json_string(&Json::obj([
@@ -5823,7 +5838,10 @@ pub fn invoke(v: U32) -> U32 ! {} {
         (
             "params",
             Json::obj([
-                ("rootUri", Json::s(format!("file://{}", pkg_dir.display()))),
+                (
+                    "rootUri",
+                    Json::s(sn_lsp::workspace::path_to_file_uri(&pkg_dir)),
+                ),
                 ("capabilities", Json::obj([])),
             ]),
         ),
@@ -6023,8 +6041,9 @@ pub fn invoke(v: U32) -> U32 ! {} {
 fn workspace_file_operations_sync_open_docs_and_diagnostics() -> Result<(), String> {
     let dir = temp_test_dir("file-ops");
     let pkg_dir = dir.join("pkg");
+    let _ = fs::create_dir_all(pkg_dir.join("src"));
+    let pkg_dir = fs::canonicalize(&pkg_dir).unwrap_or(pkg_dir);
     let src_dir = pkg_dir.join("src");
-    let _ = fs::create_dir_all(&src_dir);
     let _ = fs::write(
         pkg_dir.join("sn.toml"),
         "[package]\nname = \"fileops_demo\"\nversion = \"0.1.0\"\nentry = \"src/main.sn\"\n",
@@ -6036,9 +6055,9 @@ fn workspace_file_operations_sync_open_docs_and_diagnostics() -> Result<(), Stri
     let main_src = "use helper::double\npub fn run(x: U32) -> U32 ! {} { double(x) }\n";
     let _ = fs::write(&main_path, main_src);
 
-    let lib_uri = format!("file://{}", lib_path.display());
-    let moved_uri = format!("file://{}", moved_path.display());
-    let main_uri = format!("file://{}", main_path.display());
+    let lib_uri = sn_lsp::workspace::path_to_file_uri(&lib_path);
+    let moved_uri = sn_lsp::workspace::path_to_file_uri(&moved_path);
+    let main_uri = sn_lsp::workspace::path_to_file_uri(&main_path);
 
     let mut server = LspServer::new(TargetProfile::HostOsSlab);
     server.handle_message(&json::to_json_string(&Json::obj([
@@ -6048,7 +6067,10 @@ fn workspace_file_operations_sync_open_docs_and_diagnostics() -> Result<(), Stri
         (
             "params",
             Json::obj([
-                ("rootUri", Json::s(format!("file://{}", pkg_dir.display()))),
+                (
+                    "rootUri",
+                    Json::s(sn_lsp::workspace::path_to_file_uri(&pkg_dir)),
+                ),
                 ("capabilities", Json::obj([])),
             ]),
         ),
@@ -6415,8 +6437,9 @@ fn will_rename_files_updates_imports_and_moniker_identifies_exports_and_imports(
 -> Result<(), String> {
     let dir = temp_test_dir("will-rename-moniker");
     let pkg_dir = dir.join("pkg");
+    let _ = fs::create_dir_all(pkg_dir.join("src"));
+    let pkg_dir = fs::canonicalize(&pkg_dir).unwrap_or(pkg_dir);
     let src_dir = pkg_dir.join("src");
-    let _ = fs::create_dir_all(&src_dir);
     let _ = fs::write(
         pkg_dir.join("sn.toml"),
         "[package]\nname = \"moniker_demo\"\nversion = \"0.1.0\"\nentry = \"src/main.sn\"\n",
@@ -6442,9 +6465,9 @@ pub fn run(x: U32) -> U32 ! {} {
 ";
     let _ = fs::write(&helper_path, helper_src);
     let _ = fs::write(&main_path, main_src);
-    let helper_uri = format!("file://{}", helper_path.display());
-    let math_uri = format!("file://{}", math_path.display());
-    let main_uri = format!("file://{}", main_path.display());
+    let helper_uri = sn_lsp::workspace::path_to_file_uri(&helper_path);
+    let math_uri = sn_lsp::workspace::path_to_file_uri(&math_path);
+    let main_uri = sn_lsp::workspace::path_to_file_uri(&main_path);
 
     let mut server = LspServer::new(TargetProfile::HostOsSlab);
     server.handle_message(&json::to_json_string(&Json::obj([
@@ -6454,7 +6477,10 @@ pub fn run(x: U32) -> U32 ! {} {
         (
             "params",
             Json::obj([
-                ("rootUri", Json::s(format!("file://{}", pkg_dir.display()))),
+                (
+                    "rootUri",
+                    Json::s(sn_lsp::workspace::path_to_file_uri(&pkg_dir)),
+                ),
                 ("capabilities", Json::obj([])),
             ]),
         ),
