@@ -361,10 +361,11 @@ jobs:
       SRX_SN_CC: ${{ matrix.cc }}
       SRX_SN_C_STD: c11
       SRX_SN_TEST_SANITIZER: ${{ matrix.profile }}
-      ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
-      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
-      MSAN_OPTIONS: halt_on_error=1
-      TSAN_OPTIONS: halt_on_error=1
+      # Keep sanitizer failures distinct from an expected fixture rejection.
+      ASAN_OPTIONS: halt_on_error=1:exitcode=99:detect_leaks=1
+      UBSAN_OPTIONS: halt_on_error=1:exitcode=99:print_stacktrace=1
+      MSAN_OPTIONS: halt_on_error=1:exitcode=99
+      TSAN_OPTIONS: halt_on_error=1:exitcode=99
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -394,14 +395,16 @@ jobs:
 
             cargo test --release -p srx-sn --test conformance \
               rp2350_emitted_probe_uses_spsc_across_threads -- --ignored --exact --nocapture
+            # The Pi Zero driver needs POSIX pipes and fork. This is not a hardware run.
+            cargo test --release -p srx-sn --test conformance \
+              pi_zero_echo_probe_executes_host_smoke -- --ignored --exact --nocapture
+            cargo test --release -p srx-sn --test conformance \
+              -- phase3_probes_link_and_execute wave1_ wave3_runtime_ wave4_stage2_ --nocapture
+            cargo test --release -p srx-sn --test selfhost_stage2 \
+              selfhost_stage2_pure_sn_compiler_tier1_c11_exec_and_tier2_wasm_parity -- --exact --nocapture
             if [[ "$SRX_SN_TEST_SANITIZER" == tsan ]]; then
               cargo test --release -p srx-sn --test conformance \
                 v02_sn_stdlib_packages_verify_locks_mcu_profile_and_execute_under_ubsan -- --exact --nocapture
-            else
-              cargo test --release -p srx-sn --test conformance \
-                -- phase3_probes_link_and_execute wave1_ wave3_runtime_ wave4_stage2_ --nocapture
-              cargo test --release -p srx-sn --test selfhost_stage2 \
-                selfhost_stage2_pure_sn_compiler_tier1_c11_exec_and_tier2_wasm_parity -- --exact --nocapture
             fi
           } 2>&1 | tee target/sanitizer-receipts/harnesses.txt
 

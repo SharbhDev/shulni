@@ -1061,6 +1061,29 @@ int main(void) {
 }
 
 #[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[ignore = "runs the full 10-second POSIX smoke probe; sanitizer CI runs it explicitly"]
+fn pi_zero_echo_probe_executes_host_smoke() -> Result<(), String> {
+    let run = compile_link_and_run_c11(
+        "echo",
+        include_str!("../../../probes/pizero/echo.sn"),
+        include_str!("../../../probes/pizero/driver.c"),
+    )?;
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && run.stderr.is_empty(),
+        "Pi Zero host smoke failed ({:?}): stdout={stdout} stderr={}",
+        run.status.code(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    for expected in ["mode=host_smoke", "samples=300", "status=SMOKE"] {
+        assert!(stdout.lines().any(|line| line == expected), "{stdout}");
+    }
+    print!("{stdout}");
+    Ok(())
+}
+
+#[test]
 fn phase3_probes_link_and_execute_with_mock_externs_under_ubsan() -> Result<(), String> {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let tc = C11Toolchain::detect();
@@ -2053,13 +2076,16 @@ pub fn all_ops(a: U64, b: U64) -> U64 ! {} {
             .arg(&p)
             .output()
             .map_err(|e| format!("stage2a --lex {name}: {e}"))?;
-        assert!(
-            !out.status.success(),
-            "stage2a accepted invalid radix literal in {name}"
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "stage2a did not reject the invalid radix literal in {name}: {}",
+            String::from_utf8_lossy(&out.stderr)
         );
     }
 
-    // Bootstrap Stage 2a -> 2b -> 2c and assert bit-identical C, H, and object outputs.
+    // Stage 2a runs with the selected sanitizer. Stage 2b and 2c use plain
+    // objects for the independent G8 fixed-point comparison.
     let emit_b = Command::new(&s2a_bin)
         .arg("--bootstrap-emit")
         .arg(&lexer_sn)
@@ -2806,9 +2832,11 @@ fn wave4_stage2_checker_sn_checks_emits_matches_abi_and_runs_under_ubsan() -> Re
             .arg(&neg_path)
             .output()
             .map_err(|e| format!("run stage2_checker {name}: {e}"))?;
-        assert!(
-            !neg_out.status.success(),
-            "stage2_checker accepted negative fixture '{name}'"
+        assert_eq!(
+            neg_out.status.code(),
+            Some(1),
+            "stage2_checker did not reject {name}: {}",
+            String::from_utf8_lossy(&neg_out.stderr)
         );
     }
 
@@ -2938,9 +2966,11 @@ fn wave4_stage2_emitter_sn_checks_emits_matches_abi_and_verifies_headers_under_u
             .arg(&neg_path)
             .output()
             .map_err(|e| format!("run stage2_emitter {name}: {e}"))?;
-        assert!(
-            !neg_out.status.success(),
-            "stage2_emitter accepted negative fixture '{name}'"
+        assert_eq!(
+            neg_out.status.code(),
+            Some(1),
+            "stage2_emitter did not reject {name}: {}",
+            String::from_utf8_lossy(&neg_out.stderr)
         );
     }
 
