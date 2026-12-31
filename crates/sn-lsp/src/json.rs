@@ -6,6 +6,19 @@ use std::fmt::Write as _;
 const MAX_JSON_DEPTH: usize = 128;
 const MAX_JSON_INPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_JSON_NODES: usize = 500_000;
+const MAX_JSON_ERR_TOKEN_BYTES: usize = 128;
+
+fn sanitize_err_token(raw: &str) -> String {
+    let scrubbed = crate::scrub::scrub_and_strip_terminal_escapes(raw);
+    if scrubbed.len() <= MAX_JSON_ERR_TOKEN_BYTES {
+        return scrubbed;
+    }
+    let mut end = MAX_JSON_ERR_TOKEN_BYTES;
+    while end > 0 && !scrubbed.is_char_boundary(end) {
+        end -= 1;
+    }
+    scrubbed[..end].to_owned()
+}
 
 /// Owned JSON value tree with deterministic sorted object keys.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -294,17 +307,20 @@ impl<'a> Parser<'a> {
             let full = std::str::from_utf8(full_slice).map_err(|_| "Invalid UTF-8 in float.")?;
             let parsed = full
                 .parse::<f64>()
-                .map_err(|_| format!("Invalid JSON number '{full}'."))?;
+                .map_err(|_| format!("Invalid JSON number '{}'.", sanitize_err_token(full)))?;
             if !parsed.is_finite()
                 || parsed < i64::MIN as f64
                 || parsed >= 9_223_372_036_854_775_808.0
             {
-                return Err(format!("JSON number out of i64 range: '{full}'."));
+                return Err(format!(
+                    "JSON number out of i64 range: '{}'.",
+                    sanitize_err_token(full)
+                ));
             }
             Ok(parsed as i64)
         } else {
             text.parse::<i64>()
-                .map_err(|_| format!("Integer out of i64 range: '{text}'."))
+                .map_err(|_| format!("Integer out of i64 range: '{}'.", sanitize_err_token(text)))
         }
     }
 
@@ -442,7 +458,10 @@ impl<'a> Parser<'a> {
             }
             let val = self.parse_value(depth)?;
             if map.contains_key(&key) {
-                return Err(format!("Duplicate JSON object key '{key}'."));
+                return Err(format!(
+                    "Duplicate JSON object key '{}'.",
+                    sanitize_err_token(&key)
+                ));
             }
             map.insert(key, val);
             self.skip_ws();
@@ -526,5 +545,32 @@ mod tests {
             "normal Unicode should stay unescaped: {serialized}"
         );
         assert_eq!(parse_json(&serialized).ok(), Some(Json::s(raw)));
+    }
+
+    #[test]
+    fn duplicate_key_and_number_errors_scrub_secrets_and_bound_reflection() {
+        let k = r"\u001b[31mSRX-SECRET:json_dup_canary";
+        let secret_dup = format!(r#"{{"{k}":1,"{k}":2}}"#);
+        let err = parse_json(&secret_dup).err().unwrap_or_default();
+        assert!(err.contains("[REDACTED:K-INV-12]"), "unexpected: {err}");
+        assert!(!err.contains("json_dup_canary"), "leaked secret: {err}");
+        assert!(!err.contains('\x1b'), "leaked escape: {err:?}");
+
+        let long_key = "k".repeat(512);
+        let long_dup = format!(r#"{{"{long_key}":1,"{long_key}":2}}"#);
+        let long_err = parse_json(&long_dup).err().unwrap_or_default();
+        assert!(
+            long_err.len() <= MAX_JSON_ERR_TOKEN_BYTES + 64,
+            "error too long: {}",
+            long_err.len()
+        );
+
+        let huge_int = "9".repeat(512);
+        let int_err = parse_json(&huge_int).err().unwrap_or_default();
+        assert!(
+            int_err.len() <= MAX_JSON_ERR_TOKEN_BYTES + 64,
+            "number error too long: {}",
+            int_err.len()
+        );
     }
 }
