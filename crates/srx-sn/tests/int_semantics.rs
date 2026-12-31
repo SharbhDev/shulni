@@ -1787,3 +1787,109 @@ fn a_for_variable_that_does_not_fit_its_use_is_rejected() {
         assert!(codes(&src).is_empty(), "{src}: {:?}", codes(&src));
     }
 }
+
+/// Regression test for #84: signed bitwise and shift operations follow Rule A
+/// (`specs/sn.md`, Integer Semantics, Bit operation width) on both C11 and WASM.
+#[test]
+fn signed_bitwise_and_shift_repro_matches_rule_a_on_c11_and_wasm() -> Result<(), String> {
+    let src = "\
+pub fn or0_div2(x: I64) -> I64 ! {} {
+    (x | 0) / 2
+}
+pub fn or0_div2_let(x: I64) -> I64 ! {} {
+    let y: I64 = x | 0
+    y / 2
+}
+pub fn and_neg(x: I64) -> Bool ! {} {
+    (x & x) < 0
+}
+pub fn not_neg(x: I64) -> Bool ! {} {
+    (~x) < 0
+}
+pub fn sign_bit(x: I64) -> I64 ! {} {
+    x >> 63
+}
+pub fn half_i8(x: I8) -> I64 ! {} {
+    x >> 1
+}
+";
+    let stem = "signed_bitops_84";
+    let ir = check_source(&format!("{stem}.sn"), src).map_err(|e| format!("{e:?}"))?;
+    let tmp =
+        Tmp(std::env::temp_dir().join(format!("shulni-int-sem-{stem}-{}", std::process::id())));
+    let out_dir = tmp.0.join("out");
+    let abi_dir = tmp.0.join("abi");
+
+    let c_art = c11::emit_c11_with_options(&ir, stem, C11Options::default())
+        .map_err(|e| format!("{e:?}"))?;
+    c11::write_artifacts(&c_art, &out_dir, &abi_dir, stem)?;
+    let drv = "\
+#include <stdio.h>
+#include \"signed_bitops_84.h\"
+int main(void) {
+    if (sn_or0_div2(-8LL) != -4LL) return 1;
+    if (sn_or0_div2_let(-8LL) != -4LL) return 2;
+    if (sn_and_neg(-1LL) != 1u) return 3;
+    if (sn_and_neg(1LL) != 0u) return 4;
+    if (sn_not_neg(0LL) != 1u) return 5;
+    if (sn_not_neg(-1LL) != 0u) return 6;
+    if (sn_sign_bit(-5LL) != -1LL) return 7;
+    if (sn_sign_bit(5LL) != 0LL) return 8;
+    if (sn_half_i8(-2) != -1LL) return 9;
+    if (sn_half_i8(-3) != -2LL) return 10;
+    if (sn_half_i8(5) != 2LL) return 11;
+    return 0;
+}
+";
+    let drv_path = out_dir.join("driver.c");
+    fs::write(&drv_path, drv).map_err(|e| e.to_string())?;
+    let c_path = out_dir.join(format!("{stem}.c"));
+    if let Some(bin) = run_c(&out_dir, &abi_dir, &[&c_path, &drv_path])? {
+        let out = Command::new(&bin).output().map_err(|e| e.to_string())?;
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && !stderr.contains("runtime error"),
+            "C11 {stem} failed ({:?}): {stderr}",
+            out.status.code()
+        );
+    }
+
+    if !has_node() {
+        return Ok(());
+    }
+    let w_art = wasm::emit_wasm_with_options(&ir, stem, WasmOptions::default())
+        .map_err(|e| format!("{e:?}"))?;
+    wasm::write_wasm_artifacts(&w_art, &out_dir, stem)?;
+    let wasm_path = out_dir.join(format!("{stem}.wasm"));
+    let js = format!(
+        "const fs = require('fs');\n\
+         const e = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync('{}'))).exports;\n\
+         const checks = [\n\
+           ['or0_div2(-8)', e.or0_div2(-8n), -4n],\n\
+           ['or0_div2_let(-8)', e.or0_div2_let(-8n), -4n],\n\
+           ['and_neg(-1)', e.and_neg(-1n), 1],\n\
+           ['and_neg(1)', e.and_neg(1n), 0],\n\
+           ['not_neg(0)', e.not_neg(0n), 1],\n\
+           ['not_neg(-1)', e.not_neg(-1n), 0],\n\
+           ['sign_bit(-5)', e.sign_bit(-5n), -1n],\n\
+           ['sign_bit(5)', e.sign_bit(5n), 0n],\n\
+           ['half_i8(-2)', e.half_i8(-2), -1n],\n\
+           ['half_i8(-3)', e.half_i8(-3), -2n],\n\
+           ['half_i8(5)', e.half_i8(5), 2n],\n\
+         ];\n\
+         for (const [name, got, want] of checks) {{\n\
+           if (got !== want) throw new Error(name + ': got ' + got + ', want ' + want);\n\
+         }}\n",
+        wasm_path.to_string_lossy().replace('\\', "/")
+    );
+    let w_out = Command::new("node")
+        .args(["-e", &js])
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        w_out.status.success(),
+        "WASM {stem} failed: {}",
+        String::from_utf8_lossy(&w_out.stderr)
+    );
+    Ok(())
+}
