@@ -676,6 +676,20 @@ jobs:
           gcc -std=c11 -Wall -Wextra -pedantic-errors -Werror -ffp-contract=off \
             "${OUT}/native_pkg_gcc/srx_sn_compiler.c" "${OUT}/pkg_harness.c" -o "${OUT}/native_pkg_exec"
           "${OUT}/native_pkg_exec"
+          rm -rf "${OUT}/lock_test"
+          mkdir -p "${OUT}/lock_test/compiler" "${OUT}/lock_test/stdlib"
+          cp -r compiler/srx-sn "${OUT}/lock_test/compiler/srx-sn"
+          cp -r stdlib/sn-base "${OUT}/lock_test/stdlib/sn-base"
+          rm -f "${OUT}/lock_test/compiler/srx-sn/sn.lock"
+          "${OUT}/stage2b_gcc" pkg-lock "${OUT}/lock_test/compiler/srx-sn/sn.toml"
+          cmp -s "${OUT}/lock_test/compiler/srx-sn/sn.lock" compiler/srx-sn/sn.lock
+          "${OUT}/stage2b_gcc" pkg-check --profile host --locked "${OUT}/lock_test/compiler/srx-sn/sn.toml"
+          printf ' ' >> "${OUT}/lock_test/stdlib/sn-base/src/math.sn"
+          set +e
+          "${OUT}/stage2b_gcc" pkg-check --profile host --locked "${OUT}/lock_test/compiler/srx-sn/sn.toml" >/dev/null 2>&1
+          LOCK_DRIFT_RC=$?
+          set -e
+          [[ "${LOCK_DRIFT_RC}" -eq 7 ]]
           set +e
           SRX_SN_BACKEND=rust "${OUT}/stage2b_gcc" --version >/dev/null 2>&1 # adr-0009-rollback-test
           RETIRED_RC=$?
