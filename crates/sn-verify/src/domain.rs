@@ -1029,6 +1029,19 @@ impl RelEnv {
                             Some(signed) => {
                                 let (li_c, _) = wrap_interval_64(li, signed);
                                 let (ri_c, _) = wrap_interval_64(ri, signed);
+                                if ri_c == Interval::singleton(0) {
+                                    op_traps = true;
+                                } else if signed && ri_c == Interval::singleton(-1) {
+                                    let min_val = self
+                                        .expr_int_ty(expr, consts)
+                                        .and_then(|t| Interval::from_ir_ty(&t))
+                                        .map_or(i128::from(i64::MIN), |iv| iv.lo);
+                                    if li_c == Interval::singleton(min_val)
+                                        || li_c == Interval::singleton(i128::from(i64::MIN))
+                                    {
+                                        op_traps = true;
+                                    }
+                                }
                                 if matches!(op, BinOp::Div) {
                                     let q = li_c.iv_div(ri_c);
                                     if signed
@@ -1046,7 +1059,7 @@ impl RelEnv {
                                                 )
                                             });
                                         let (clipped, trapped) = clip_trapping_interval(q, ty_iv);
-                                        op_traps = trapped;
+                                        op_traps |= trapped;
                                         clipped
                                     } else if signed
                                         && li_c.contains(i128::from(i64::MIN))
@@ -1061,6 +1074,9 @@ impl RelEnv {
                                 }
                             }
                             None => {
+                                if ri == Interval::singleton(0) {
+                                    op_traps = true;
+                                }
                                 if li.lo >= 0
                                     && li.hi <= i128::from(i64::MAX)
                                     && ri.lo >= 0
@@ -1083,11 +1099,37 @@ impl RelEnv {
                         self.fit_bits(li_u.iv_bitand(ri_u), expr, consts)
                     }
                     BinOp::Shl => {
+                        let lhs_width = self.expr_int_ty(lhs, consts).and_then(|t| match t {
+                            IrTy::U8 | IrTy::I8 => Some(8_i128),
+                            IrTy::U16 | IrTy::I16 => Some(16),
+                            IrTy::U32 | IrTy::I32 => Some(32),
+                            IrTy::U64 | IrTy::I64 => Some(64),
+                            _ => None,
+                        });
+                        if let Some(width) = lhs_width
+                            && !ri.is_empty()
+                            && (ri.hi < 0 || ri.lo >= width)
+                        {
+                            op_traps = true;
+                        }
                         let (li_u, _) = wrap_interval_64(li, false);
                         let raw = wrap_interval_64(li_u.iv_shl(ri), false).0;
                         self.fit_bits(raw, expr, consts)
                     }
                     BinOp::Shr => {
+                        let lhs_width = self.expr_int_ty(lhs, consts).and_then(|t| match t {
+                            IrTy::U8 | IrTy::I8 => Some(8_i128),
+                            IrTy::U16 | IrTy::I16 => Some(16),
+                            IrTy::U32 | IrTy::I32 => Some(32),
+                            IrTy::U64 | IrTy::I64 => Some(64),
+                            _ => None,
+                        });
+                        if let Some(width) = lhs_width
+                            && !ri.is_empty()
+                            && (ri.hi < 0 || ri.lo >= width)
+                        {
+                            op_traps = true;
+                        }
                         // A signed left operand shifts arithmetically.
                         match self.expr_int_ty(expr, consts) {
                             Some(ty) if is_signed_int_ir_ty(&ty) => {

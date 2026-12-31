@@ -559,7 +559,7 @@ pub fn bug_if_nested_let_mixed_div(c: Bool, d: Bool, a: U8) -> U64 ! {} {
         (
             "bug_if_let_u8_div_shift",
             ObligationKind::ShiftRange,
-            Some("(declare-const s__v0 (_ BitVec 8))"),
+            Some("(declare-const s__v1 (_ BitVec 8))"),
         ),
         (
             "safe_if_let_u8_div_shift_v2",
@@ -1024,6 +1024,56 @@ pub fn multi(x: U8) -> U8 ! {} ensures (x + 1) >= 1 ensures (x & 255) < 255 {
             && !multi[1].script.contains("(assert (not (and "),
         "clause 2 must not inherit clause 1 trap guards:\n{}",
         multi[1].script
+    );
+    Ok(())
+}
+
+#[test]
+fn smt2_div_rem_and_shift_emit_trap_guards_in_ensures_and_requires() -> Result<(), String> {
+    let src = "\
+pub fn bad_div_ens(x: U8, y: U8) -> U8 ! {} ensures ((x / y) == 255) || (y != 0) {
+    0
+}
+
+pub fn bad_shl_ens(x: U8, s: U8) -> U8 ! {} ensures ((x << s) == 0) || (s < 8) {
+    0
+}
+";
+    let report = emit_source_smt2("div_shift_guards.sn", src, TargetProfile::default(), false)
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    let div_obl = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "bad_div_ens" && o.kind == ObligationKind::Ensures)
+        .ok_or("missing bad_div_ens Ensures")?;
+    assert_valid_smt2(&div_obl.script);
+    assert!(
+        div_obl.script.contains("(assert (not (and ") && div_obl.script.contains("(distinct "),
+        "bad_div_ens must conjoin divisor guard inside (not (and ...)):\n{}",
+        div_obl.script
+    );
+    assert!(
+        !div_obl.script.contains("; No-overflow trap guards"),
+        "bad_div_ens must not emit ensures trap guard as body guard:\n{}",
+        div_obl.script
+    );
+
+    let shl_obl = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "bad_shl_ens" && o.kind == ObligationKind::Ensures)
+        .ok_or("missing bad_shl_ens Ensures")?;
+    assert_valid_smt2(&shl_obl.script);
+    assert!(
+        shl_obl.script.contains("(assert (not (and ") && shl_obl.script.contains("(bvult "),
+        "bad_shl_ens must conjoin shift-range guard inside (not (and ...)):\n{}",
+        shl_obl.script
+    );
+    assert!(
+        !shl_obl.script.contains("; No-overflow trap guards"),
+        "bad_shl_ens must not emit ensures trap guard as body guard:\n{}",
+        shl_obl.script
     );
     Ok(())
 }

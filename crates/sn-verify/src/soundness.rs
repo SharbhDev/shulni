@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BATCH_SIZE: usize = 500;
-const CASE_KIND_COUNT: usize = 158;
+const CASE_KIND_COUNT: usize = 160;
 
 const PRELUDE_FN_COUNT: usize = 29;
 const PRELUDE: &str = "\
@@ -542,6 +542,8 @@ enum CaseKind {
     BuggyEnsuresOverflowAdd,
     BuggyEnsuresMultiClauseOverflowLeak,
     SafeEnsuresGuardedAdd,
+    BuggyV2RequiresDivZeroVacuous,
+    BuggyV2RequiresShiftOobVacuous,
 }
 
 impl CaseKind {
@@ -600,6 +602,8 @@ impl CaseKind {
                 | Self::BuggyTryErrEnsuresViolation
                 | Self::BuggyV1VacuousRequiresDiv
                 | Self::BuggyV2BitwiseVacuousRequiresDiv
+                | Self::BuggyV2RequiresDivZeroVacuous
+                | Self::BuggyV2RequiresShiftOobVacuous
                 | Self::BuggySignedShlU64EqDiv
                 | Self::BuggySignedShrArithmeticBranchDiv
                 | Self::BuggyCondMutContradictionDiv
@@ -1468,7 +1472,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::BuggyV2BitwiseVacuousRequiresDiv,
             ),
         },
-        _ => match (idx / 16) % 38 {
+        _ => match (idx / 16) % 40 {
             0 => (
                 format!(
                     "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i <= {arr_len} {{\n    let a: [U64; {arr_len}] = [0; {arr_len}]\n    a[i]\n}}\n"
@@ -1691,6 +1695,18 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::SafeEnsuresGuardedAdd,
             ),
+            37 => (
+                format!(
+                    "pub fn {fn_name}(x: U8, y: U8) -> U8 ! {{}} requires (x & 255) == 1 requires (x / y) == 255 ensures result == 1 {{\n    if y == 0 {{\n        return 1\n    }}\n    0\n}}\n"
+                ),
+                CaseKind::BuggyV2RequiresDivZeroVacuous,
+            ),
+            38 => (
+                format!(
+                    "pub fn {fn_name}(x: U8, s: U8) -> U8 ! {{}} requires (s & 255) == 8 requires (x << s) == 0 ensures result == 0 {{\n    0\n}}\n"
+                ),
+                CaseKind::BuggyV2RequiresShiftOobVacuous,
+            ),
             _ => (
                 format!(
                     "pub fn {fn_name}(a: U8) -> U64 ! {{}} {{\n    let m = a / 2\n    m << 8\n}}\n"
@@ -1908,6 +1924,8 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
                         && !matches!(
                             *kind,
                             CaseKind::BuggyV2BitwiseVacuousRequiresDiv
+                                | CaseKind::BuggyV2RequiresDivZeroVacuous
+                                | CaseKind::BuggyV2RequiresShiftOobVacuous
                                 | CaseKind::BuggyIfBothTrapEnsures
                                 | CaseKind::BuggyMatchBothTrapEnsures
                         )
@@ -1960,7 +1978,12 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
                         solver_queries = solver_queries.saturating_add(1);
                         continue;
                     }
-                    if *kind == CaseKind::BuggyV2BitwiseVacuousRequiresDiv {
+                    if matches!(
+                        *kind,
+                        CaseKind::BuggyV2BitwiseVacuousRequiresDiv
+                            | CaseKind::BuggyV2RequiresDivZeroVacuous
+                            | CaseKind::BuggyV2RequiresShiftOobVacuous
+                    ) {
                         let v2_cfg = VerifyConfig {
                             lane: VerifyLane::V2,
                             cvc5_path: Some(solver.clone()),
@@ -2148,7 +2171,7 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
     }
 
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    debug_assert_eq!(CASE_KIND_COUNT, 158);
+    debug_assert_eq!(CASE_KIND_COUNT, 160);
     Ok(SoundnessReport {
         total_programs: config.count,
         proved_programs: total_proved,

@@ -2283,8 +2283,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.46");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.43");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.47");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.44");
 
     let src = "\
 @trusted_extern
@@ -6733,5 +6733,73 @@ pub fn call_ens_only(x: U8) -> U8 ! {} ensures result == 0 {
         .find_fn("call_ens_only")
         .ok_or("missing call_ens_only")?;
     assert_eq!(clean.verdict, VerifyVerdict::Proved, "{clean:#?}");
+    Ok(())
+}
+
+#[test]
+fn v1_div_rem_shift_and_conjunct_trapping_requires_vacuous() -> Result<(), String> {
+    let src = "\
+pub fn vac_div_zero(x: U8) -> U8 ! {} requires (x / 0) == 0 ensures result == 0 {
+    0
+}
+
+pub fn vac_rem_zero(x: U8) -> U8 ! {} requires (x % 0) == 0 ensures result == 0 {
+    0
+}
+
+pub fn vac_rem_i8_min(x: I8) -> I8 ! {} requires x == -128 requires (x % -1) == 0 ensures result == 0 {
+    0
+}
+
+pub fn vac_shl_oob(x: U8, s: U8) -> U8 ! {} requires s == 8 requires (x << s) == 0 ensures result == 0 {
+    0
+}
+
+pub fn vac_and_add_ovf(x: U8) -> U8 ! {} requires x == 255 && (x + 1) > 0 ensures result == 0 {
+    0
+}
+
+pub fn vac_and_div_zero(x: U8) -> U8 ! {} requires x == 0 && (1 / x) == 0 ensures result == 0 {
+    0
+}
+
+pub fn vac_and_shl_oob(x: U8, s: U8) -> U8 ! {} requires s == 8 && (x << s) == 0 ensures result == 0 {
+    0
+}
+
+pub fn ok_disj_div(x: U8) -> U8 ! {} requires (x == 0) || ((1 / x) == 0) ensures result == 0 {
+    0
+}
+
+pub fn ok_and_div_safe(x: U8) -> U8 ! {} requires (x != 0) && ((10 / x) == 2) ensures result == 0 {
+    0
+}
+
+pub fn ok_and_add_safe(x: U8) -> U8 ! {} requires x == 0 && (x + 1) > 0 ensures result == 0 {
+    0
+}
+";
+    let rep = verify_source("v1_div_shift_req.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "vac_div_zero",
+        "vac_rem_zero",
+        "vac_rem_i8_min",
+        "vac_shl_oob",
+        "vac_and_add_ovf",
+        "vac_and_div_zero",
+        "vac_and_shl_oob",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(f.verdict, VerifyVerdict::Unknown, "{name}: {f:#?}");
+        assert!(f.vacuous, "expected vacuous=true for {name}: {f:#?}");
+    }
+
+    for name in ["ok_disj_div", "ok_and_div_safe", "ok_and_add_safe"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(f.verdict, VerifyVerdict::Proved, "{name}: {f:#?}");
+        assert!(!f.vacuous, "expected vacuous=false for {name}: {f:#?}");
+    }
     Ok(())
 }

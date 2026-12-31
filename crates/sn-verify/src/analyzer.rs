@@ -200,15 +200,44 @@ impl<'a> Analyzer<'a> {
                 } else if prior_mut_roots.is_empty()
                     || !expr_mentions_any_ident(&ct.expr, &prior_mut_roots)
                 {
-                    if plain_env.eval_interval_checked(&ct.expr, &self.consts).2 {
-                        plain_env.unreachable = true;
+                    self.refine_plain_requires_expr(&mut plain_env, &ct.expr, true);
+                    if plain_env.unreachable {
                         break;
                     }
-                    plain_env.refine_cond(&ct.expr, true, &self.consts);
                 }
             }
         }
         plain_env.unreachable
+    }
+
+    fn refine_plain_requires_expr(
+        &self,
+        env: &mut RelEnv,
+        expr: &Expr,
+        trap_marks_unreachable: bool,
+    ) {
+        if env.unreachable {
+            return;
+        }
+        if let Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+            ..
+        } = expr
+        {
+            self.refine_plain_requires_expr(env, lhs, trap_marks_unreachable);
+            self.refine_plain_requires_expr(env, rhs, trap_marks_unreachable);
+            return;
+        }
+        if env.eval_interval_checked(expr, &self.consts).2 {
+            if trap_marks_unreachable {
+                env.unreachable = true;
+                return;
+            }
+            env.definite_trap = true;
+        }
+        env.refine_cond(expr, true, &self.consts);
     }
 
     fn eval_requires_contracts(&mut self, mut env: RelEnv) -> RelEnv {
@@ -260,10 +289,7 @@ impl<'a> Analyzer<'a> {
                 } else if prior_mut_roots.is_empty()
                     || !expr_mentions_any_ident(&ct.expr, &prior_mut_roots)
                 {
-                    if env.eval_interval_checked(&ct.expr, &self.consts).2 && !env.unreachable {
-                        env.definite_trap = true;
-                    }
-                    env.refine_cond(&ct.expr, true, &self.consts);
+                    self.refine_plain_requires_expr(&mut env, &ct.expr, false);
                 }
             }
         }

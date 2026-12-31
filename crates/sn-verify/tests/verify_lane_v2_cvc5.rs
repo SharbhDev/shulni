@@ -4546,3 +4546,77 @@ pub fn ok_disj_add(x: U8) -> U8 ! {} ensures (x == 255) || ((x + 1) <= 255) {
     }
     Ok(())
 }
+
+#[test]
+fn v2_live_div_rem_shift_vacuous_requires_and_ensures_traps() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let src = "\
+pub fn vac_div_zero_bw(x: U8, y: U8) -> U8 ! {} requires (x & 255) == 1 requires (x / y) == 255 ensures result == 1 {
+    if y == 0 {
+        return 1
+    }
+    0
+}
+
+pub fn vac_shl_bw(x: U8, s: U8) -> U8 ! {} requires (s & 255) == 8 requires (x << s) == 0 ensures result == 0 {
+    0
+}
+
+pub fn vac_rem_min_bw(x: I8) -> I8 ! {} requires (x & 255) == 128 requires (x % -1) == 0 ensures result == 0 {
+    0
+}
+
+pub fn bad_div_ens(x: U8, y: U8) -> U8 ! {} ensures ((x / y) == 255) || (y != 0) {
+    0
+}
+
+pub fn bad_shl_ens(x: U8, s: U8) -> U8 ! {} ensures ((x << s) == 0) || (s < 8) {
+    0
+}
+
+pub fn ok_disj_div_ens(x: U8, y: U8) -> U8 ! {} ensures (y == 0) || ((x / y) <= 255) {
+    0
+}
+
+pub fn ok_disj_req_div(x: U8) -> U8 ! {} requires (x == 0) || ((1 / x) == 0) ensures result == 0 {
+    0
+}
+
+pub fn ok_and_req_div(x: U8) -> U8 ! {} requires (x != 0) && ((10 / x) == 2) ensures result == 0 {
+    0
+}
+";
+    let rep = verify_source("v2_div_shift_traps.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+
+    for name in ["vac_div_zero_bw", "vac_shl_bw", "vac_rem_min_bw"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(f.verdict, VerifyVerdict::Unknown, "{name}: {f:#?}");
+        assert!(f.vacuous, "expected vacuous=true for {name}: {f:#?}");
+    }
+
+    for name in ["bad_div_ens", "bad_shl_ens"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected V2 not Proved for {name}, got {f:#?}"
+        );
+    }
+
+    for name in ["ok_disj_div_ens", "ok_disj_req_div", "ok_and_req_div"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected V2 Proved for {name}, got {f:#?}"
+        );
+    }
+    Ok(())
+}

@@ -1211,8 +1211,20 @@ impl<'a> SmtEmitter<'a> {
                     BinOp::BitAnd => bits_of(format!("(bvand {le} {re})")),
                     BinOp::BitOr => bits_of(format!("(bvor {le} {re})")),
                     BinOp::BitXor => bits_of(format!("(bvxor {le} {re})")),
-                    BinOp::Shl => bits_of(format!("(bvshl {le} {re})")),
+                    BinOp::Shl => {
+                        if let Some(lhs_bits) = lt.sort.bits()
+                            && let Some(guard) = bv_shift_no_trap_guard(lhs_bits, &rt)
+                        {
+                            ctx.push_trap_guard(guard);
+                        }
+                        bits_of(format!("(bvshl {le} {re})"))
+                    }
                     BinOp::Shr => {
+                        if let Some(lhs_bits) = lt.sort.bits()
+                            && let Some(guard) = bv_shift_no_trap_guard(lhs_bits, &rt)
+                        {
+                            ctx.push_trap_guard(guard);
+                        }
                         // The left operand alone selects the shift.
                         let shr = if matches!(lt.sort, SmtSort::Bv { signed: true, .. }) {
                             "bvashr"
@@ -1222,10 +1234,20 @@ impl<'a> SmtEmitter<'a> {
                         bits_of(format!("({shr} {le} {re})"))
                     }
                     BinOp::Div => {
+                        if let SmtSort::Bv { bits, signed } = common_sort
+                            && let Some(guard) = bv_div_rem_no_trap_guard(&le, &re, bits, signed)
+                        {
+                            ctx.push_trap_guard(guard);
+                        }
                         let s = if signed { "bvsdiv" } else { "bvudiv" };
                         (format!("({s} {le} {re})"), common_sort)
                     }
                     BinOp::Rem => {
+                        if let SmtSort::Bv { bits, signed } = common_sort
+                            && let Some(guard) = bv_div_rem_no_trap_guard(&le, &re, bits, signed)
+                        {
+                            ctx.push_trap_guard(guard);
+                        }
                         let s = if signed { "bvsrem" } else { "bvurem" };
                         (format!("({s} {le} {re})"), common_sort)
                     }
@@ -1614,10 +1636,16 @@ impl<'a> SmtEmitter<'a> {
                     BinOp::Div | BinOp::Rem => {
                         self.walk_expr(ctx, rhs);
                         self.emit_div(ctx, lhs, rhs, *op == BinOp::Div, false, *span);
+                        if !self.expr_has_mutation(expr) {
+                            let _ = self.encode_expr(ctx, expr);
+                        }
                     }
                     BinOp::Shl | BinOp::Shr => {
                         self.walk_expr(ctx, rhs);
                         self.emit_shift(ctx, lhs, rhs, span.line, span.col);
+                        if !self.expr_has_mutation(expr) {
+                            let _ = self.encode_expr(ctx, expr);
+                        }
                     }
                     BinOp::Add | BinOp::Sub | BinOp::Mul => {
                         self.walk_expr(ctx, rhs);
@@ -1945,7 +1973,7 @@ impl<'a> SmtEmitter<'a> {
                         };
                         let enc = self.encode_expr(ctx, &compound);
                         if let Some(sort) = ctx.ssa.get(&path).map(|(_, s)| *s) {
-                            if matches!(bop, BinOp::Add | BinOp::Sub | BinOp::Mul)
+                            if matches!(bop, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div)
                                 && let Some(ref et) = enc
                                 && let Some(guard) = bv_fits_sort_guard(et, sort)
                             {
@@ -2755,6 +2783,45 @@ pub fn write_smt2_report(report: &Smt2EmitReport, out_dir: &Path) -> Result<Vec<
     }
     written.sort();
     Ok(written)
+}
+
+/// Exact `QF_BV` no-trap predicate for division and remainder.
+fn bv_div_rem_no_trap_guard(le: &str, re: &str, bits: u32, signed: bool) -> Option<String> {
+    if bits == 0 || bits > 64 {
+        return None;
+    }
+    let zero = bv_lit_i128(0, bits);
+    Some(if signed {
+        let min_bv = bv_signed_min(bits);
+        let neg_one = bv_all_ones(bits);
+        format!("(and (distinct {re} {zero}) (not (and (= {le} {min_bv}) (= {re} {neg_one}))))")
+    } else {
+        format!("(distinct {re} {zero})")
+    })
+}
+
+/// Exact `QF_BV` no-trap predicate for left and right shifts.
+fn bv_shift_no_trap_guard(lhs_bits: u32, rt: &EncTerm) -> Option<String> {
+    if lhs_bits == 0 || lhs_bits > 64 {
+        return None;
+    }
+    let SmtSort::Bv {
+        bits: rhs_bits,
+        signed: rhs_signed,
+    } = rt.sort
+    else {
+        return None;
+    };
+    let width_bv = bv_lit_u128(u128::from(lhs_bits), rhs_bits);
+    Some(if rhs_signed {
+        let zero = bv_lit_i128(0, rhs_bits);
+        format!(
+            "(and (bvsge {} {zero}) (bvslt {} {width_bv}))",
+            rt.expr, rt.expr
+        )
+    } else {
+        format!("(bvult {} {width_bv})", rt.expr)
+    })
 }
 
 /// Exact `QF_BV` no-overflow predicate for trapping `+`, `-`, and `*`.
