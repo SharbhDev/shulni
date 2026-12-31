@@ -409,7 +409,7 @@ fn scale_ast_group(
 }
 
 /// Scales live `wave4/selfhost` sources deterministically to host compiler capacities
-/// (`SRC_CAP=589824`, `TOK_CAP=131072`, `OUT_CAP=1048576`).
+/// (`SRC_CAP=655360`, `TOK_CAP=131072`, `OUT_CAP=1048576`).
 pub fn scale_wave4_selfhost_to_host(
     lex_src: &str,
     parse_src: &str,
@@ -420,19 +420,19 @@ pub fn scale_wave4_selfhost_to_host(
     replace_exact_once(
         &mut host_lex,
         "pub const SRC_CAP: U32 = 4096",
-        "pub const SRC_CAP: U32 = 589824",
+        "pub const SRC_CAP: U32 = 655360",
         "SRC_CAP",
     )?;
     replace_exact_once(
         &mut host_lex,
         "bytes: [U8; 4096]",
-        "bytes: [U8; 589824]",
+        "bytes: [U8; 655360]",
         "SrcBuf.bytes",
     )?;
     replace_exact_once(
         &mut host_lex,
         "bytes: [0; 4096]",
-        "bytes: [0; 589824]",
+        "bytes: [0; 655360]",
         "src_new",
     )?;
     replace_exact_once(
@@ -601,7 +601,7 @@ mod tests {
         let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let (lex, parse, check, emit) = read_live_selfhost_sources(&repo_root)?;
         let scaled = scale_wave4_selfhost_to_host(&lex, &parse, &check, &emit)?;
-        assert!(scaled.lex.contains("pub const SRC_CAP: U32 = 589824"));
+        assert!(scaled.lex.contains("pub const SRC_CAP: U32 = 655360"));
         assert!(scaled.lex.contains("pub const TOK_CAP: U32 = 131072"));
         assert!(scaled.parse.contains("pub const INIT_CAP: U32 = 512"));
         assert!(scaled.parse.contains("pub const FN_CAP: U32 = 256"));

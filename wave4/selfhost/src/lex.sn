@@ -579,14 +579,17 @@ pub fn lex_all(s: &SrcBuf, t: &mut TokBuf) -> U32 ! {} {
             if b0 == 48 && i + 1 < slen && (s.bytes[(i + 1) % SRC_CAP] == 120 || s.bytes[(i + 1) % SRC_CAP] == 88) {
                 i += 2
                 let ndig: U32 = 0
-                while i < slen {
+                while i < slen && is_alnum(s.bytes[i % SRC_CAP]) {
                     if s.bytes[i % SRC_CAP] == 95 {
                         i += 1
                         continue
                     }
                     let hd = hex_digit_val(s.bytes[i % SRC_CAP])
                     if hd == 255 {
-                        break
+                        return ERR_LEX_CHAR
+                    }
+                    if v > 1152921504606846975 {
+                        return ERR_LEX_CHAR
                     }
                     let hdv: U64 = hd
                     v = v * 16 + hdv
@@ -600,13 +603,16 @@ pub fn lex_all(s: &SrcBuf, t: &mut TokBuf) -> U32 ! {} {
                 if b0 == 48 && i + 1 < slen && (s.bytes[(i + 1) % SRC_CAP] == 98 || s.bytes[(i + 1) % SRC_CAP] == 66) {
                     i += 2
                     let ndig: U32 = 0
-                    while i < slen {
+                    while i < slen && is_alnum(s.bytes[i % SRC_CAP]) {
                         if s.bytes[i % SRC_CAP] == 95 {
                             i += 1
                             continue
                         }
                         if s.bytes[i % SRC_CAP] != 48 && s.bytes[i % SRC_CAP] != 49 {
-                            break
+                            return ERR_LEX_CHAR
+                        }
+                        if v > 9223372036854775807 {
+                            return ERR_LEX_CHAR
                         }
                         let bd: U64 = s.bytes[i % SRC_CAP] - 48
                         v = v * 2 + bd
@@ -617,14 +623,42 @@ pub fn lex_all(s: &SrcBuf, t: &mut TokBuf) -> U32 ! {} {
                         return ERR_LEX_CHAR
                     }
                 } else {
-                    while i < slen && (is_digit(s.bytes[i % SRC_CAP]) || s.bytes[i % SRC_CAP] == 95) {
-                        if s.bytes[i % SRC_CAP] == 95 {
+                    if b0 == 48 && i + 1 < slen && (s.bytes[(i + 1) % SRC_CAP] == 111 || s.bytes[(i + 1) % SRC_CAP] == 79) {
+                        i += 2
+                        let ndig: U32 = 0
+                        while i < slen && is_alnum(s.bytes[i % SRC_CAP]) {
+                            let ob = s.bytes[i % SRC_CAP]
+                            if ob == 95 {
+                                i += 1
+                                continue
+                            }
+                            if ob < 48 || ob > 55 {
+                                return ERR_LEX_CHAR
+                            }
+                            if v > 2305843009213693951 {
+                                return ERR_LEX_CHAR
+                            }
+                            let od: U64 = ob - 48
+                            v = v * 8 + od
+                            ndig += 1
                             i += 1
-                            continue
                         }
-                        let d: U64 = s.bytes[i % SRC_CAP] - 48
-                        v = v * 10 + d
-                        i += 1
+                        if ndig == 0 {
+                            return ERR_LEX_CHAR
+                        }
+                    } else {
+                        while i < slen && (is_digit(s.bytes[i % SRC_CAP]) || s.bytes[i % SRC_CAP] == 95) {
+                            if s.bytes[i % SRC_CAP] == 95 {
+                                i += 1
+                                continue
+                            }
+                            let d: U64 = s.bytes[i % SRC_CAP] - 48
+                            if v > 1844674407370955161 || v == 1844674407370955161 && d > 5 {
+                                return ERR_LEX_CHAR
+                            }
+                            v = v * 10 + d
+                            i += 1
+                        }
                     }
                 }
             }

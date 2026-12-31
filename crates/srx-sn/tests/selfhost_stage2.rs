@@ -4134,19 +4134,19 @@ fn selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1() -> Resu
     replace_exact_once(
         &mut host_lex,
         "pub const SRC_CAP: U32 = 4096",
-        "pub const SRC_CAP: U32 = 589824",
+        "pub const SRC_CAP: U32 = 655360",
         "SRC_CAP",
     )?;
     replace_exact_once(
         &mut host_lex,
         "bytes: [U8; 4096]",
-        "bytes: [U8; 589824]",
+        "bytes: [U8; 655360]",
         "SrcBuf.bytes",
     )?;
     replace_exact_once(
         &mut host_lex,
         "bytes: [0; 4096]",
-        "bytes: [0; 589824]",
+        "bytes: [0; 655360]",
         "src_new",
     )?;
     replace_exact_once(
@@ -4497,7 +4497,7 @@ int main(int argc, char **argv) {
         return 3;
     }
     while ((ch = fgetc(fin)) != EOF) {
-        if (src->len >= 589824u) {
+        if (src->len >= 655360u) {
             fclose(fin);
             free(src); free(toks); free(ast); free(out);
             return 4;
@@ -4651,7 +4651,7 @@ int main(int argc, char **argv) {
         return 3;
     }
     while ((ch = fgetc(fin)) != EOF) {
-        if (src->len >= 589824u) {
+        if (src->len >= 655360u) {
             fclose(fin);
             free(src); free(toks); free(ast); free(out);
             return 4;
@@ -7089,6 +7089,158 @@ int main(int argc, char **argv) {
             assert!(
                 !stderr.contains("runtime error:"),
                 "UBSan runtime error on shift/bounds trap mode {mode}: {stderr}"
+            );
+        }
+    }
+
+    // Verify octal literals, strict radix/u64 overflow rejection, and C11 local/yield name-collision guards (#387)
+    {
+        let lc_sn = out_dir.join("lex_and_collide.sn");
+        let lc_c1 = out_dir.join("lex_and_collide_1.c");
+        let lc_c2 = out_dir.join("lex_and_collide_2.c");
+        let lc_harness = out_dir.join("lex_and_collide_harness.c");
+        let lc_bin = out_dir.join(if cfg!(windows) {
+            "lex_and_collide_bin.exe"
+        } else {
+            "lex_and_collide_bin"
+        });
+        fs::write(
+            &lc_sn,
+            r#"
+extern fn io_step() -> U64 ! {Io}
+pub fn oct_zero() -> U64 ! {} { 0o0 }
+pub fn oct_perm() -> U64 ! {} { 0o755 }
+pub fn oct_sep() -> U64 ! {} { 0O12_34 }
+pub fn oct_max() -> U64 ! {} { 0o1777777777777777777777 }
+pub fn hex_max() -> U64 ! {} { 0xFFFF_FFFF_FFFF_FFFF }
+pub fn dec_max() -> U64 ! {} { 18446744073709551615 }
+pub fn t0(a: U64) -> U64 ! {} { a + 1 }
+pub fn t1(a: U64) -> U64 ! {} { a + 2 }
+pub fn v_x(a: U64) -> U64 ! {} { a + 3 }
+pub fn v_x_0(a: U64) -> U64 ! {} { a + 4 }
+pub fn frame(a: U64) -> U64 ! {} { a + 5 }
+pub fn ret(a: U64) -> U64 ! {} { a + 6 }
+pub fn done(a: U64) -> U64 ! {} { a + 7 }
+pub fn call_all(x: U64) -> U64 ! {} {
+    let a = (x + 1) * (x + 2)
+    let y: U64 = a + 3
+    t0(y) + t1(y) + v_x(y) + v_x_0(y)
+}
+pub fn call_yield(x: U64) -> U64 ! {Io} {
+    let s = io_step()
+    frame(x + s) + ret(x) + done(x) + v_x(x) + t0(x)
+}
+"#,
+        )
+        .map_err(|e| e.to_string())?;
+        for out_c in [&lc_c1, &lc_c2] {
+            let r = Command::new(&host_bin)
+                .arg(&lc_sn)
+                .arg(out_c)
+                .output()
+                .map_err(|e| format!("run host stage2 on lex_and_collide: {e}"))?;
+            assert!(
+                r.status.success(),
+                "self-compile lex_and_collide failed ({:?}): {}",
+                r.status.code(),
+                String::from_utf8_lossy(&r.stderr)
+            );
+        }
+        let b1 = fs::read(&lc_c1).map_err(|e| e.to_string())?;
+        let b2 = fs::read(&lc_c2).map_err(|e| e.to_string())?;
+        assert_eq!(
+            srx_sn::sha256::sha256_hex(&b1),
+            srx_sn::sha256::sha256_hex(&b2),
+            "non-deterministic SHA-256 on lex_and_collide"
+        );
+        let c_text = String::from_utf8_lossy(&b1);
+        for required in ["srx_sn_v_x", "srx_sn_frame", "srx_sn_done"] {
+            assert!(
+                c_text.contains(required),
+                "missing collision-safe `{required}` in lex_and_collide C11:\n{c_text}"
+            );
+        }
+        fs::write(
+            &lc_harness,
+            r#"
+#include <stdint.h>
+#include <stdlib.h>
+uint64_t io_step(void) { return 10ULL; }
+uint64_t sn_oct_zero(void);
+uint64_t sn_oct_perm(void);
+uint64_t sn_oct_sep(void);
+uint64_t sn_oct_max(void);
+uint64_t sn_hex_max(void);
+uint64_t sn_dec_max(void);
+uint64_t sn_call_all(uint64_t x);
+uint64_t sn_call_yield(uint64_t x);
+int main(void) {
+    if (sn_oct_zero() != 0ULL) return 1;
+    if (sn_oct_perm() != 493ULL) return 2;
+    if (sn_oct_sep() != 668ULL) return 3;
+    if (sn_oct_max() != UINT64_MAX) return 4;
+    if (sn_hex_max() != UINT64_MAX) return 5;
+    if (sn_dec_max() != UINT64_MAX) return 6;
+    if (sn_call_all(5ULL) != 190ULL) return 7;
+    if (sn_call_yield(5ULL) != 57ULL) return 8;
+    return 0;
+}
+"#,
+        )
+        .map_err(|e| e.to_string())?;
+        compile_c11(
+            &cc,
+            is_msvc,
+            &out_dir,
+            &out_dir,
+            &["lex_and_collide_1.c", "lex_and_collide_harness.c"],
+            &lc_bin,
+            true,
+        )?;
+        let ok_run = Command::new(&lc_bin)
+            .output()
+            .map_err(|e| format!("run lex_and_collide: {e}"))?;
+        let ok_err = String::from_utf8_lossy(&ok_run.stderr);
+        assert!(
+            ok_run.status.success() && !ok_err.contains("runtime error:"),
+            "lex_and_collide runtime failed ({:?}): {ok_err}",
+            ok_run.status.code()
+        );
+        for (lbl, src) in [
+            ("neg_oct_empty", "pub fn f() -> U64 ! {} { 0o }\n"),
+            ("neg_oct_digit", "pub fn f() -> U64 ! {} { 0o78 }\n"),
+            ("neg_hex_trail", "pub fn f() -> U64 ! {} { 0x1g }\n"),
+            ("neg_bin_trail", "pub fn f() -> U64 ! {} { 0b102 }\n"),
+            (
+                "neg_dec_ovf",
+                "pub fn f() -> U64 ! {} { 18446744073709551616 }\n",
+            ),
+            (
+                "neg_hex_ovf",
+                "pub fn f() -> U64 ! {} { 0x10000000000000000 }\n",
+            ),
+            (
+                "neg_oct_ovf",
+                "pub fn f() -> U64 ! {} { 0o2000000000000000000000 }\n",
+            ),
+            (
+                "neg_bin_ovf",
+                "pub fn f() -> U64 ! {} { 0b10000000000000000000000000000000000000000000000000000000000000000 }\n",
+            ),
+        ] {
+            let neg_sn = out_dir.join(format!("{lbl}.sn"));
+            let neg_c = out_dir.join(format!("{lbl}.c"));
+            fs::write(&neg_sn, src).map_err(|e| e.to_string())?;
+            let r = Command::new(&host_bin)
+                .arg(&neg_sn)
+                .arg(&neg_c)
+                .output()
+                .map_err(|e| format!("run host stage2 on {lbl}: {e}"))?;
+            let stderr = String::from_utf8_lossy(&r.stderr);
+            assert!(
+                !r.status.success() && stderr.contains("rc=1 ovf=0"),
+                "expected `rc=1 ovf=0` for {lbl}, got status={:?} stderr={stderr}",
+                r.status.code()
             );
         }
     }
