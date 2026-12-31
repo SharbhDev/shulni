@@ -411,14 +411,14 @@ pub fn check_oracle_soak(repo_root: &Path) -> Result<String, String> {
 
     let github_dir = repo_root.join(".github");
     if let Ok(meta) = fs::symlink_metadata(&github_dir)
-        && meta.file_type().is_symlink()
+        && crate::is_symlink_or_reparse(&meta)
     {
         return Err(".github must not be a symlink.".to_owned());
     }
     let wf_dir = github_dir.join("workflows");
     if let Ok(meta) = fs::symlink_metadata(&wf_dir) {
         crate::compiler::reject_symlink_ancestors(&wf_dir)?;
-        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
             return Err(".github/workflows must be a regular non-symlink directory.".to_owned());
         }
         let mut wf_paths = Vec::new();
@@ -452,7 +452,7 @@ pub fn check_oracle_soak(repo_root: &Path) -> Result<String, String> {
 
     let crates_root = repo_root.join("crates");
     if let Ok(meta) = fs::symlink_metadata(&crates_root) {
-        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
             return Err("crates must be a regular non-symlink directory.".to_owned());
         }
         crate::reject_symlink_ancestors(&crates_root)?;
@@ -463,7 +463,7 @@ pub fn check_oracle_soak(repo_root: &Path) -> Result<String, String> {
         for crate_dir in crates {
             let crate_path = repo_root.join(crate_dir);
             if let Ok(meta) = fs::symlink_metadata(&crate_path) {
-                if meta.file_type().is_symlink() {
+                if crate::is_symlink_or_reparse(&meta) {
                     return Err(format!("{crate_dir} must not be a symlink."));
                 }
                 crate::compiler::reject_symlink_ancestors(&crate_path)?;

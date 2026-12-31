@@ -64,7 +64,8 @@ fn is_real_regular_file(path: &Path) -> bool {
     {
         return false;
     }
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+    fs::symlink_metadata(path)
+        .is_ok_and(|m| !crate::is_symlink_or_reparse(&m) && m.file_type().is_file())
 }
 
 fn sanitize_token(raw: &str, max_bytes: usize) -> String {
@@ -222,7 +223,7 @@ fn find_mix_add_handle(cache: &Path) -> Result<String, String> {
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)
             .map_err(|e| format!("Failed inspecting lease entry '{}': {e}", path.display()))?;
-        if meta.file_type().is_symlink() {
+        if crate::is_symlink_or_reparse(&meta) {
             return Err(format!(
                 "demo: refusing symlinked lease entry '{}'.",
                 path.display()

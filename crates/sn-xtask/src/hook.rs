@@ -23,7 +23,7 @@ fn chmod_hooks_nofollow(hooks_dir: &Path) -> Result<(), String> {
         let path = hooks_dir.join(name);
         match fs::symlink_metadata(&path) {
             Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
                     return Err(format!(
                         "Refusing symlink or non-regular hook '{}'.",
                         path.display()

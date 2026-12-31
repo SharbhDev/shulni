@@ -123,7 +123,7 @@ fn is_executable_file(path: &Path) -> bool {
             let Ok(meta) = fs::symlink_metadata(ancestor) else {
                 return false;
             };
-            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
                 return false;
             }
         }
@@ -131,7 +131,7 @@ fn is_executable_file(path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };
-    let is_regular = !meta.file_type().is_symlink() && meta.file_type().is_file();
+    let is_regular = !crate::is_symlink_or_reparse(&meta) && meta.file_type().is_file();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

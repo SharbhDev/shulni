@@ -648,7 +648,8 @@ fn is_regular_non_symlink(path: &Path) -> bool {
     {
         return false;
     }
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+    fs::symlink_metadata(path)
+        .is_ok_and(|m| !crate::is_symlink_or_reparse(&m) && m.file_type().is_file())
 }
 
 fn validate_env_bin_path(raw: &OsStr, label: &str) -> Result<PathBuf, String> {
@@ -699,7 +700,7 @@ fn ensure_safe_subdir(base: &Path, rel: &Path) -> Result<PathBuf, String> {
         }
         match fs::symlink_metadata(&cur) {
             Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
                     return Err(format!(
                         "Refusing to traverse symlink or non-directory '{}'.",
                         cur.display()
@@ -739,7 +740,7 @@ fn check_regular_candidate_nofollow(path: &Path, label: &str) -> Result<Option<P
     match fs::symlink_metadata(path) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
                 return Err(format!(
                     "{label} '{}' must be a regular non-symlink file.",
                     path.display()

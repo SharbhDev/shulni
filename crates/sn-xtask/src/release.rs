@@ -24,7 +24,8 @@ const MAX_RELEASE_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_RELEASE_EXEC_BYTES: u64 = 512 * 1024 * 1024;
 
 fn is_real_file(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+    fs::symlink_metadata(path)
+        .is_ok_and(|m| !crate::is_symlink_or_reparse(&m) && m.file_type().is_file())
 }
 
 fn open_regular_nofollow(path: &Path) -> Result<fs::File, String> {
@@ -32,7 +33,7 @@ fn open_regular_nofollow(path: &Path) -> Result<fs::File, String> {
         reject_symlink_ancestors(parent)?;
     }
     let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+    if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
         return Err(format!(
             "path '{}' must be a regular non-symlink file",
             path.display()
@@ -288,7 +289,7 @@ fn copy_dir_recursive_bounded(
         let to = dst.join(entry.file_name());
         let meta = fs::symlink_metadata(&from)
             .map_err(|e| format!("Cannot stat {}: {e}", from.display()))?;
-        if meta.file_type().is_symlink() {
+        if crate::is_symlink_or_reparse(&meta) {
             continue;
         }
         if meta.is_dir() {
@@ -321,7 +322,7 @@ fn copy_exec(src: &Path, dst: &Path, is_win: bool) -> Result<(), String> {
         use std::os::unix::fs::PermissionsExt;
         let meta =
             fs::symlink_metadata(dst).map_err(|e| format!("Cannot stat {}: {e}", dst.display()))?;
-        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
             return Err(format!(
                 "Refusing to chmod symlink or non-regular file '{}'",
                 dst.display()
@@ -508,7 +509,7 @@ fn cmd_dist(repo_root: &Path, args: &[String]) -> Result<(), String> {
         let stage = out_dir.join(format!("stage-{triple}"));
         match fs::symlink_metadata(&stage) {
             Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
                     return Err(format!(
                         "stage path '{}' must be a regular non-symlink directory",
                         stage.display()
@@ -844,7 +845,7 @@ fn cmd_smoke(args: &[String]) -> Result<(), String> {
     }
     let meta = fs::symlink_metadata(&archive_path)
         .map_err(|e| format!("Cannot stat {}: {e}", archive_path.display()))?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+    if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
         return Err("Smoke archive must be a regular non-symlink file.".to_owned());
     }
 
@@ -983,7 +984,7 @@ fn scan_archives(version: &str, out_dir: &Path) -> Result<BTreeMap<String, Artif
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)
             .map_err(|e| format!("Cannot stat {}: {e}", path.display()))?;
-        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -1422,7 +1423,7 @@ fn ensure_regular_safe(path: &Path, label: &str) -> Result<(), String> {
     }
     let meta = fs::symlink_metadata(path)
         .map_err(|e| format!("Cannot stat {label} {}: {e}", path.display()))?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+    if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
         return Err(format!("{label} must be a regular non-symlink file."));
     }
     Ok(())

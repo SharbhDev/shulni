@@ -258,7 +258,7 @@ pub fn check(repo_root: &Path) -> Result<(), String> {
             return Ok(());
         }
         Err(e) => return Err(format!("Failed inspecting plan/: {e}")),
-        Ok(meta) if meta.file_type().is_symlink() || !meta.file_type().is_dir() => {
+        Ok(meta) if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() => {
             return Err("plan/ must be a regular non-symlink directory.".to_owned());
         }
         Ok(_) => {}

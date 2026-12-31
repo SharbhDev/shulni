@@ -159,7 +159,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
 
 pub fn sha256_file(path: &Path) -> io::Result<String> {
     let meta = fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+    if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "sha256_file requires a regular non-symlink file",

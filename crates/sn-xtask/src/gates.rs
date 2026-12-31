@@ -14,7 +14,8 @@ const MAX_GATE_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_GATE_SCAN_ENTRIES: usize = 16_384;
 
 fn is_real_file(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+    fs::symlink_metadata(path)
+        .is_ok_and(|m| !crate::is_symlink_or_reparse(&m) && m.file_type().is_file())
 }
 
 fn is_forbidden_text_char(ch: char) -> bool {
@@ -61,7 +62,7 @@ fn is_safe_repo_evidence_path(repo_root: &Path, rel: &str) -> bool {
         let Ok(meta) = fs::symlink_metadata(&cur) else {
             return false;
         };
-        if meta.file_type().is_symlink() {
+        if crate::is_symlink_or_reparse(&meta) {
             return false;
         }
         if idx < last_idx && !meta.file_type().is_dir() {
@@ -275,7 +276,7 @@ fn walk_zero_entitlement_rs(
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
-        if meta.file_type().is_symlink() {
+        if crate::is_symlink_or_reparse(&meta) {
             if let Ok(rel) = path.strip_prefix(&crates_dir)
                 && rel.components().any(|c| c.as_os_str() == "src")
                 && path.extension().and_then(|e| e.to_str()) == Some("rs")
@@ -779,7 +780,7 @@ fn collect_bootstrap_receipt_paths(dir: &Path) -> Result<Vec<std::path::PathBuf>
     for path in top {
         let meta = fs::symlink_metadata(&path)
             .map_err(|e| format!("Failed to stat {}: {e}", path.display()))?;
-        if meta.file_type().is_symlink() {
+        if crate::is_symlink_or_reparse(&meta) {
             let is_bootstrap_entry = path
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -817,7 +818,7 @@ fn collect_bootstrap_receipt_paths(dir: &Path) -> Result<Vec<std::path::PathBuf>
             for sub_path in sub_paths {
                 let sub_meta = fs::symlink_metadata(&sub_path)
                     .map_err(|e| format!("Failed to stat {}: {e}", sub_path.display()))?;
-                if sub_meta.file_type().is_symlink() {
+                if crate::is_symlink_or_reparse(&sub_meta) {
                     if is_bootstrap_receipt_name(&sub_path) {
                         return Err(format!(
                             "Refusing symlink bootstrap receipt: {}.",
