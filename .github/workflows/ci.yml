@@ -726,11 +726,9 @@ jobs:
           cp crates/sn-arcade-sys/target/wasm32-unknown-unknown/release/sn_arcade_sys.wasm target/arcade/sn_arcade.wasm
           cargo run --release --manifest-path crates/sn-arcade/Cargo.toml --bin sn-arcade-boot -- --out target/arcade/boot.js
 
-      - name: Build sn-island WASM studio and boot.js
+      - name: Build pure-Shulni sn-island WASM studio and boot.js (ADR-0009)
         run: |
-          mkdir -p target/island
-          cargo build --manifest-path crates/sn-island-sys/Cargo.toml --target wasm32-unknown-unknown --release
-          cp crates/sn-island-sys/target/wasm32-unknown-unknown/release/sn_island_sys.wasm target/island/sn_island.wasm
+          cargo xtask compiler studio-wasm --out target/island
           cargo run --release --manifest-path crates/sn-island/Cargo.toml --no-default-features --bin sn-island-boot -- --out target/island/boot.js
 
       - name: Build sn-flagship WASM and boot.js
@@ -744,12 +742,6 @@ jobs:
         run: |
           cargo run --release --manifest-path crates/sn-site/Cargo.toml -- check --repo . --verify-target website --verify-target gh-pages
           cargo run --release --manifest-path crates/sn-site/Cargo.toml -- check --repo . --verify-target website --verify-target gh-pages --arcade-dir target/arcade --island-dir target/island --flagship-dir target/flagship
-
-      - name: Verify pure-Shulni studio_wasm island with sn-site (ADR-0009)
-        run: |
-          cargo xtask compiler studio-wasm --out target/studio-wasm-site
-          cargo run --release --manifest-path crates/sn-island/Cargo.toml --no-default-features --bin sn-island-boot -- --out target/studio-wasm-site/boot.js
-          cargo run --release --manifest-path crates/sn-site/Cargo.toml -- check --repo . --verify-target website --verify-target gh-pages --island-dir target/studio-wasm-site
 
   supply-chain:
     runs-on: ubuntu-latest

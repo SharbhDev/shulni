@@ -132,6 +132,7 @@ pub struct PreCommitPlan {
     pub agents: bool,
     pub gates: bool,
     pub changelog: bool,
+    pub sn_locks: bool,
     pub fmt: bool,
 }
 
@@ -143,6 +144,7 @@ impl PreCommitPlan {
             agents: true,
             gates: true,
             changelog: true,
+            sn_locks: true,
             fmt: true,
         }
     }
@@ -154,9 +156,152 @@ impl PreCommitPlan {
             agents: false,
             gates: false,
             changelog: false,
+            sn_locks: false,
             fmt: false,
         }
     }
+}
+
+const SN_LOCK_MANIFESTS: &[&str] = &[
+    "wave4/selfhost/sn.lock",
+    "compiler/studio-wasm/sn.lock",
+    "tools/sn-verify-worker/sn.lock",
+    "compiler/srx-sn/sn.lock",
+    "tools/sn-verify/sn.lock",
+    "tools/sn-cli/sn.lock",
+    "stdlib/sn-base/sn.lock",
+    "stdlib/sn-sys/sn.lock",
+    "stdlib/sn-bridge/sn.lock",
+    "stdlib/prangri-core/sn.lock",
+    "stdlib/sharbh-core/sn.lock",
+];
+
+fn extract_quoted_toml_value(line: &str) -> Option<&str> {
+    let (_, rhs) = line.split_once('=')?;
+    let trimmed = rhs.trim();
+    let rest = trimmed.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    Some(&rest[..end])
+}
+
+fn parse_dep_paths(manifest_text: &str) -> std::collections::BTreeMap<String, String> {
+    let mut deps = std::collections::BTreeMap::new();
+    let mut in_deps = false;
+    for raw in manifest_text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') {
+            in_deps = line == "[dependencies]";
+            continue;
+        }
+        if !in_deps {
+            continue;
+        }
+        let Some((name_raw, rhs_raw)) = line.split_once('=') else {
+            continue;
+        };
+        let name = name_raw.trim();
+        if name.is_empty() {
+            continue;
+        }
+        if let Some(path_idx) = rhs_raw.find("path")
+            && let Some(val) = extract_quoted_toml_value(&rhs_raw[path_idx..])
+        {
+            deps.insert(name.to_owned(), val.to_owned());
+        }
+    }
+    deps
+}
+
+fn check_one_sn_lock(repo_root: &Path, lock_rel: &str) -> Result<(), String> {
+    let lock_path = repo_root.join(lock_rel);
+    let Some(pkg_dir) = lock_path.parent() else {
+        return Err(format!("Invalid sn.lock path '{lock_rel}'."));
+    };
+    let manifest_path = pkg_dir.join("sn.toml");
+    let manifest_bytes = crate::read_regular_bytes_capped(&manifest_path, 1024 * 1024)
+        .map_err(|e| format!("Failed reading manifest for '{lock_rel}': {e}"))?;
+    let manifest_text = std::str::from_utf8(&manifest_bytes)
+        .map_err(|e| format!("Manifest for '{lock_rel}' is not valid UTF-8: {e}"))?;
+    let actual_manifest_sha = crate::sha256::sha256_hex(&manifest_bytes);
+    let deps = parse_dep_paths(manifest_text);
+
+    let lock_text = crate::read_regular_utf8_capped(&lock_path, 4 * 1024 * 1024)
+        .map_err(|e| format!("Failed reading '{lock_rel}': {e}"))?;
+    let fix_rel = manifest_path
+        .strip_prefix(repo_root)
+        .map(crate::to_posix)
+        .unwrap_or_else(|_| "sn.toml".to_owned());
+
+    let mut cur_mod_path: Option<String> = None;
+    for raw in lock_text.lines() {
+        let line = raw.trim();
+        if line == "[[module]]" {
+            cur_mod_path = None;
+            continue;
+        }
+        if let Some(key) = line.split_once('=').map(|(k, _)| k.trim())
+            && let Some(val) = extract_quoted_toml_value(line)
+        {
+            match key {
+                "manifest_sha256" => {
+                    if val != actual_manifest_sha {
+                        return Err(format!(
+                            "sn.lock drift in '{lock_rel}': manifest_sha256 mismatch (run `srx-sn pkg-lock {fix_rel}`)."
+                        ));
+                    }
+                }
+                "path" => {
+                    cur_mod_path = Some(val.to_owned());
+                }
+                "sha256" => {
+                    let Some(mod_rel) = cur_mod_path.as_deref() else {
+                        return Err(format!(
+                            "Malformed '{lock_rel}': sha256 appeared before module path."
+                        ));
+                    };
+                    let resolved = if mod_rel.starts_with("src/") {
+                        pkg_dir.join(mod_rel)
+                    } else if let Some((dep_name, rest)) = mod_rel.split_once('/') {
+                        let Some(dep_rel) = deps.get(dep_name) else {
+                            return Err(format!(
+                                "sn.lock drift in '{lock_rel}': unknown dependency '{dep_name}' for '{mod_rel}'."
+                            ));
+                        };
+                        pkg_dir.join(dep_rel).join(rest)
+                    } else {
+                        return Err(format!(
+                            "Malformed '{lock_rel}': unexpected module path '{mod_rel}'."
+                        ));
+                    };
+                    let mod_bytes = crate::read_regular_bytes_capped(&resolved, 16 * 1024 * 1024)
+                        .map_err(|e| {
+                            format!(
+                                "sn.lock drift in '{lock_rel}': failed reading '{mod_rel}': {e} (run `srx-sn pkg-lock {fix_rel}`)."
+                            )
+                        })?;
+                    let actual_sha = crate::sha256::sha256_hex(&mod_bytes);
+                    if val != actual_sha {
+                        return Err(format!(
+                            "sn.lock drift in '{lock_rel}': module '{mod_rel}' hash mismatch (run `srx-sn pkg-lock {fix_rel}`)."
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Verifies manifest and module SHA-256 hashes for all tracked `sn.lock` files.
+pub fn check_sn_locks(repo_root: &Path) -> Result<(), String> {
+    for lock_rel in SN_LOCK_MANIFESTS {
+        check_one_sn_lock(repo_root, lock_rel)?;
+    }
+    Ok(())
 }
 
 fn git_staged_files(repo_root: &Path) -> Vec<String> {
@@ -229,6 +374,15 @@ pub fn select_pre_commit_checks(staged: &[String]) -> PreCommitPlan {
         if path.starts_with("CHANGELOG") || path == "crates/sn-xtask/src/changelog.rs" {
             plan.changelog = true;
         }
+        if path.ends_with(".sn")
+            || path.ends_with("/sn.toml")
+            || path == "sn.toml"
+            || path.ends_with("/sn.lock")
+            || path == "sn.lock"
+            || path == "crates/sn-xtask/src/hook.rs"
+        {
+            plan.sn_locks = true;
+        }
         if is_rs_or_toml {
             plan.fmt = true;
         }
@@ -255,6 +409,9 @@ pub fn pre_commit(repo_root: &Path) -> Result<(), String> {
     }
     if plan.changelog {
         crate::changelog::check(repo_root)?;
+    }
+    if plan.sn_locks {
+        check_sn_locks(repo_root)?;
     }
 
     if plan.fmt {
@@ -382,6 +539,50 @@ mod tests {
         let facts_only = select_pre_commit_checks(&[".srx/reference-facts.yaml".to_owned()]);
         assert!(facts_only.docs);
         assert!(!facts_only.fmt);
+        assert!(!facts_only.sn_locks);
+
+        let sn_only = select_pre_commit_checks(&["wave4/selfhost/src/emit.sn".to_owned()]);
+        assert!(sn_only.sn_locks);
+        assert!(!sn_only.fmt);
+    }
+
+    #[test]
+    fn check_sn_locks_passes_live_repo_and_detects_drift() -> Result<(), String> {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        super::check_sn_locks(&repo_root)?;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("sn-xtask-sn-lock-{}-{nanos}", std::process::id()));
+        let pkg_src = dir.join("pkg/src");
+        fs::create_dir_all(&pkg_src).map_err(|e| e.to_string())?;
+        let manifest = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n";
+        let mod_src = "pub fn f() -> U32 ! {} { 1 }\n";
+        fs::write(dir.join("pkg/sn.toml"), manifest).map_err(|e| e.to_string())?;
+        fs::write(pkg_src.join("lib.sn"), mod_src).map_err(|e| e.to_string())?;
+        let m_sha = crate::sha256::sha256_hex(manifest.as_bytes());
+        let f_sha = crate::sha256::sha256_hex(mod_src.as_bytes());
+        let good_lock = format!(
+            "schema_version = 1\npackage_name = \"demo\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{m_sha}\"\n\n[[module]]\nname = \"demo\"\npath = \"src/lib.sn\"\nsha256 = \"{f_sha}\"\nimports = []\n"
+        );
+        fs::write(dir.join("pkg/sn.lock"), &good_lock).map_err(|e| e.to_string())?;
+        super::check_one_sn_lock(&dir, "pkg/sn.lock")?;
+
+        fs::write(pkg_src.join("lib.sn"), "pub fn f() -> U32 ! {} { 2 }\n")
+            .map_err(|e| e.to_string())?;
+        let err = match super::check_one_sn_lock(&dir, "pkg/sn.lock") {
+            Ok(()) => return Err("expected drift error".to_owned()),
+            Err(e) => e,
+        };
+        assert!(err.contains("pkg-lock pkg/sn.toml"), "err={err}");
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 
     #[cfg(unix)]
