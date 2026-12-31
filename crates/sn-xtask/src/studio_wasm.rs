@@ -226,7 +226,9 @@ pub fn run_studio_wasm(
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_wasm_exports, run_studio_wasm};
+    use super::parse_wasm_exports;
+    #[cfg(unix)]
+    use super::run_studio_wasm;
 
     fn push_str(out: &mut Vec<u8>, s: &str) {
         out.push(s.len() as u8);

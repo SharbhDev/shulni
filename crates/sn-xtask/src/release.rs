@@ -699,6 +699,7 @@ fn validate_tar_verbose_listing(vlisting: &str, archive: &Path) -> Result<(), St
     Ok(())
 }
 
+#[cfg(any(not(windows), test))]
 fn is_zipinfo_mode_token(tok: &str) -> bool {
     tok.len() == 10
         && tok.as_bytes()[1..]
@@ -706,6 +707,7 @@ fn is_zipinfo_mode_token(tok: &str) -> bool {
             .all(|b| matches!(b, b'r' | b'w' | b'x' | b'-' | b's' | b'S' | b't' | b'T'))
 }
 
+#[cfg(any(not(windows), test))]
 fn validate_zip_mode_listing(mlisting: &str, archive: &Path) -> Result<(), String> {
     let max_lines = MAX_COPY_ENTRIES.saturating_add(8);
     for (seen, raw) in mlisting.lines().enumerate() {
