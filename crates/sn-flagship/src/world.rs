@@ -3,9 +3,9 @@
 use crate::core::sim::{
     BlitzMutator, BomberMutator, BowlMutator, BreakerMutator, BurstMutator, ClimbMutator,
     CrossMutator, CycleMutator, DashMutator, DefendMutator, DigMutator, DriftMutator, GolfMutator,
-    HockeyMutator, HopMutator, InvadeMutator, JoustMutator, LanderMutator, LodeMutator,
-    Match3Mutator, MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PoolMutator,
-    RaidMutator, RollMutator, RoverMutator, RunnerMutator, SliceMutator, SlideMutator,
+    HeliMutator, HockeyMutator, HopMutator, InvadeMutator, JoustMutator, LanderMutator,
+    LodeMutator, Match3Mutator, MazeMutator, MeteorMutator, MissileMutator, PinballMutator,
+    PoolMutator, RaidMutator, RollMutator, RoverMutator, RunnerMutator, SliceMutator, SlideMutator,
     StackMutator, StarMutator, TankMutator, TowerMutator, VialMutator, ViperMutator, VortexMutator,
     WorldOptics, WorldPack,
 };
@@ -167,6 +167,10 @@ impl WorldPack for ShulniWorld {
         "FORGE ROVER"
     }
 
+    fn heli_title(self) -> &'static str {
+        "FORGE HELI"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
@@ -317,6 +321,10 @@ impl WorldPack for ShulniWorld {
 
     fn rover_mutator(self) -> RoverMutator {
         RoverMutator::SlagTurbo
+    }
+
+    fn heli_mutator(self) -> HeliMutator {
+        HeliMutator::SlagRotor
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -539,6 +547,10 @@ impl WorldPack for ShulniWorld {
 
     fn rover_caption_start(self) -> &'static str {
         "A/D speed, W/Up jumps craters, Space fires dual plasma, B triggers Slag Turbo."
+    }
+
+    fn heli_caption_start(self) -> &'static str {
+        "A/D fly, W/S climb or descend, Space fires cannon, B triggers Slag Rotor."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

@@ -421,6 +421,17 @@ pub enum RoverMutator {
     PrismBeam,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Choplifter rescue helicopter game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeliMutator {
+    /// Sharbh `heli`: `B` launches EMP chaff flares clearing shells and stunning tanks (3.5s).
+    CedarFlare,
+    /// Shulni `slagheli`: `B` triggers rotor overdrive blast cracking bunkers and tanks (3.0s).
+    SlagRotor,
+    /// Prangri `prismheli`: `B` fires tractor beam boarding freed hostages and sweeping drones.
+    PrismLift,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -461,6 +472,7 @@ pub trait WorldPack: Copy {
     fn raid_title(self) -> &'static str;
     fn lode_title(self) -> &'static str;
     fn rover_title(self) -> &'static str;
+    fn heli_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -499,6 +511,7 @@ pub trait WorldPack: Copy {
     fn raid_mutator(self) -> RaidMutator;
     fn lode_mutator(self) -> LodeMutator;
     fn rover_mutator(self) -> RoverMutator;
+    fn heli_mutator(self) -> HeliMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -550,6 +563,7 @@ pub trait WorldPack: Copy {
     fn raid_caption_start(self) -> &'static str;
     fn lode_caption_start(self) -> &'static str;
     fn rover_caption_start(self) -> &'static str;
+    fn heli_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 
     /// Per-world cinema optics palette (`Sharbh` Legacy cyan, `Shulni` Ares crimson, `Prangri` ISO silver).

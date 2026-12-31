@@ -76,3 +76,5 @@ kata: 37-pit-refill-timer|developer|beginner|rustc_test|main.rs|steps_pit_refill
 hint: 37-pit-refill-timer|Skip entries already at 0, compute t.saturating_sub(dt_ms), and increment closed when rem == 0.
 kata: 38-crater-span-check|developer|beginner|rustc_test|main.rs|computes_clamped_crater_span_by_sector|Compute Clamped Crater Span|Compute base width 20 plus 6 per sector above 1, add roughness capped at 18, and clamp to 20..=56.
 hint: 38-crater-span-check|Use saturating_sub, saturating_mul, saturating_add, roughness.min(18), and clamp(20, 56).
+kata: 39-landing-speed-check|developer|beginner|rustc_test|main.rs|checks_safe_heli_touchdown_velocity|Check Safe Heli Touchdown Velocity|Return true when altitude <= 0, max_vx >= 0, max_vy >= 0, and saturating absolute velocities stay within limits.
+hint: 39-landing-speed-check|Return false early for altitude > 0 or negative limits, then compare vx.saturating_abs() and vy.saturating_abs().

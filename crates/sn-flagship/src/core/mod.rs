@@ -13,6 +13,7 @@ pub mod defend;
 pub mod dig;
 pub mod drift;
 pub mod golf;
+pub mod heli;
 pub mod hockey;
 pub mod hop;
 pub mod invade;
