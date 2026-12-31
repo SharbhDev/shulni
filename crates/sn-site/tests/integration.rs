@@ -1131,7 +1131,7 @@ fn island_studio_airlock_pins_content_addressed_sri_and_blocks_tampering() -> Re
     fs::write(&wasm_path, wasm_bytes).map_err(|e| e.to_string())?;
     assert!(verify_site_full(&repo, &out, SiteTarget::Website, "/", false, true).is_ok());
 
-    // 4. Oversized WASM (> 250 KiB gzip) fails build.
+    // 4. Oversized WASM (> 300 KiB gzip) fails build.
     let mut big = Vec::with_capacity(ISLAND_WASM_GZIP_HARD_CAP + 8192);
     let mut seed: u32 = 0x1234_5678;
     for _ in 0..(ISLAND_WASM_GZIP_HARD_CAP + 8192) {
