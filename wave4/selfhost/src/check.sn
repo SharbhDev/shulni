@@ -2976,7 +2976,7 @@ fn int_kid_ty(a: &AstBuf, m: U32, ei: U32, j: U32, t: U32, rd: U32) -> U32 {
     0
 }
 
-fn int_arms(sd: &[U32; 128], sf: &[U32; 128], slo: &[U64; 128], shi: &[U64; 128], st: U32, end: U32) -> IVal {
+fn int_arms(sd: &[U32; 512], sf: &[U32; 512], slo: &[U64; 512], shi: &[U64; 512], st: U32, end: U32) -> IVal {
     let typed: U32 = 0
     let other: U32 = 0
     let known = true
@@ -2984,13 +2984,13 @@ fn int_arms(sd: &[U32; 128], sf: &[U32; 128], slo: &[U64; 128], shi: &[U64; 128]
     let out = iv_other(0)
     let i = st
     while i < end {
-        let d = sd[i & 127]
-        let f = sf[i & 127]
+        let d = sd[i & 511]
+        let f = sf[i & 511]
         if f & 1 == 0 {
             lits = false
         }
         if is_int_ty(d) && f & 8 == 0 {
-            let v = iv(d, f, slo[i & 127], shi[i & 127])
+            let v = iv(d, f, slo[i & 511], shi[i & 511])
             out = if out.f & 8 != 0 {
                 v
             } else {
@@ -3027,18 +3027,18 @@ fn int_arms(sd: &[U32; 128], sf: &[U32; 128], slo: &[U64; 128], shi: &[U64; 128]
     iv_other(other)
 }
 
-fn int_node(a: &AstBuf, fi: U32, ei: U32, sd: &[U32; 128], sf: &[U32; 128], slo: &[U64; 128], shi: &[U64; 128], st: U32, n: U32) -> IVal {
+fn int_node(a: &AstBuf, fi: U32, ei: U32, sd: &[U32; 512], sf: &[U32; 512], slo: &[U64; 512], shi: &[U64; 512], st: U32, n: U32) -> IVal {
     let id: U32 = ei % EXPR_CAP
     let fii: U32 = fi % FN_CAP
     let m = a.fn_mod[fii]
     let k = a.ex_kind[id]
     let x = if n > 0 {
-        iv(sd[st & 127], sf[st & 127], slo[st & 127], shi[st & 127])
+        iv(sd[st & 511], sf[st & 511], slo[st & 511], shi[st & 511])
     } else {
         iv_other(0)
     }
     let y = if n > 1 {
-        iv(sd[st + 1 & 127], sf[st + 1 & 127], slo[st + 1 & 127], shi[st + 1 & 127])
+        iv(sd[st + 1 & 511], sf[st + 1 & 511], slo[st + 1 & 511], shi[st + 1 & 511])
     } else {
         iv_other(0)
     }
@@ -3216,10 +3216,10 @@ fn int_eval(a: &AstBuf, fi: U32, root: U32, tgt: U32, vln: &[U32; 64], vh: &[U64
     let wk: [U32; 512] = [1; 512]
     let wn: [U32; 512] = [0; 512]
     let wt: [U32; 512] = [0; 512]
-    let sd: [U32; 128] = [0; 128]
-    let sf: [U32; 128] = [0; 128]
-    let slo: [U64; 128] = [0; 128]
-    let shi: [U64; 128] = [0; 128]
+    let sd: [U32; 512] = [0; 512]
+    let sf: [U32; 512] = [0; 512]
+    let slo: [U64; 512] = [0; 512]
+    let shi: [U64; 512] = [0; 512]
     let mn: [U32; 8] = [0; 8]
     let md: [U32; 8] = [0; 8]
     let mc: U32 = 0
@@ -3234,7 +3234,7 @@ fn int_eval(a: &AstBuf, fi: U32, root: U32, tgt: U32, vln: &[U32; 64], vh: &[U64
         let t = wt[sp & 511]
         if step == 3 {
             mn[mc & 7] = ei
-            md[mc & 7] = sd[vsp - 1 & 127]
+            md[mc & 7] = sd[vsp - 1 & 511]
             mc += 1
             continue
         }
@@ -3263,11 +3263,11 @@ fn int_eval(a: &AstBuf, fi: U32, root: U32, tgt: U32, vln: &[U32; 64], vh: &[U64
             }
             if j < n {
                 if keep == 1 && vsp > 0 {
-                    rd = sd[vsp - 1 & 127]
+                    rd = sd[vsp - 1 & 511]
                 }
                 let kt = int_kid_ty(a, m, ei, j, t, rd)
                 if kt == 0 && k == EX_ARR_LIT && j > 0 && vsp > 0 {
-                    kt = sd[vsp - 1 & 127]
+                    kt = sd[vsp - 1 & 511]
                 }
                 wk[sp & 511] = 5 + 8 * (j + 1)
                 sp += 1
@@ -3313,7 +3313,7 @@ fn int_eval(a: &AstBuf, fi: U32, root: U32, tgt: U32, vln: &[U32; 64], vh: &[U64
         if wide {
             n = keep
         }
-        if n > vsp || vsp - n >= 128 {
+        if n > vsp || vsp - n >= 512 {
             return iv_err(ERR_PARSE_CAP)
         }
         let st = vsp - n
@@ -3376,10 +3376,10 @@ fn int_eval(a: &AstBuf, fi: U32, root: U32, tgt: U32, vln: &[U32; 64], vh: &[U64
                 return iv_err(e)
             }
         }
-        sd[st & 127] = r.d
-        sf[st & 127] = r.f
-        slo[st & 127] = r.lo
-        shi[st & 127] = r.hi
+        sd[st & 511] = r.d
+        sf[st & 511] = r.f
+        slo[st & 511] = r.lo
+        shi[st & 511] = r.hi
         vsp = st + 1
     }
     iv(sd[0], sf[0], slo[0], shi[0])

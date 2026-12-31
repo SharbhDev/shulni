@@ -6,7 +6,7 @@ manifest_sha256 = "46516b2cbf1efef0697350fdc95a6725e9a11bdc110b3f6b03b2f48283772
 [[module]]
 name = "check"
 path = "src/check.sn"
-sha256 = "4a1f8fd4645f117df352517ef72f7586dfe446c273e3197e79b6aa22502fdf86"
+sha256 = "da584665659411041f6cffeacbba5b39067f59acb7381773f6db8bfc9df61a1b"
 imports = ["emit", "lex", "parse"]
 
 [[module]]

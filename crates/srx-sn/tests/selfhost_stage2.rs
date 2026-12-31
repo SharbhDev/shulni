@@ -5964,7 +5964,19 @@ const INT_SINK_CASES: &[(&str, &str, u32)] = &[
 /// Runs each `INT_SINK_CASES` source through both compilers.
 fn assert_int_sinks_match_stage1(host_bin: &Path, out_dir: &Path) -> Result<(), String> {
     let mut wrong = String::new();
-    for (label, src, rc) in INT_SINK_CASES {
+    // The check holds one value for each arm of a `match`.
+    let mut arms = String::new();
+    for i in 0..200 {
+        write!(arms, "{i} => {i}, ").map_err(|e| e.to_string())?;
+    }
+    let many_fit = format!("pub fn f(x: U32) -> U8 ! {{}} {{ match x {{ {arms}_ => 1 }} }}\n");
+    let many_narrow =
+        format!("pub fn f(x: U32, b: U64) -> U8 ! {{}} {{ match x {{ {arms}_ => b }} }}\n");
+    let many_arms = [
+        ("many_fit", many_fit.as_str(), 0),
+        ("many_narrow", many_narrow.as_str(), 53),
+    ];
+    for (label, src, rc) in INT_SINK_CASES.iter().chain(&many_arms) {
         let sn = out_dir.join(format!("sink_{label}.sn"));
         fs::write(&sn, src).map_err(|e| e.to_string())?;
         assert_eq!(
