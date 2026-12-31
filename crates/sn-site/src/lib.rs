@@ -1024,6 +1024,10 @@ mod hardening_tests {
         assert!(stage_arcade_assets(&dir_link.join("existing_sub"), &dir).is_err());
         assert!(stage_island_assets(&dir_link.join("existing_sub"), &dir).is_err());
         assert!(stage_flagship_assets(&dir_link.join("existing_sub"), &dir).is_err());
+        assert!(ingest_repo(&dir_link).is_err());
+        assert!(
+            crate::pages_deploy::collect_deploy_bundle(&dir_link.join("existing_sub")).is_err()
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

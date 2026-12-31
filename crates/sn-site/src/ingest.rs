@@ -317,6 +317,8 @@ fn parse_katas_yaml(raw: &str) -> Result<Vec<KataEntry>, SiteError> {
 }
 
 pub fn ingest_repo(repo_root: &Path) -> Result<SiteData, SiteError> {
+    crate::reject_symlink_ancestors(repo_root)?;
+    crate::reject_symlink_dir(repo_root)?;
     let version = read_regular_utf8_capped(&repo_root.join("VERSION"), MAX_INGEST_BYTES)?
         .trim()
         .to_owned();

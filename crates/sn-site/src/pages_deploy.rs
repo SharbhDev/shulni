@@ -424,6 +424,11 @@ fn walk_bundle_files(
                 ));
             }
             files.push((rel, path));
+        } else {
+            return Err(SiteError::SecurityViolation(format!(
+                "Deploy bundle entry '{}' must be a regular file or directory.",
+                crate::cli::sanitize_terminal_text(&path.display().to_string())
+            )));
         }
     }
     Ok(())
