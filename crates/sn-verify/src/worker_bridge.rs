@@ -607,7 +607,7 @@ pub fn validate_worker_binary_path(path: &Path) -> Result<PathBuf, String> {
     }
     let meta = fs::symlink_metadata(&validated)
         .map_err(|e| sanitize_diagnostic_text(&format!("verify worker binary unavailable: {e}")))?;
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+    if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
         return Err("verify worker binary must be a regular non-symlink file".to_owned());
     }
     Ok(normalize_exec_path(validated))
@@ -616,7 +616,7 @@ pub fn validate_worker_binary_path(path: &Path) -> Result<PathBuf, String> {
 fn is_shulni_workspace_root(dir: &Path) -> bool {
     let is_file = |p: PathBuf| {
         fs::symlink_metadata(p)
-            .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_file())
+            .is_ok_and(|m| !crate::is_symlink_or_reparse(&m) && m.file_type().is_file())
     };
     is_file(dir.join("Cargo.toml"))
         && (is_file(dir.join("crates/srx-sn/Cargo.toml"))
@@ -653,6 +653,9 @@ pub fn resolve_verify_worker_bin(explicit: Option<&Path>) -> Result<Option<PathB
                     .join("target")
                     .join("bootstrap")
                     .join(bootstrap_worker_name());
+                if let Some(parent) = candidate.parent() {
+                    crate::check_safe_ancestors_nofollow(parent, "verify worker binary")?;
+                }
                 if fs::symlink_metadata(&candidate).is_ok() {
                     return validate_worker_binary_path(&candidate).map(Some);
                 }

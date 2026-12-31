@@ -114,12 +114,12 @@ fn load_ext(cache_dir: &Path, key: &str, ext: &str) -> Option<CachedVerdict> {
     }
     crate::check_safe_ancestors_nofollow(cache_dir, "cache directory").ok()?;
     let dir_meta = fs::symlink_metadata(cache_dir).ok()?;
-    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+    if crate::is_symlink_or_reparse(&dir_meta) || !dir_meta.is_dir() {
         return None;
     }
     let path = cache_dir.join(format!("{key}.{ext}"));
     let pre = fs::symlink_metadata(&path).ok()?;
-    if pre.file_type().is_symlink() || !pre.is_file() || pre.len() > MAX_CACHE_BYTES {
+    if crate::is_symlink_or_reparse(&pre) || !pre.is_file() || pre.len() > MAX_CACHE_BYTES {
         return None;
     }
     let mut opts = OpenOptions::new();
@@ -131,7 +131,10 @@ fn load_ext(cache_dir: &Path, key: &str, ext: &str) -> Option<CachedVerdict> {
     }
     let file = opts.open(&path).ok()?;
     let post = file.metadata().ok()?;
-    if !post.file_type().is_file() || post.len() > MAX_CACHE_BYTES {
+    if crate::is_symlink_or_reparse(&post)
+        || !post.file_type().is_file()
+        || post.len() > MAX_CACHE_BYTES
+    {
         return None;
     }
     #[cfg(unix)]
@@ -442,5 +445,37 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cache_rejects_windows_ntfs_junction_dir() -> Result<(), String> {
+        let root = unique_temp_dir("junction");
+        let real_dir = root.join("real");
+        fs::create_dir_all(&real_dir).map_err(|e| e.to_string())?;
+        let junction = root.join("junction_dir");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&real_dir)
+            .status()
+            .map_err(|e| e.to_string())?;
+        assert!(status.success(), "mklink /J failed");
+
+        let key = "e".repeat(64);
+        let entry = sample_verdict();
+        store(&real_dir, &key, &entry)?;
+        assert!(store(&junction, &key, &entry).is_err());
+        assert!(load(&junction, &key).is_none());
+
+        let _ = fs::remove_dir(&junction);
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn write_atomic_nofollow_rejects_missing_or_dot_file_names() {
+        assert!(crate::write_atomic_nofollow(Path::new("."), b"x", "cache").is_err());
+        assert!(crate::write_atomic_nofollow(Path::new(".."), b"x", "cache").is_err());
     }
 }

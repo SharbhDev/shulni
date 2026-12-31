@@ -202,7 +202,10 @@ fn is_real_dir(path: &Path) -> bool {
 /// Rejects any existing symlink or non-directory ancestor along `dir`.
 pub fn check_safe_ancestors_nofollow(dir: &Path, label: &str) -> Result<(), String> {
     for ancestor in dir.ancestors() {
-        if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
+        if ancestor.as_os_str().is_empty()
+            || ancestor.parent().is_none()
+            || is_system_root_symlink(ancestor)
+        {
             continue;
         }
         match fs::symlink_metadata(ancestor) {
@@ -331,7 +334,8 @@ pub(crate) fn write_atomic_nofollow(path: &Path, bytes: &[u8], label: &str) -> R
     let fname = path
         .file_name()
         .and_then(|n| n.to_str())
-        .unwrap_or("verify");
+        .filter(|n| !n.is_empty() && *n != "." && *n != "..")
+        .ok_or_else(|| format!("{label} target must end with a valid UTF-8 file name"))?;
     let pid = std::process::id();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -369,7 +373,7 @@ pub(crate) fn write_atomic_nofollow(path: &Path, bytes: &[u8], label: &str) -> R
         let fmeta = file
             .metadata()
             .map_err(|e| scrub_secret_text(&format!("failed stating {label} temp file: {e}")))?;
-        if !fmeta.file_type().is_file() {
+        if is_symlink_or_reparse(&fmeta) || !fmeta.file_type().is_file() {
             return Err(format!("{label} temp file must be a regular file"));
         }
         file.write_all(bytes)
@@ -431,7 +435,7 @@ pub fn read_regular_sn_file(path: &Path) -> Result<String, String> {
     let post = file
         .metadata()
         .map_err(|e| scrub_secret_text(&format!("read failed: {e}")))?;
-    if !post.file_type().is_file() {
+    if is_symlink_or_reparse(&post) || !post.file_type().is_file() {
         return Err("input path must be a regular file, not a symlink".to_owned());
     }
     if post.len() > MAX_SN_FILE_BYTES {
