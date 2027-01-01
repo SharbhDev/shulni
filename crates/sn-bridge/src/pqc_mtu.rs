@@ -187,8 +187,13 @@ fn skip_csi_sequence_inner(
             break;
         }
     }
+    let inter_range = if preserve_bare_tail {
+        '!'..='/'
+    } else {
+        ' '..='/'
+    };
     while let Some(&c) = chars.peek() {
-        if (' '..='/').contains(&c) {
+        if inter_range.contains(&c) {
             saw_param_or_inter = true;
             let _ = chars.next();
         } else {
@@ -233,16 +238,28 @@ fn normalize_for_canary_scan_inner(input: &str, preserve_bare_esc_tail: bool) ->
                     let _ = chars.next();
                     skip_st_sequence(&mut chars, false);
                 }
-                Some(' '..='/') => {
-                    while let Some(&c) = chars.peek() {
-                        if (' '..='/').contains(&c) {
+                Some(c)
+                    if (if preserve_bare_esc_tail {
+                        '!'..='/'
+                    } else {
+                        ' '..='/'
+                    })
+                    .contains(&c) =>
+                {
+                    let inter_range = if preserve_bare_esc_tail {
+                        '!'..='/'
+                    } else {
+                        ' '..='/'
+                    };
+                    while let Some(&next) = chars.peek() {
+                        if inter_range.contains(&next) {
                             let _ = chars.next();
                         } else {
                             break;
                         }
                     }
-                    if let Some(&c) = chars.peek()
-                        && ('0'..='~').contains(&c)
+                    if let Some(&next) = chars.peek()
+                        && ('0'..='~').contains(&next)
                     {
                         let _ = chars.next();
                     }
@@ -330,16 +347,28 @@ fn strip_escapes_preserve_body_inner(input: &str, preserve_bare_esc_tail: bool) 
                 Some('P' | 'X' | '^' | '_' | '\\') => {
                     let _ = chars.next();
                 }
-                Some(' '..='/') => {
-                    while let Some(&c) = chars.peek() {
-                        if (' '..='/').contains(&c) {
+                Some(c)
+                    if (if preserve_bare_esc_tail {
+                        '!'..='/'
+                    } else {
+                        ' '..='/'
+                    })
+                    .contains(&c) =>
+                {
+                    let inter_range = if preserve_bare_esc_tail {
+                        '!'..='/'
+                    } else {
+                        ' '..='/'
+                    };
+                    while let Some(&next) = chars.peek() {
+                        if inter_range.contains(&next) {
                             let _ = chars.next();
                         } else {
                             break;
                         }
                     }
-                    if let Some(&c) = chars.peek()
-                        && ('0'..='~').contains(&c)
+                    if let Some(&next) = chars.peek()
+                        && ('0'..='~').contains(&next)
                     {
                         let _ = chars.next();
                     }
@@ -960,7 +989,7 @@ fn scrub_telemetry_pass(raw: &str, strip_plain: bool, preserve_bare_esc_tail: bo
     let mut cursor = 0usize;
     while cursor < raw.len() {
         let rest = &raw[cursor..];
-        if is_bearer_word_boundary(raw, cursor)
+        if (cursor == plain_start || is_bearer_word_boundary(raw, cursor))
             && let Some(bearer_prefix_len) = match_bearer_prefix(rest)
         {
             push_plain(
@@ -970,10 +999,15 @@ fn scrub_telemetry_pass(raw: &str, strip_plain: bool, preserve_bare_esc_tail: bo
                 preserve_bare_esc_tail,
             );
             let after_prefix = &rest[bearer_prefix_len..];
-            let end_rel = if match_bearer_prefix(after_prefix).is_some()
-                || starts_with_ignore_ascii_case(after_prefix, "-----BEGIN ")
+            let mut esc_lead = 0usize;
+            while let Some(step) = skip_ansi_escape_prefix(&after_prefix[esc_lead..]) {
+                esc_lead += step;
+            }
+            let after_lead = &after_prefix[esc_lead..];
+            let end_rel = if match_bearer_prefix(after_lead).is_some()
+                || starts_with_ignore_ascii_case(after_lead, "-----BEGIN ")
             {
-                0
+                esc_lead
             } else {
                 find_secret_token_end(after_prefix)
             };
@@ -1795,5 +1829,36 @@ mod pqc_mtu_hardening_tests {
             scrub_telemetry_record("plain \x1b(Btext\x1b[31m ok\x1b[0m"),
             "plain text ok"
         );
+    }
+
+    #[test]
+    fn closes_space_eating_csi_esc_split_and_escaped_chained_bearer_bypasses() {
+        for (raw, leak) in [
+            ("\u{009B}31 sk_\x1b[31mlive_c1_space", "live_c1_space"),
+            ("\x1b sk_\x1b[31mlive_esc_space", "live_esc_space"),
+        ] {
+            assert!(contains_secret_canary(raw), "missed canary: {raw:?}");
+            let scrubbed = scrub_telemetry_record(raw);
+            assert_eq!(scrubbed, " [REDACTED:K-INV-12]", "mismatch for {raw:?}");
+            assert!(!scrubbed.contains(leak), "leaked {leak:?} in {scrubbed:?}");
+        }
+
+        for (raw, leak) in [
+            (
+                "Authorization: Bearer \x1b[31;1mBearer real_secret",
+                "real_secret",
+            ),
+            (
+                "Authorization: Bearer \x1b[31;1m-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----",
+                "MIIE",
+            ),
+        ] {
+            assert!(contains_secret_canary(raw), "missed canary: {raw:?}");
+            let scrubbed = scrub_telemetry_record(raw);
+            assert!(
+                scrubbed.contains(TELEMETRY_REDACTED_TAG) && !scrubbed.contains(leak),
+                "leaked {leak:?} in {scrubbed:?}"
+            );
+        }
     }
 }
