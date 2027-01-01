@@ -2551,6 +2551,345 @@ impl SnDtnTombstoneWire {
     }
 }
 
+/// Current schema version for [`ProofCertificateV1`] (`RFC-H4`).
+pub const PROOF_CERTIFICATE_SCHEMA_VER: u32 = 1;
+/// Subdirectory inside `.srx-depot/` holding proof certificates (`RFC-H4`).
+pub const PROOF_CERTIFICATES_DIR: &str = "proofs";
+/// Maximum accepted byte size for one serialized `ProofCertificateV1` TOML file.
+pub const MAX_PROOF_CERTIFICATE_BYTES: usize = 64 * 1024;
+/// Mandatory `SN-ASSURE-01..06` assurance controls required on every certificate.
+pub const SN_ASSURE_CONTROLS: &[&str; 6] = &[
+    "SN-ASSURE-01",
+    "SN-ASSURE-02",
+    "SN-ASSURE-03",
+    "SN-ASSURE-04",
+    "SN-ASSURE-05",
+    "SN-ASSURE-06",
+];
+
+fn is_nonzero_lower_hex_64(raw: &str) -> bool {
+    raw.len() == 64
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && raw.bytes().any(|b| b != b'0')
+}
+
+fn has_bad_cert_text(raw: &str) -> bool {
+    crate::graph::has_forbidden_invisible_or_bidi(raw)
+        || raw.contains('\n')
+        || raw.contains('\r')
+        || raw.contains('"')
+        || raw.contains('\\')
+        || crate::inspect::scrub_secret_text(raw) != raw
+}
+
+/// Proof-carrying artifact certificate stored in `.srx-depot/proofs/<artifact_blake3>.toml`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProofCertificateV1 {
+    pub schema_ver: u32,
+    pub artifact_blake3_hex: String,
+    pub graph_root_blake3_hex: String,
+    pub check_tier0_passed: bool,
+    pub effect_row: Vec<String>,
+    pub sn_assure_receipts: BTreeMap<String, String>,
+    pub cvc5_witness_blake3_hex: Option<String>,
+    pub summary: String,
+}
+
+impl ProofCertificateV1 {
+    /// Validates schema version, digests, `Check Tier 0`, `SN-ASSURE-01..06`, and text hygiene.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_ver != PROOF_CERTIFICATE_SCHEMA_VER {
+            return Err(format!(
+                "invalid ProofCertificateV1 schema_ver {} (expected {PROOF_CERTIFICATE_SCHEMA_VER})",
+                self.schema_ver
+            ));
+        }
+        if !self.check_tier0_passed {
+            return Err("ProofCertificateV1 requires check_tier0_passed = true".to_owned());
+        }
+        if !is_nonzero_lower_hex_64(&self.artifact_blake3_hex) {
+            return Err("invalid artifact_blake3_hex in ProofCertificateV1".to_owned());
+        }
+        if !is_nonzero_lower_hex_64(&self.graph_root_blake3_hex) {
+            return Err("invalid graph_root_blake3_hex in ProofCertificateV1".to_owned());
+        }
+        if let Some(witness) = self.cvc5_witness_blake3_hex.as_deref()
+            && !is_nonzero_lower_hex_64(witness)
+        {
+            return Err("invalid cvc5_witness_blake3_hex in ProofCertificateV1".to_owned());
+        }
+        for &ctrl in SN_ASSURE_CONTROLS {
+            let Some(val) = self.sn_assure_receipts.get(ctrl) else {
+                return Err(format!(
+                    "ProofCertificateV1 missing mandatory assurance receipt '{ctrl}'"
+                ));
+            };
+            if !is_nonzero_lower_hex_64(val) {
+                return Err(format!(
+                    "ProofCertificateV1 receipt '{ctrl}' must be 64 non-zero lowercase hex chars"
+                ));
+            }
+        }
+        for eff in &self.effect_row {
+            if eff.trim().is_empty() || eff.contains(',') || has_bad_cert_text(eff) {
+                return Err(format!("invalid effect_row entry '{eff}'"));
+            }
+        }
+        if self.summary.trim().is_empty()
+            || self.summary.len() > 256
+            || has_bad_cert_text(&self.summary)
+        {
+            return Err(
+                "ProofCertificateV1 summary must be 1..=256 clean bytes without secrets/BiDi"
+                    .to_owned(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Encodes the certificate into deterministic canonical TOML.
+    pub fn to_canonical_toml(&self) -> Result<String, String> {
+        self.validate()?;
+        let mut effects = self.effect_row.clone();
+        effects.sort();
+        effects.dedup();
+        let mut out = String::with_capacity(1024);
+        let _ = writeln!(out, "schema_ver = {}", self.schema_ver);
+        let _ = writeln!(
+            out,
+            "artifact_blake3_hex = \"{}\"",
+            self.artifact_blake3_hex
+        );
+        let _ = writeln!(
+            out,
+            "graph_root_blake3_hex = \"{}\"",
+            self.graph_root_blake3_hex
+        );
+        let _ = writeln!(out, "check_tier0_passed = {}", self.check_tier0_passed);
+        let _ = writeln!(out, "effect_row = \"{}\"", effects.join(","));
+        if let Some(witness) = self.cvc5_witness_blake3_hex.as_deref() {
+            let _ = writeln!(out, "cvc5_witness_blake3_hex = \"{witness}\"");
+        }
+        let _ = writeln!(out, "summary = \"{}\"", self.summary);
+        for (k, v) in &self.sn_assure_receipts {
+            if has_bad_cert_text(k) || !is_nonzero_lower_hex_64(v) {
+                return Err(format!("invalid sn_assure_receipts entry '{k}'"));
+            }
+            let _ = writeln!(out, "receipt_{k} = \"{v}\"");
+        }
+        if out.len() > MAX_PROOF_CERTIFICATE_BYTES {
+            return Err("serialized ProofCertificateV1 exceeds 64 KiB cap".to_owned());
+        }
+        Ok(out)
+    }
+
+    /// Parses and validates a canonical [`ProofCertificateV1`] TOML string fail-closed.
+    pub fn parse_canonical_toml(raw: &str) -> Result<Self, String> {
+        if raw.len() > MAX_PROOF_CERTIFICATE_BYTES {
+            return Err("ProofCertificateV1 exceeds 64 KiB cap".to_owned());
+        }
+        if crate::graph::has_forbidden_invisible_or_bidi(raw) {
+            return Err("ProofCertificateV1 contains forbidden control/BiDi chars".to_owned());
+        }
+        let mut schema_ver: Option<u32> = None;
+        let mut artifact_blake3_hex: Option<String> = None;
+        let mut graph_root_blake3_hex: Option<String> = None;
+        let mut check_tier0_passed: Option<bool> = None;
+        let mut effect_row: Option<Vec<String>> = None;
+        let mut cvc5_witness_blake3_hex: Option<String> = None;
+        let mut summary: Option<String> = None;
+        let mut sn_assure_receipts: BTreeMap<String, String> = BTreeMap::new();
+
+        let unquote = |v: &str| -> Result<String, String> {
+            v.strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .map(str::to_owned)
+                .ok_or_else(|| format!("expected quoted TOML string, got '{v}'"))
+        };
+
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let (k, v) = trimmed
+                .split_once('=')
+                .map(|(a, b)| (a.trim(), b.trim()))
+                .ok_or_else(|| format!("invalid TOML line '{trimmed}'"))?;
+            match k {
+                "schema_ver" => {
+                    if schema_ver.is_some() {
+                        return Err("duplicate schema_ver".to_owned());
+                    }
+                    schema_ver = Some(
+                        v.parse::<u32>()
+                            .map_err(|_| "invalid schema_ver".to_owned())?,
+                    );
+                }
+                "artifact_blake3_hex" => {
+                    if artifact_blake3_hex.is_some() {
+                        return Err("duplicate artifact_blake3_hex".to_owned());
+                    }
+                    artifact_blake3_hex = Some(unquote(v)?);
+                }
+                "graph_root_blake3_hex" => {
+                    if graph_root_blake3_hex.is_some() {
+                        return Err("duplicate graph_root_blake3_hex".to_owned());
+                    }
+                    graph_root_blake3_hex = Some(unquote(v)?);
+                }
+                "check_tier0_passed" => {
+                    if check_tier0_passed.is_some() {
+                        return Err("duplicate check_tier0_passed".to_owned());
+                    }
+                    check_tier0_passed = Some(match v {
+                        "true" => true,
+                        "false" => false,
+                        _ => return Err("invalid check_tier0_passed boolean".to_owned()),
+                    });
+                }
+                "effect_row" => {
+                    if effect_row.is_some() {
+                        return Err("duplicate effect_row".to_owned());
+                    }
+                    let csv = unquote(v)?;
+                    effect_row = Some(if csv.is_empty() {
+                        Vec::new()
+                    } else {
+                        csv.split(',').map(str::to_owned).collect()
+                    });
+                }
+                "cvc5_witness_blake3_hex" => {
+                    if cvc5_witness_blake3_hex.is_some() {
+                        return Err("duplicate cvc5_witness_blake3_hex".to_owned());
+                    }
+                    cvc5_witness_blake3_hex = Some(unquote(v)?);
+                }
+                "summary" => {
+                    if summary.is_some() {
+                        return Err("duplicate summary".to_owned());
+                    }
+                    summary = Some(unquote(v)?);
+                }
+                other if other.starts_with("receipt_") => {
+                    let ctrl = other
+                        .strip_prefix("receipt_")
+                        .ok_or_else(|| "invalid receipt key".to_owned())?;
+                    if sn_assure_receipts
+                        .insert(ctrl.to_owned(), unquote(v)?)
+                        .is_some()
+                    {
+                        return Err(format!("duplicate receipt '{ctrl}'"));
+                    }
+                }
+                other => return Err(format!("unknown ProofCertificateV1 key '{other}'")),
+            }
+        }
+        let cert = Self {
+            schema_ver: schema_ver.ok_or_else(|| "missing schema_ver".to_owned())?,
+            artifact_blake3_hex: artifact_blake3_hex
+                .ok_or_else(|| "missing artifact_blake3_hex".to_owned())?,
+            graph_root_blake3_hex: graph_root_blake3_hex
+                .ok_or_else(|| "missing graph_root_blake3_hex".to_owned())?,
+            check_tier0_passed: check_tier0_passed
+                .ok_or_else(|| "missing check_tier0_passed".to_owned())?,
+            effect_row: effect_row.ok_or_else(|| "missing effect_row".to_owned())?,
+            sn_assure_receipts,
+            cvc5_witness_blake3_hex,
+            summary: summary.ok_or_else(|| "missing summary".to_owned())?,
+        };
+        cert.validate()?;
+        Ok(cert)
+    }
+
+    /// Computes the canonical `BLAKE3` digest over the serialized certificate TOML.
+    pub fn certificate_blake3_hex(&self) -> Result<String, String> {
+        Ok(crate::blake3::blake3_hex(
+            self.to_canonical_toml()?.as_bytes(),
+        ))
+    }
+}
+
+/// Atomically writes `cert` to `<depot_dir>/proofs/<artifact_blake3>.toml` (`O_NOFOLLOW`, `0600`).
+pub fn write_proof_certificate(
+    depot_dir: &Path,
+    cert: &ProofCertificateV1,
+) -> Result<std::path::PathBuf, String> {
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let toml = cert.to_canonical_toml()?;
+    let proofs_dir = depot_dir.join(PROOF_CERTIFICATES_DIR);
+    check_safe_ancestors_nofollow(&proofs_dir)?;
+    match fs::symlink_metadata(&proofs_dir) {
+        Ok(meta) => {
+            if crate::backend_common::is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
+                return Err("refusing symlink or non-directory proofs dir".to_owned());
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(&proofs_dir).map_err(|err| format!("create proofs dir: {err}"))?;
+        }
+        Err(e) => return Err(format!("stat proofs dir: {e}")),
+    }
+    let file_name = format!("{}.toml", cert.artifact_blake3_hex);
+    let target = proofs_dir.join(&file_name);
+    if let Ok(meta) = fs::symlink_metadata(&target)
+        && (crate::backend_common::is_symlink_or_reparse(&meta) || !meta.file_type().is_file())
+    {
+        return Err("refusing symlink or non-regular proof certificate file".to_owned());
+    }
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = proofs_dir.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600)
+            .custom_flags(crate::unix_open_custom_flags());
+    }
+    let mut file = opts
+        .open(&tmp)
+        .map_err(|e| format!("create temp proof cert: {e}"))?;
+    if let Err(e) = file
+        .write_all(toml.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("write temp proof cert: {e}"));
+    }
+    drop(file);
+    fs::rename(&tmp, &target).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("commit proof cert: {e}")
+    })?;
+    Ok(target)
+}
+
+/// Reads and validates `<depot_dir>/proofs/<artifact_blake3_hex>.toml` (`O_NOFOLLOW`, bounded).
+pub fn read_proof_certificate(
+    depot_dir: &Path,
+    artifact_blake3_hex: &str,
+) -> Result<ProofCertificateV1, String> {
+    if !is_nonzero_lower_hex_64(artifact_blake3_hex) {
+        return Err("invalid artifact_blake3_hex lookup key".to_owned());
+    }
+    let proofs_dir = depot_dir.join(PROOF_CERTIFICATES_DIR);
+    check_safe_dir_nofollow(&proofs_dir)?;
+    let target = proofs_dir.join(format!("{artifact_blake3_hex}.toml"));
+    let bytes = read_regular_file_capped(&target, MAX_PROOF_CERTIFICATE_BYTES)?;
+    let raw = String::from_utf8(bytes).map_err(|e| format!("proof cert not UTF-8: {e}"))?;
+    let cert = ProofCertificateV1::parse_canonical_toml(&raw)?;
+    if cert.artifact_blake3_hex != artifact_blake3_hex {
+        return Err("proof certificate artifact_blake3_hex does not match filename".to_owned());
+    }
+    Ok(cert)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

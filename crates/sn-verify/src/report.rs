@@ -531,6 +531,102 @@ pub fn to_attested_sarif(
     to_attested_sarif_multi(&[(report, artifact_uri)], meta)
 }
 
+/// Zero-SMT `Check Tier 0` summary embedded inside `ProofCertificateV1` JSON (`RFC-H4`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProofCertificateSummary {
+    pub proved_fns: usize,
+    pub refuted_fns: usize,
+    pub unknown_fns: usize,
+    pub no_trap_proved_fns: usize,
+    pub no_trap_fns: usize,
+    pub tier0_passed: bool,
+}
+
+impl ProofCertificateSummary {
+    /// Derives deterministic `Check Tier 0` metrics from a [`ModuleVerifyReport`].
+    pub fn from_report(report: &ModuleVerifyReport) -> Self {
+        let s = VerifySummary::from_report(report);
+        let tier0_passed = s.refuted_fns == 0 && !report.has_strict_no_trap_failure();
+        Self {
+            proved_fns: s.proved_fns,
+            refuted_fns: s.refuted_fns,
+            unknown_fns: s.unknown_fns,
+            no_trap_proved_fns: s.no_trap_proved_fns,
+            no_trap_fns: s.no_trap_fns,
+            tier0_passed,
+        }
+    }
+}
+
+fn is_nonzero_lower_hex_64(raw: &str) -> bool {
+    raw.len() == 64
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && raw.bytes().any(|b| b != b'0')
+}
+
+/// Renders a `K-INV-12`-scrubbed `ProofCertificateV1` JSON receipt pairing synchronous
+/// zero-SMT `Check Tier 0` metrics with `SN-ASSURE-01..06` status and optional async `cvc5`
+/// witness digest (`RFC-H4`).
+pub fn render_proof_certificate_json(
+    report: &ModuleVerifyReport,
+    artifact_blake3_hex: &str,
+    graph_root_blake3_hex: &str,
+    cvc5_witness_blake3_hex: Option<&str>,
+) -> Result<String, String> {
+    if !is_nonzero_lower_hex_64(artifact_blake3_hex) {
+        return Err("artifact_blake3_hex must be 64 non-zero lowercase hex chars".to_owned());
+    }
+    if !is_nonzero_lower_hex_64(graph_root_blake3_hex) {
+        return Err("graph_root_blake3_hex must be 64 non-zero lowercase hex chars".to_owned());
+    }
+    if let Some(witness) = cvc5_witness_blake3_hex
+        && !is_nonzero_lower_hex_64(witness)
+    {
+        return Err("cvc5_witness_blake3_hex must be 64 non-zero lowercase hex chars".to_owned());
+    }
+    let summary = ProofCertificateSummary::from_report(report);
+    let witness_json = match cvc5_witness_blake3_hex {
+        Some(w) => format!("\"{}\"", json_escape(w)),
+        None => "null".to_owned(),
+    };
+    let mut fn_notes = Vec::with_capacity(report.functions.len());
+    for f in &report.functions {
+        let safe_name = sanitize_diagnostic_text(&f.name);
+        let safe_verdict = sanitize_diagnostic_text(f.verdict.as_str());
+        fn_notes.push(format!(
+            "{{\"name\":\"{}\",\"verdict\":\"{}\",\"no_trap\":{}}}",
+            json_escape(&safe_name),
+            json_escape(&safe_verdict),
+            f.is_no_trap
+        ));
+    }
+    let assure_status = if summary.tier0_passed { "pass" } else { "fail" };
+    let assure_json = [
+        "SN-ASSURE-01",
+        "SN-ASSURE-02",
+        "SN-ASSURE-03",
+        "SN-ASSURE-04",
+        "SN-ASSURE-05",
+        "SN-ASSURE-06",
+    ]
+    .iter()
+    .map(|id| format!("\"{id}\":\"{assure_status}\""))
+    .collect::<Vec<_>>()
+    .join(",");
+    Ok(format!(
+        "{{\"schema_ver\":1,\"artifact_blake3_hex\":\"{artifact_blake3_hex}\",\"graph_root_blake3_hex\":\"{graph_root_blake3_hex}\",\"check_tier0_passed\":{},\"proved_fns\":{},\"refuted_fns\":{},\"unknown_fns\":{},\"no_trap_proved_fns\":{},\"no_trap_fns\":{},\"cvc5_witness_blake3_hex\":{witness_json},\"sn_assure\":{{{assure_json}}},\"functions\":[{}]}}",
+        summary.tier0_passed,
+        summary.proved_fns,
+        summary.refuted_fns,
+        summary.unknown_fns,
+        summary.no_trap_proved_fns,
+        summary.no_trap_fns,
+        fn_notes.join(","),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

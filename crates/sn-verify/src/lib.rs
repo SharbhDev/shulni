@@ -34,8 +34,9 @@ pub use liveness::{
     EXIT_DETECTOR_INERT, LivenessError, LivenessFixtureResult, LivenessReport, run_liveness_suite,
 };
 pub use report::{
-    AttestedSarifBundle, SHARBH_SARIF_PREDICATE_V1, SarifAttestationMeta, VerifySummary,
-    to_attested_sarif, to_attested_sarif_multi, to_sarif, to_sarif_multi,
+    AttestedSarifBundle, ProofCertificateSummary, SHARBH_SARIF_PREDICATE_V1, SarifAttestationMeta,
+    VerifySummary, render_proof_certificate_json, to_attested_sarif, to_attested_sarif_multi,
+    to_sarif, to_sarif_multi,
 };
 #[cfg(feature = "in-process-oracle")]
 pub use smt2::{
