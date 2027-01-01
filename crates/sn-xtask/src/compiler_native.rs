@@ -4,6 +4,7 @@ use crate::cc_driver::{CStd, CcDriver, CcToolchain};
 use crate::compiler_native_depot::DEPOT_C_SRC;
 use crate::compiler_native_fs::PKG_AND_FS_C_SRC;
 use crate::compiler_native_guide::guide_c_source;
+use crate::compiler_native_inspect::INSPECT_WAVE_C_SRC;
 use crate::compiler_native_pkg::LOCK_AND_BUNDLE_C_SRC;
 use crate::compiler_native_sha256::SHA256_AND_LOCK_C_SRC;
 use crate::compiler_seed::SeedScale;
@@ -43,10 +44,6 @@ const CLI_MAIN_C_SRC: &str = concat!(
     "    return 0;\n",
     "}\n",
     "\n",
-    "static int s0_valid_opt_val(const char *val) {\n",
-    "    return val && val[0] != '\\0' && val[0] != '-';\n",
-    "}\n",
-    "\n",
     "int main(int argc, char **argv) {\n",
     "    srx_lex__SrcBuf_t *src = NULL;\n",
     "    srx_lex__TokBuf_t *toks = NULL;\n",
@@ -79,6 +76,7 @@ const CLI_MAIN_C_SRC: &str = concat!(
     "    if (strcmp(cmd, \"stdlib-index\") == 0) return s0_cmd_stdlib_index(argc, argv);\n",
     "    if (strcmp(cmd, \"grammar-ebnf\") == 0) return s0_cmd_grammar_ebnf(argc, argv);\n",
     "    if (strcmp(cmd, \"guide\") == 0) return s0_cmd_guide(argc, argv);\n",
+    "    if (strcmp(cmd, \"inspect-wave\") == 0) return s0_cmd_inspect_wave(argc, argv);\n",
     "    if (strcmp(cmd, \"check\") == 0) {\n",
     "        is_pkg = 0; is_emit = 0; is_lock = 0;\n",
     "    } else if (strcmp(cmd, \"emit-c11\") == 0 || strcmp(cmd, \"emit-c23\") == 0) {\n",
@@ -192,8 +190,8 @@ const CLI_MAIN_C_SRC: &str = concat!(
 ///
 /// Supports `--version`/`-V`, `check`, `emit-c11`/`emit-c23`, `pkg-check`,
 /// `pkg-emit-c11`/`pkg-emit-c23`, `pkg-lock`, `stdlib-index`, `grammar-ebnf`,
-/// and `guide`, with cryptographic `sn.lock` SHA-256 verification and
-/// `SRX_SN_BACKEND=rust` exit code `4`.
+/// `guide`, and `inspect-wave`, with cryptographic `sn.lock` SHA-256 verification
+/// and `SRX_SN_BACKEND=rust` exit code `4`.
 pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
     static DRIVER: OnceLock<String> = OnceLock::new();
     DRIVER.get_or_init(|| {
@@ -204,6 +202,7 @@ pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
                 + DEPOT_C_SRC.len()
                 + LOCK_AND_BUNDLE_C_SRC.len()
                 + guide_c.len()
+                + INSPECT_WAVE_C_SRC.len()
                 + CLI_MAIN_C_SRC.len(),
         );
         s.push_str(PKG_AND_FS_C_SRC);
@@ -211,6 +210,7 @@ pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
         s.push_str(DEPOT_C_SRC);
         s.push_str(LOCK_AND_BUNDLE_C_SRC);
         s.push_str(&guide_c);
+        s.push_str(INSPECT_WAVE_C_SRC);
         s.push_str(CLI_MAIN_C_SRC);
         s
     })
@@ -431,6 +431,7 @@ fn smoke_test_native_compiler(repo_root: &Path, bin_path: &Path) -> Result<(), S
     }
     smoke_test_pkg_lock_and_tamper(bin_path)?;
     smoke_test_native_guide(repo_root, bin_path)?;
+    smoke_test_native_inspect_wave(repo_root, bin_path)?;
     let retired = Command::new(bin_path)
         .env("SRX_SN_BACKEND", "rust")
         .arg("--version")
@@ -575,6 +576,73 @@ fn smoke_test_native_guide(repo_root: &Path, bin_path: &Path) -> Result<(), Stri
     Ok(())
 }
 
+fn smoke_test_native_inspect_wave(repo_root: &Path, bin_path: &Path) -> Result<(), String> {
+    use std::io::Write as _;
+    use std::process::Stdio;
+    let rules = repo_root.join("wave1/lint/rules.sn");
+    let ok = Command::new(bin_path)
+        .args(["inspect-wave", "--json", "--stem", "rules"])
+        .arg(&rules)
+        .output()
+        .map_err(|e| format!("Failed spawning native srx-sn inspect-wave: {e}"))?;
+    if ok.status.code() != Some(0) {
+        return Err(format!(
+            "native srx-sn inspect-wave rules exited {:?}: {}",
+            ok.status.code(),
+            crate::verify::sanitize_stderr_snippet(&ok.stderr)
+        ));
+    }
+    let ok_s = String::from_utf8_lossy(&ok.stdout);
+    for needle in ["\"schema_version\":1", "\"ok\":true", "SRX_ABI_RULES_H"] {
+        if !ok_s.contains(needle) {
+            return Err(format!("native inspect-wave rules missing {needle}."));
+        }
+    }
+    let mut child = Command::new(bin_path)
+        .args([
+            "inspect-wave",
+            "--json",
+            "--stem",
+            "crypto_leaf",
+            "--stdin-name",
+            "crypto_leaf.sn",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed spawning native inspect-wave stdin: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(b"@crypto_leaf\npub fn f() -> U64 ! {} { 0 }\n");
+    }
+    let cry = child
+        .wait_with_output()
+        .map_err(|e| format!("Failed waiting on native inspect-wave stdin: {e}"))?;
+    let cry_s = String::from_utf8_lossy(&cry.stdout);
+    if cry.status.code() != Some(1)
+        || !cry_s.contains("\"phase\":\"emit_c11\"")
+        || !cry_s.contains("C11_NO_CRYPTO")
+    {
+        return Err(format!(
+            "native inspect-wave crypto_leaf unexpected ({:?}): {}",
+            cry.status.code(),
+            crate::verify::sanitize_stderr_snippet(cry_s.as_bytes())
+        ));
+    }
+    let bad = Command::new(bin_path)
+        .args(["inspect-wave", "--stem", "rules"])
+        .arg(&rules)
+        .output()
+        .map_err(|e| format!("Failed spawning native inspect-wave missing --json: {e}"))?;
+    if bad.status.code() != Some(3) {
+        return Err(format!(
+            "native inspect-wave without --json exited {:?}, expected 3.",
+            bad.status.code()
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::stage0_selfhost_cli_driver_c_source;
@@ -612,6 +680,7 @@ mod tests {
         assert!(src.contains("s0_cmd_guide"));
         assert!(src.contains("s0_cmd_stdlib_index"));
         assert!(src.contains("s0_cmd_grammar_ebnf"));
+        assert!(src.contains("s0_cmd_inspect_wave"));
     }
 
     #[test]

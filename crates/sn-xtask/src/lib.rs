@@ -15,6 +15,7 @@ pub mod compiler_native;
 mod compiler_native_depot;
 mod compiler_native_fs;
 mod compiler_native_guide;
+mod compiler_native_inspect;
 mod compiler_native_pkg;
 mod compiler_native_sha256;
 pub mod compiler_seed;

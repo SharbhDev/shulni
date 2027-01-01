@@ -2094,6 +2094,9 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                     return ERR_ARITY
                 }
                 let recv3 = a.ca_expr[ca3 % CALL_ARG_CAP]
+                if expr_uses_secret(a, cur_mod, recv3, vln, vh, vwrap, vcnt, false) {
+                    return ERR_SECRET_LEAK
+                }
                 let rfl3: U32 = recv3 % EXPR_CAP
                 let re: U32 = if a.ex_kind[rfl3] == EX_VAR && cur_env > 0 {
                     chk_env_find(&env_ln, &env_h, &env_prev, cur_env, a.ex_name_ln[rfl3], a.ex_name_h[rfl3])
