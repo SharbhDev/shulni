@@ -384,6 +384,15 @@ fn check_globals_and_types(
     profile: ProfileTier,
     deadline: &Deadline<'_>,
 ) -> Result<(Vec<UniformField>, u32, u32), ShaderError> {
+    if !module.overrides.is_empty() {
+        return Err(ShaderError::verify(ShaderDiagnostic::simple(
+            file,
+            1,
+            1,
+            DiagnosticCode::Resource,
+            "pipeline-overridable 'override' declarations are forbidden",
+        )));
+    }
     for (_, ty) in module.types.iter() {
         deadline.check()?;
         match ty.inner {

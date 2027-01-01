@@ -347,9 +347,13 @@ struct CostCtx<'a> {
 
 impl CostCtx<'_> {
     fn walk_block(&mut self, block: &Block) -> Result<BlockCost, ShaderError> {
+        self.walk_slice(&block[..])
+    }
+
+    fn walk_slice(&mut self, stmts: &[Statement]) -> Result<BlockCost, ShaderError> {
         let mut total = BlockCost::default();
 
-        for stmt in block.iter() {
+        for stmt in stmts.iter() {
             self.deadline.check()?;
             match stmt {
                 Statement::Emit(range) => {
@@ -374,6 +378,8 @@ impl CostCtx<'_> {
                         } else {
                             self.const_locals.remove(&lv);
                         }
+                    } else if let Some(lv) = loops::root_local_var(self.func, *pointer) {
+                        self.const_locals.remove(&lv);
                     }
                 }
                 Statement::Call {
@@ -416,6 +422,7 @@ impl CostCtx<'_> {
                 Statement::If { accept, reject, .. } => {
                     self.const_locals.clear();
                     let a = self.walk_block(accept)?;
+                    self.const_locals.clear();
                     let r = self.walk_block(reject)?;
                     self.const_locals.clear();
                     total.add_seq(
@@ -433,6 +440,7 @@ impl CostCtx<'_> {
                     self.const_locals.clear();
                     let mut branch = BlockCost::default();
                     for case in cases {
+                        self.const_locals.clear();
                         let c = self.walk_block(&case.body)?;
                         branch.ops = branch.ops.max(c.ops);
                         branch.taps = branch.taps.max(c.taps);
@@ -518,7 +526,7 @@ impl CostCtx<'_> {
             )));
         }
 
-        let trip = loops::analyze_for_loop(
+        let (trip, guard_idx) = loops::analyze_for_loop(
             self.file,
             self.module,
             self.func,
@@ -531,28 +539,36 @@ impl CostCtx<'_> {
         self.const_locals.clear();
 
         self.loop_depth = next_depth;
-        let b = self.walk_block(body)?;
+        let pre = self.walk_slice(&body[..guard_idx])?;
+        let post = self.walk_slice(&body[guard_idx..])?;
         let c = self.walk_block(continuing)?;
         self.loop_depth -= 1;
         self.const_locals.clear();
 
-        let iter_ops = b.ops.saturating_add(c.ops);
-        let iter_taps = b.taps.saturating_add(c.taps);
-        let total_ops = trip.saturating_mul(iter_ops);
-        if total_ops > MAX_WEIGHTED_OPS {
-            return Err(ShaderError::verify(ShaderDiagnostic::bounded(
-                self.file,
-                1,
-                1,
-                DiagnosticCode::Cost,
-                u64::from(MAX_WEIGHTED_OPS),
-                u64::from(total_ops),
-                "loop-multiplied operation cost exceeds budget",
-            )));
-        }
-        let static_ops = b.static_ops.saturating_add(c.static_ops);
-        let total_taps = trip.saturating_mul(iter_taps);
-        let static_taps = b.static_taps.saturating_add(c.static_taps);
+        let pre_iters = trip.saturating_add(1);
+        let pre_ops = pre_iters.saturating_mul(pre.ops);
+        let iter_ops = post.ops.saturating_add(c.ops);
+        let total_ops = add_ops_checked(
+            self.file,
+            pre_ops,
+            trip.saturating_mul(iter_ops),
+            MAX_WEIGHTED_OPS,
+            "loop-multiplied operation cost exceeds budget",
+        )?;
+        let static_ops = add_ops_checked(
+            self.file,
+            pre.static_ops.saturating_add(post.static_ops),
+            c.static_ops,
+            MAX_STATIC_OPS,
+            "static emitted operation budget exceeded in loop",
+        )?;
+        let pre_taps = pre_iters.saturating_mul(pre.taps);
+        let iter_taps = post.taps.saturating_add(c.taps);
+        let total_taps = pre_taps.saturating_add(trip.saturating_mul(iter_taps));
+        let static_taps = pre
+            .static_taps
+            .saturating_add(post.static_taps)
+            .saturating_add(c.static_taps);
         check_tap_limit(self.file, self.profile, total_taps)?;
         check_tap_limit(self.file, self.profile, static_taps)?;
         Ok(BlockCost {
@@ -568,7 +584,6 @@ impl CostCtx<'_> {
         match expr {
             Expression::Literal(_)
             | Expression::Constant(_)
-            | Expression::Override(_)
             | Expression::ZeroValue(_)
             | Expression::FunctionArgument(_)
             | Expression::GlobalVariable(_)
@@ -624,7 +639,8 @@ impl CostCtx<'_> {
                 Ok((WEIGHT_ALU, 0))
             }
 
-            Expression::AtomicResult { .. }
+            Expression::Override(_)
+            | Expression::AtomicResult { .. }
             | Expression::WorkGroupUniformLoadResult { .. }
             | Expression::ArrayLength(_)
             | Expression::RayQueryVertexPositions { .. }

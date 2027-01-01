@@ -16,7 +16,7 @@ pub(crate) fn analyze_for_loop(
     const_locals: &HashMap<Handle<LocalVariable>, i128>,
     body: &Block,
     continuing: &Block,
-) -> Result<u32, ShaderError> {
+) -> Result<(u32, usize), ShaderError> {
     let reject = |msg: &str| {
         Err(ShaderError::verify(ShaderDiagnostic::simple(
             file,
@@ -88,7 +88,7 @@ pub(crate) fn analyze_for_loop(
         )));
     }
 
-    u32::try_from(trip).map_err(|_| {
+    let trip_u32 = u32::try_from(trip).map_err(|_| {
         ShaderError::verify(ShaderDiagnostic::simple(
             file,
             1,
@@ -96,7 +96,8 @@ pub(crate) fn analyze_for_loop(
             DiagnosticCode::Loop,
             "loop trip count conversion overflow",
         ))
-    })
+    })?;
+    Ok((trip_u32, guard_idx))
 }
 
 pub(crate) fn reject_local_pointer_args(
@@ -128,6 +129,41 @@ fn expr_roots_at_local_var(func: &Function, expr: Handle<Expression>, depth: u8)
             expr_roots_at_local_var(func, base, depth + 1)
         }
         _ => false,
+    }
+}
+
+pub(crate) fn root_local_var(
+    func: &Function,
+    expr: Handle<Expression>,
+) -> Option<Handle<LocalVariable>> {
+    root_local_var_inner(func, expr, 0)
+}
+
+fn root_local_var_inner(
+    func: &Function,
+    expr: Handle<Expression>,
+    depth: u8,
+) -> Option<Handle<LocalVariable>> {
+    if depth > 16 {
+        return None;
+    }
+    match func.expressions[expr] {
+        Expression::LocalVariable(lv) => Some(lv),
+        Expression::Access { base, .. } | Expression::AccessIndex { base, .. } => {
+            root_local_var_inner(func, base, depth + 1)
+        }
+        _ => None,
+    }
+}
+
+fn store_may_mutate_counter(
+    func: &Function,
+    pointer: Handle<Expression>,
+    counter: Handle<LocalVariable>,
+) -> bool {
+    match root_local_var(func, pointer) {
+        Some(lv) => lv == counter,
+        None => expr_roots_at_local_var(func, pointer, 0),
     }
 }
 
@@ -301,10 +337,7 @@ fn counter_mutated_in_slice(
     for stmt in stmts {
         match stmt {
             Statement::Store { pointer, .. } => {
-                if matches!(
-                    func.expressions[*pointer],
-                    Expression::LocalVariable(lv) if lv == counter
-                ) {
+                if store_may_mutate_counter(func, *pointer, counter) {
                     return true;
                 }
             }

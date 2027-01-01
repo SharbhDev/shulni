@@ -959,3 +959,161 @@ fn canonical_invisible_scalars_fail_with_bidi_code() {
         assert_eq!(err.diagnostic.code, DiagnosticCode::Bidi);
     }
 }
+
+#[test]
+fn if_and_switch_const_locals_do_not_leak_across_branches() {
+    let if_src = r#"
+@fragment
+fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    var i: i32 = i32(p.x);
+    var acc = 0.0;
+    if (p.x > 0.0) {
+        i = 0;
+    } else {
+        for (; i < 4; i = i + 1) {
+            acc = acc + 0.1;
+        }
+    }
+    return vec4<f32>(acc, 0.0, 0.0, 1.0);
+}
+"#;
+    let if_err = compile_source(
+        "if_leak.wgsl",
+        if_src,
+        ProfileTier::Layer0BgV1,
+        ShaderTarget::Wgsl,
+        250,
+    )
+    .err()
+    .unwrap_or_else(|| panic!("expected E_FX_LOOP for if/else const_locals leak"));
+    assert_eq!(if_err.diagnostic.code, DiagnosticCode::Loop);
+    assert_eq!(if_err.exit_code, 2);
+
+    let switch_src = r#"
+@fragment
+fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    var i: i32 = i32(p.x);
+    var acc = 0.0;
+    switch (i32(p.y)) {
+        case 0: {
+            i = 0;
+        }
+        default: {
+            for (; i < 4; i = i + 1) {
+                acc = acc + 0.1;
+            }
+        }
+    }
+    return vec4<f32>(acc, 0.0, 0.0, 1.0);
+}
+"#;
+    let switch_err = compile_source(
+        "switch_leak.wgsl",
+        switch_src,
+        ProfileTier::Layer0BgV1,
+        ShaderTarget::Wgsl,
+        250,
+    )
+    .err()
+    .unwrap_or_else(|| panic!("expected E_FX_LOOP for switch const_locals leak"));
+    assert_eq!(switch_err.diagnostic.code, DiagnosticCode::Loop);
+    assert_eq!(switch_err.exit_code, 2);
+}
+
+#[test]
+fn pre_guard_loop_emit_counts_trip_plus_one_for_ops_and_taps() {
+    let build_tap_shader = |samples: usize| {
+        let mut src = String::from(
+            "@group(0) @binding(0) var tex: texture_2d<f32>;\n\
+             @group(0) @binding(1) var smp: sampler;\n\
+             @fragment\n\
+             fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {\n\
+                 var i: i32 = 0;\n\
+                 var acc = vec4<f32>(0.0);\n\
+                 loop {\n",
+        );
+        for n in 0..samples {
+            src.push_str(&format!(
+                "        let s{n} = textureSample(tex, smp, uv);\n"
+            ));
+        }
+        src.push_str("        if (i < 1) {} else { break; }\n");
+        for n in 0..samples {
+            src.push_str(&format!("        acc = acc + s{n};\n"));
+        }
+        src.push_str("        continuing { i = i + 1; }\n    }\n    return acc;\n}\n");
+        src
+    };
+
+    // 4 samples before guard execute 2 * 4 = 8 times (at limit).
+    let ok = compile_source(
+        "pre_guard_8.wgsl",
+        &build_tap_shader(4),
+        ProfileTier::BuiltinPostFxV1,
+        ShaderTarget::Wgsl,
+        250,
+    )
+    .unwrap_or_else(|err| panic!("4 pre-guard taps (2*4=8) should pass: {err}"));
+    assert_eq!(ok.cost_receipt.texture_samples, 8);
+
+    // 5 samples before guard execute 2 * 5 = 10 > 8 times (must fail E_FX_RESOURCE).
+    let err = compile_source(
+        "pre_guard_10.wgsl",
+        &build_tap_shader(5),
+        ProfileTier::BuiltinPostFxV1,
+        ShaderTarget::Wgsl,
+        250,
+    )
+    .err()
+    .unwrap_or_else(|| panic!("5 pre-guard taps (2*5=10) must fail"));
+    assert_eq!(err.diagnostic.code, DiagnosticCode::Resource);
+    assert_eq!(err.exit_code, 2);
+
+    // 36 sin() calls = 144 weighted ops before guard execute 2 * 144 = 288 > 256 (must fail E_FX_COST).
+    let mut ops_src = String::from(
+        "@fragment\n\
+         fn fs_main(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {\n\
+             var i: i32 = 0;\n\
+             var acc = 0.0;\n\
+             loop {\n",
+    );
+    for n in 0..36 {
+        ops_src.push_str(&format!("        let v{n} = sin(p.x + f32({n}));\n"));
+    }
+    ops_src.push_str("        if (i < 1) {} else { break; }\n");
+    ops_src.push_str("        acc = acc + v0;\n");
+    ops_src.push_str("        continuing { i = i + 1; }\n    }\n    return vec4<f32>(acc);\n}\n");
+    let ops_err = compile_source(
+        "pre_guard_ops.wgsl",
+        &ops_src,
+        ProfileTier::Layer0BgV1,
+        ShaderTarget::Wgsl,
+        250,
+    )
+    .err()
+    .unwrap_or_else(|| panic!("36 pre-guard sin() calls (2*144=288) must fail"));
+    assert_eq!(ops_err.diagnostic.code, DiagnosticCode::Cost);
+    assert_eq!(ops_err.exit_code, 2);
+}
+
+#[test]
+fn pipeline_override_declarations_fail_resource() {
+    let src = r#"
+override GAIN: f32 = 0.5;
+@fragment
+fn fs_main() -> @location(0) vec4<f32> {
+    return vec4<f32>(GAIN, 0.0, 0.0, 1.0);
+}
+"#;
+    let err = compile_source(
+        "override.wgsl",
+        src,
+        ProfileTier::Layer0BgV1,
+        ShaderTarget::Wgsl,
+        250,
+    )
+    .err()
+    .unwrap_or_else(|| panic!("override declaration must fail with E_FX_RESOURCE"));
+    assert_eq!(err.diagnostic.code, DiagnosticCode::Resource);
+    assert_eq!(err.exit_code, 2);
+}
