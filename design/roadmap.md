@@ -30,19 +30,24 @@ This table records live features in the current tree and planned milestones. See
 | `sn-base` & `sn-sys` | Native `.sn` stdlib packages `stdlib/sn-base` and `stdlib/sn-sys` (`sn.toml`, `sn.lock`, zero `! {Alloc}`) pass `HostOsSlab` and UBSan alongside the `#![no_std]` Rust bootstrap crates; `PQC_PROFILE` rejects `Aes256GcmSivHostOnly` on `McuStaticVault`, while `math`, `slice`, `lease`, `spsc`, and `reactor` pass `McuStaticVault` (`t-v02-sn-stdlib`). | Live (`v0.2.0` done) |
 | `wave4/stage2/*.sn` | Five POD kernel modules linked via C driver `srx_sn_stage2.c`; full compiler self-host arrives in `v0.4.0` (`SN-DEF-008`). | `v0.4.0` |
 | `Backend Tier 2` (`sn-emit-wasm`) | Implemented in `crates/srx-sn/src/wasm.rs` ahead of Sharbh `v0.4.0` `srx-wasm` (`t-v03-wasm-backend`). | Live (`v0.3.0` done) |
-| Physical `G0`/`G2`/`G14` & `G17.1`–`G17.2` | Harnesses ready; physical Pi Zero 2 W, `RP2350`, `7B–14B` models, and ACVP/dudect runs pending (`SN-DEF-007`). | `v0.1.0`–`v0.3.0` |
+| `G0`, `G2`, `G5` measurements | Updated performance and SRAM evidence remains open (`SN-DEF-007`). | `v0.1.0` |
+| `G11` device clause and `G14` | The RP2350 and Pi Zero 2 W harnesses are ready. Physical receipts remain open (`SN-DEF-010`). | `v0.2.0` |
+| `G17.1`–`G17.2` | NIST ACVP and quiet-host timing runs remain open (`SN-DEF-009`). | `v0.3.0` |
 | Agent edit loop | MCP defaults writes to preview-and-copy. `llms.txt` is an operator procedure. The 60-second blood repair demo is live. | `v0.1.0` |
 
 ## 2. SemVer Milestones and Exit Gates
 
 | Release | Theme | Key Deliverables | Exit Thresholds | Sharbh Gates |
 | :--- | :--- | :--- | :--- | :--- |
-| **`v0.0.1`** | Canon & Scaffold | `srx-sn` bootstrap compiler, `sn-base`/`sn-sys` Rust crates, `sn-xtask`, `sn-site`, 12 principles, 15 dossiers, GTM/SWOT. | All CI jobs green; `docs/plan/agents/gates/site check` exit `0`. | `G1`, `G9`, `G15`, `G16` (harnesses) |
-| **`v0.1.0`** | Bootstrap Parity | Sync `guide.rs` EBNF; real `Result<T, E>`, `Option<T>`, tagged enums, fixed arrays; real multi-block `Yield` hoisting; run physical `G0`, `G2`, `G5`, `G14`; ship the agent edit loop. | Zero erased enums/arrays; zero UBSan/ASan/MSan/TSan hits; `G2` 3-arm CI report published; one previewed `edit-CAS` repair on `probes/blood/main.sn`. | `G0`, `G1`, `G2`, `G5`, `G9`, `G11`, `G14`, `G15` |
-| **`v0.2.0`** | Modules, Generics & `Prangri` | `sn.toml` module loader; monomorphized generics + static interfaces; non-storable `&`/`&mut` + `Handle<T>`; `.sn`-native `sn-base`/`sn-sys`; host all `10` `pn-*` crates; ship one `.sn` CLI program. | `<= 32 MiB` SBC idle `VmRSS`; `0` leaked observers (`50` morphs); `44` theme/`CVD` LUT parity; one `.sn` CLI program checks and runs. | `G4`, `G6`, `G13`, `G14`, `G16` |
+| **`v0.0.1`** | Canon & Scaffold | `srx-sn` bootstrap compiler, `sn-base`/`sn-sys` Rust crates, `sn-xtask`, `sn-site`, 12 principles, 15 dossiers, GTM/SWOT. | All required CI jobs green; `docs/plan/agents/gates/site check` exit `0`. | `G1`, `G9`, `G15`, `G16` (harnesses) |
+| **`v0.1.0`** | Bootstrap Parity | Sync `guide.rs` EBNF; real `Result<T, E>`, `Option<T>`, tagged enums, fixed arrays; real multi-block `Yield` hoisting; complete `G0`, `G2`, and `G5` measurements; ship the agent edit loop. | Zero erased enums/arrays; zero UBSan/ASan/MSan/TSan hits; `G2` 3-arm CI report published; one previewed `edit-CAS` repair on `probes/blood/main.sn`. | `G0`, `G1`, `G2`, `G5`, `G9`, `G11` (compiler clause only), `G15` |
+| **`v0.2.0`** | Modules, Generics & `Prangri` | `sn.toml` module loader; monomorphized generics + static interfaces; non-storable `&`/`&mut` + `Handle<T>`; `.sn`-native `sn-base`/`sn-sys`; host all `10` `pn-*` crates; ship one `.sn` CLI program; run the deferred device probes. | `<= 32 MiB` SBC idle `VmRSS`; `0` leaked observers (`50` morphs); `44` theme/`CVD` LUT parity; one `.sn` CLI program checks and runs; commit `G11` and `G14` device receipts. | `G4`, `G6`, `G11` (device clause), `G13`, `G14`, `G16` |
 | **`v0.3.0`** | `Sharbh` Core & `WASI 0.3` | `Backend Tier 2` (`sn-emit-wasm` for `pn-web` & `srx-wasm`); coarse `FoundationBridge` codegen; host dispatch seams; migrate `srxd`, `srx-pty`, `srx-editor`, `srx-kit`, `srx-agent`, `srx-vcs`, `srx-lint`. | `>= 10,000` `Tier 1` vs `Tier 2` fuzz parity; `<= 2.0 MiB` gzip `pn-web`; `10,000` reactor cancels clean; `60 d` `srx-lint` canary. | `G3`, `G7`, `G10`, `G12`, `G16`, `G17.1`–`G17.7` |
-| **`v0.4.0`** | Self-Host, LSP & `OQ-5` | Full `srx-sn` rewritten in `.sn`; incremental `sn-lsp`; DWARF v5 source-map debug; evaluate `Backend Tier 3` native emitters (`OQ-5`). Publish the self-host fixpoint only after the 3-OS match. | `SHA-256(Stage 2a) == SHA-256(Stage 2b)` on 3 OSes; pre-`G8` external audit complete. | `G8`, `G11` |
+| **`v0.4.0`** | Self-Host, LSP & `OQ-5` | Full `srx-sn` rewritten in `.sn`; incremental `sn-lsp`; DWARF v5 source-map debug; evaluate `Backend Tier 3` native emitters (`OQ-5`). Publish the self-host fixpoint only after the 3-OS match. | `SHA-256(Stage 2a) == SHA-256(Stage 2b)` on 3 OSes; pre-`G8` external audit complete. | `G8`, `G11` (self-hosted compiler clause) |
 | **`v1.0.0`** | Public GA Freeze | Freeze `.sn` `1.0` grammar, IR, ABI; public package registry + `SHA-256` lockfile; GTM public launch kit (`SKILL.md`, interactive drills). The `v0.1.0` agent procedure stays the first-edit kit. | `72 h` soak; `10M` fuzz runs; CycloneDX `1.6` SBOM + `sigstore`/`DSSE` signed releases. | All `G0`–`G17` |
+
+`v0.1.0` ships without the RP2350 `G11` device receipt and the Pi Zero 2 W `G14` receipt.
+Neither gate passes until its receipt meets all thresholds.
 
 ## 3. Dual-Gate Crosswalk Rule
 

@@ -19,7 +19,7 @@ satisfies_gates = ["G0", "G2", "G5"]
 This task records the Phase 1 `G0` hardware check and supplemental `G2` evaluation in [`bench/blood/`](../../bench/blood/README.md).
 
 * **Historical receipts:** See the [ARM64 and RP2350 results](../../bench/blood/RESULTS.md) and [supplemental G2 Runs 1–4](../../bench/blood/G2_RESULTS.md).
-* **Open runs:** [`t-v01-hw-probes`](./t-v01-hw-probes.md) owns the current `G0` and `G1` measurements and the remaining `G2` and `G14` runs.
+* **Open runs:** [`t-v01-hw-probes`](./t-v01-hw-probes.md) owns the current `G0` and `G1` measurements and the remaining `G2` runs.
 
 ## Historical G0 Evidence
 
