@@ -45,6 +45,9 @@ fn validate_solver_bin_path(bin: &Path) -> Result<(), String> {
     if raw.trim().is_empty() || raw != raw.trim() {
         return Err("solver binary path must not be empty or whitespace-padded".to_owned());
     }
+    if raw.starts_with('-') {
+        return Err("solver binary path must not start with '-'".to_owned());
+    }
     if raw.len() > MAX_SOLVER_PATH_BYTES {
         return Err(format!(
             "solver binary path exceeds {MAX_SOLVER_PATH_BYTES} byte cap"
@@ -1018,5 +1021,27 @@ mod tests {
         }
         many.push_str(")\n");
         assert_eq!(parse_smt2_model(&many).len(), MAX_MODEL_ENTRIES);
+    }
+
+    #[test]
+    fn validate_solver_bin_path_rejects_leading_dash_and_mixed_separator_unsafe_segments() {
+        assert!(validate_solver_bin_path(Path::new("cvc5")).is_ok());
+        assert!(validate_solver_bin_path(Path::new("/usr/local/bin/cvc5")).is_ok());
+        for bad in [
+            "-cvc5",
+            "--version",
+            " cvc5",
+            "cvc5 ",
+            r"dir\CON",
+            r"dir\COM0",
+            r"dir\out.\cvc5",
+            r"dir\sub \cvc5",
+            r"dir\out:ads",
+        ] {
+            assert!(
+                validate_solver_bin_path(Path::new(bad)).is_err(),
+                "expected validate_solver_bin_path rejection for {bad:?}"
+            );
+        }
     }
 }

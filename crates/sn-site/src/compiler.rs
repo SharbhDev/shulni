@@ -55,6 +55,90 @@ pub struct WaveInspectResult {
     pub effects_used: Vec<String>,
 }
 
+fn sanitize_path_display(path: &Path) -> String {
+    sanitize_error_text(&path.display().to_string(), 256)
+}
+
+fn is_windows_reserved_device_name(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg).trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
+            | "COM0"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT0"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn has_unsafe_path_segment(path: &Path) -> bool {
+    for comp in path.components() {
+        if let std::path::Component::Normal(os) = comp {
+            let Some(seg) = os.to_str() else {
+                return true;
+            };
+            if seg.split(['/', '\\']).any(|sub| {
+                sub.contains(':')
+                    || sub.ends_with(' ')
+                    || (sub.ends_with('.') && sub != "." && sub != "..")
+                    || is_windows_reserved_device_name(sub)
+            }) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn validate_cargo_target_dir(raw: &OsStr) -> Result<PathBuf, SiteError> {
+    let Some(s) = raw.to_str() else {
+        return Err(SiteError::CompilerError(
+            "CARGO_TARGET_DIR must be valid UTF-8.".to_owned(),
+        ));
+    };
+    if s.trim().is_empty()
+        || s != s.trim()
+        || s.len() > crate::cli::MAX_CLI_ARG_BYTES
+        || s.starts_with('-')
+        || crate::has_control_or_invisible(s)
+    {
+        return Err(SiteError::CompilerError(
+            "CARGO_TARGET_DIR exceeds max length or contains whitespace-only, untrimmed, flag-like, control, or invisible characters."
+                .to_owned(),
+        ));
+    }
+    let path = PathBuf::from(s);
+    if has_unsafe_path_segment(&path) {
+        return Err(SiteError::CompilerError(format!(
+            "CARGO_TARGET_DIR path '{}' contains an unsafe Windows device name, ADS colon, or trailing dot/space.",
+            sanitize_path_display(&path)
+        )));
+    }
+    Ok(path)
+}
+
 fn validate_env_bin(raw: &OsStr) -> Result<PathBuf, SiteError> {
     if raw.is_empty() {
         return Err(SiteError::CompilerError(
@@ -68,14 +152,22 @@ fn validate_env_bin(raw: &OsStr) -> Result<PathBuf, SiteError> {
     };
     if s.len() > crate::cli::MAX_CLI_ARG_BYTES
         || s.trim().is_empty()
+        || s != s.trim()
+        || s.starts_with('-')
         || crate::has_control_or_invisible(s)
     {
         return Err(SiteError::CompilerError(
-            "SRX_SN_BIN exceeds max length or contains whitespace-only, control, or invisible characters."
+            "SRX_SN_BIN exceeds max length or contains whitespace-only, untrimmed, flag-like, control, or invisible characters."
                 .to_owned(),
         ));
     }
     let candidate = PathBuf::from(s);
+    if has_unsafe_path_segment(&candidate) {
+        return Err(SiteError::CompilerError(format!(
+            "SRX_SN_BIN path '{}' contains an unsafe Windows device name, ADS colon, or trailing dot/space.",
+            sanitize_path_display(&candidate)
+        )));
+    }
     if let Some(parent) = candidate.parent().filter(|p| !p.as_os_str().is_empty()) {
         crate::reject_symlink_ancestors(parent)?;
     }
@@ -84,7 +176,7 @@ fn validate_env_bin(raw: &OsStr) -> Result<PathBuf, SiteError> {
     {
         return Err(SiteError::CompilerError(format!(
             "SRX_SN_BIN path '{}' is not an existing regular file.",
-            candidate.display()
+            sanitize_path_display(&candidate)
         )));
     }
     Ok(candidate)
@@ -92,11 +184,12 @@ fn validate_env_bin(raw: &OsStr) -> Result<PathBuf, SiteError> {
 
 fn validate_cli_arg(val: &str, label: &str) -> Result<(), SiteError> {
     if val.trim().is_empty()
+        || val != val.trim()
         || val.len() > crate::cli::MAX_CLI_ARG_BYTES
         || crate::has_control_or_invisible(val)
     {
         return Err(SiteError::CompilerError(format!(
-            "CLI argument '{label}' is empty, oversized, or contains disallowed characters."
+            "CLI argument '{label}' is empty, untrimmed, oversized, or contains disallowed characters."
         )));
     }
     Ok(())
@@ -114,6 +207,12 @@ fn validate_cli_flag_value(val: &str, label: &str) -> Result<(), SiteError> {
 
 fn safe_rel_arg(rel_path: &str) -> Result<String, SiteError> {
     validate_cli_arg(rel_path, "rel_path")?;
+    if has_unsafe_path_segment(Path::new(rel_path)) {
+        return Err(SiteError::CompilerError(format!(
+            "CLI path '{}' contains an unsafe Windows device name, ADS colon, or trailing dot/space.",
+            sanitize_error_text(rel_path, 256)
+        )));
+    }
     if Path::new(rel_path).is_relative() && rel_path.starts_with('-') {
         Ok(format!("./{rel_path}"))
     } else {
@@ -187,7 +286,7 @@ fn find_bootstrap_srx_sn(repo_root: &Path, exe_name: &str) -> Result<Option<Path
     {
         return Err(SiteError::CompilerError(format!(
             "Bootstrap srx-sn path '{}' is not a regular non-symlink file.",
-            candidate.display()
+            sanitize_path_display(&candidate)
         )));
     }
     Ok(Some(candidate))
@@ -203,7 +302,7 @@ fn verify_local_srx_sn_candidate(candidate: &Path) -> Result<Option<PathBuf>, Si
         }
         Ok(_) => Err(SiteError::CompilerError(format!(
             "Local srx-sn candidate '{}' is not a regular non-symlink file.",
-            candidate.display()
+            sanitize_path_display(candidate)
         ))),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
         Err(err) => Err(SiteError::Io(err)),
@@ -242,9 +341,10 @@ pub fn srx_sn_bin(repo_root: &Path) -> Result<PathBuf, SiteError> {
     }
 
     if repo_root.join("crates/srx-sn/Cargo.toml").is_file() {
-        let target_dir = env::var_os("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| repo_root.join("target"));
+        let target_dir = match env::var_os("CARGO_TARGET_DIR") {
+            Some(raw) if !raw.is_empty() => validate_cargo_target_dir(&raw)?,
+            _ => repo_root.join("target"),
+        };
         let status = Command::new("cargo")
             .args(["build", "-q", "--manifest-path"])
             .arg(repo_root.join("Cargo.toml"))
@@ -259,7 +359,7 @@ pub fn srx_sn_bin(repo_root: &Path) -> Result<PathBuf, SiteError> {
                 }
                 return Err(SiteError::CompilerError(format!(
                     "cargo built srx-sn, but binary is missing at '{}'.",
-                    built.display()
+                    sanitize_path_display(&built)
                 )));
             }
             Ok(st) => {
@@ -1123,6 +1223,79 @@ mod tests {
             !bad_hex_err.contains('\x1b'),
             "raw ESC leaked: {bad_hex_err:?}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn compiler_path_validators_reject_untrimmed_dash_reserved_ads_mixed_separators_and_scrub_secrets()
+    -> Result<(), SiteError> {
+        for bad in [
+            " /tmp/srx-sn",
+            "/tmp/srx-sn ",
+            "-srx-sn",
+            "dir/CON",
+            "dir/COM0",
+            "dir/out:ads",
+            "dir/out.",
+            "dir/sub /bin",
+            r"dir\CON",
+            r"dir\COM0",
+            r"dir\out.\bin",
+            r"dir\sub \bin",
+            r"dir\out:ads",
+        ] {
+            assert!(
+                validate_env_bin(OsStr::new(bad)).is_err(),
+                "expected validate_env_bin rejection for {bad:?}"
+            );
+        }
+
+        let err = validate_env_bin(OsStr::new("/nonexistent/SRX-SECRET:site_bin_canary"))
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(err.contains("[REDACTED:K-INV-12]"), "unexpected: {err}");
+        assert!(!err.contains("site_bin_canary"), "leaked secret: {err}");
+
+        assert_eq!(safe_rel_arg("-flag.sn")?, "./-flag.sn");
+        for bad in [
+            " dir/a.sn",
+            "dir/a.sn ",
+            "dir/CON.sn",
+            "dir/out:ads",
+            "dir/out.",
+            "dir/sub /a.sn",
+            r"dir\CON.sn",
+            r"dir\COM0",
+            r"dir\out.\a.sn",
+            r"dir\sub \a.sn",
+            r"dir\out:ads",
+        ] {
+            assert!(
+                safe_rel_arg(bad).is_err(),
+                "expected safe_rel_arg rejection for {bad:?}"
+            );
+        }
+
+        assert_eq!(
+            validate_cargo_target_dir(OsStr::new("target/custom"))?,
+            PathBuf::from("target/custom")
+        );
+        for bad in [
+            "   ",
+            " target",
+            "target ",
+            "-target",
+            "dir/CON",
+            r"dir\CON",
+            r"dir\out:ads",
+            "bad\u{202E}dir",
+        ] {
+            assert!(
+                validate_cargo_target_dir(OsStr::new(bad)).is_err(),
+                "expected validate_cargo_target_dir rejection for {bad:?}"
+            );
+        }
         Ok(())
     }
 }
