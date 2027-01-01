@@ -867,3 +867,76 @@ fn cli_split_utf8_over_limit_exits_size_and_timeout_cap_rejected() {
         .unwrap_or_else(|err| panic!("failed to run: {err}"));
     assert_eq!(cap_out.status.code(), Some(1));
 }
+
+#[test]
+fn cli_hardening_rejects_non_utf8_duplicates_signed_timeout_and_scrubs_stderr() {
+    let bin = env!("CARGO_BIN_EXE_sn-shader");
+
+    let secret_out = Command::new(bin)
+        .args(["--stdio", "--target", "\x1b[31mSRX-PQC-SK1:cli_canary"])
+        .output()
+        .unwrap_or_else(|err| panic!("failed to run: {err}"));
+    assert_eq!(secret_out.status.code(), Some(1));
+    let secret_err = String::from_utf8_lossy(&secret_out.stderr);
+    assert!(
+        secret_err.contains("[REDACTED:K-INV-12]"),
+        "expected redaction in {secret_err:?}"
+    );
+    assert!(
+        !secret_err.contains("cli_canary"),
+        "leaked in {secret_err:?}"
+    );
+    assert!(
+        !secret_err.contains('\x1b'),
+        "escape leaked in {secret_err:?}"
+    );
+
+    for bad_args in [
+        ["--stdio", "--target", "wgsl", "--target", "msl"].as_slice(),
+        ["--stdio", "--timeout-ms", "+100"].as_slice(),
+        ["--stdio", "--file", r"dir\CON.wgsl"].as_slice(),
+    ] {
+        let out = Command::new(bin)
+            .args(bad_args)
+            .output()
+            .unwrap_or_else(|err| panic!("failed to run: {err}"));
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "expected exit 1 for {bad_args:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt as _;
+        let bad_utf8 = Command::new(bin)
+            .arg(OsString::from_vec(vec![0xFF, 0xFE]))
+            .output()
+            .unwrap_or_else(|err| panic!("failed to run: {err}"));
+        assert_eq!(bad_utf8.status.code(), Some(1));
+    }
+
+    let mut parse_child = Command::new(bin)
+        .args(["--stdio", "--format", "json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|err| panic!("failed to spawn: {err}"));
+    if let Some(mut stdin) = parse_child.stdin.take() {
+        stdin
+            .write_all(b"fn SRX-PQC-SK1:wgsl_canary() {}")
+            .unwrap_or_else(|err| panic!("failed to write stdin: {err}"));
+    }
+    let parse_out = parse_child
+        .wait_with_output()
+        .unwrap_or_else(|err| panic!("failed to wait: {err}"));
+    assert_eq!(parse_out.status.code(), Some(2));
+    let parse_err = String::from_utf8_lossy(&parse_out.stderr);
+    assert!(
+        !parse_err.contains("wgsl_canary"),
+        "leaked secret in JSON diagnostic: {parse_err:?}"
+    );
+}

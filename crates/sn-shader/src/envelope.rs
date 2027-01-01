@@ -8,6 +8,7 @@ use crate::types::{
 };
 
 const BASE64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const MAX_DIAG_FIELD_BYTES: usize = 4_096;
 
 /// Builds a validated `EnvelopeV1` with BLAKE3 digests over source and payload bytes.
 pub fn build_envelope(
@@ -101,9 +102,11 @@ pub fn encode_envelope_json(env: &EnvelopeV1) -> String {
 /// Encodes a `ShaderDiagnostic` as canonical deterministic JSON.
 #[must_use]
 pub fn encode_diagnostic_json(diag: &ShaderDiagnostic) -> String {
+    let safe_file = crate::scrub::scrub_terminal_text(&diag.file, MAX_DIAG_FIELD_BYTES);
+    let safe_message = crate::scrub::scrub_terminal_text(&diag.message, MAX_DIAG_FIELD_BYTES);
     let mut out = String::with_capacity(192);
     out.push_str("{\"file\":");
-    push_json_str(&mut out, &diag.file);
+    push_json_str(&mut out, &safe_file);
     let _ = write!(
         out,
         ",\"line\":{},\"col\":{},\"code\":",
@@ -121,7 +124,7 @@ pub fn encode_diagnostic_json(diag: &ShaderDiagnostic) -> String {
         out.push_str(",\"actual\":null");
     }
     out.push_str(",\"message\":");
-    push_json_str(&mut out, &diag.message);
+    push_json_str(&mut out, &safe_message);
     out.push('}');
     out
 }
@@ -169,20 +172,42 @@ fn push_json_str(out: &mut String, s: &str) {
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             c if (c as u32) < 0x20
-                || matches!(
-                    c,
-                    '\u{007F}'..='\u{009F}'
-                        | '\u{061C}'
-                        | '\u{200E}'..='\u{200F}'
-                        | '\u{2028}'..='\u{202E}'
-                        | '\u{2066}'..='\u{2069}'
-                        | '\u{FEFF}'
-                ) =>
+                || ('\u{007F}'..='\u{009F}').contains(&c)
+                || crate::scrub::is_disallowed_invisible(c) =>
             {
-                let _ = write!(out, "\\u{:04x}", c as u32);
+                let mut buf = [0u16; 2];
+                for unit in c.encode_utf16(&mut buf) {
+                    let _ = write!(out, "\\u{unit:04x}");
+                }
             }
             c => out.push(c),
         }
     }
     out.push('"');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::DiagnosticCode;
+
+    #[test]
+    fn encode_diagnostic_json_scrubs_secrets_and_escapes_supplementary_invisibles() {
+        let diag = ShaderDiagnostic::simple(
+            "bad\x1b[31mSRX-PQC-SK1:file_canary",
+            1,
+            2,
+            DiagnosticCode::Parse,
+            "oops ghp_msg_canary\u{E0001}",
+        );
+        let json = encode_diagnostic_json(&diag);
+        assert!(json.contains("[REDACTED:K-INV-12]"), "json={json}");
+        assert!(!json.contains("file_canary"), "leaked file canary: {json}");
+        assert!(!json.contains("msg_canary"), "leaked msg canary: {json}");
+        assert!(!json.contains('\x1b'), "leaked escape: {json}");
+
+        let mut escaped = String::new();
+        push_json_str(&mut escaped, "a\u{E0001}b");
+        assert_eq!(escaped, "\"a\\udb40\\udc01b\"");
+    }
 }
