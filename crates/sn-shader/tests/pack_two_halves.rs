@@ -602,3 +602,35 @@ fn reject_empty_payload_and_invalid_spirv_header() {
         .unwrap_or_else(|| panic!("expected E_FX_PARSE for unaligned SPIR-V payload"));
     assert_eq!(err.diagnostic.code, DiagnosticCode::Parse);
 }
+
+#[test]
+fn cli_pack_rejects_unsafe_out_paths_and_scrubs_stderr() {
+    let bin = env!("CARGO_BIN_EXE_sn-shader");
+    for bad in [
+        r"dir\CON.spk",
+        "-flag.spk",
+        " a.spk",
+        "dir/.",
+        r"dir/sub\out.spk",
+        "Bearer tok_out_secret\x1b[31m.spk",
+    ] {
+        let out = Command::new(bin)
+            .args(["--pack", "--out", bad])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap_or_else(|err| panic!("spawn --pack --out {bad:?} failed: {err}"));
+        assert_eq!(out.status.code(), Some(1), "expected exit 1 for {bad:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!stderr.trim().is_empty(), "empty stderr for {bad:?}");
+        assert!(
+            !stderr.contains("tok_out_secret"),
+            "leaked secret in stderr for {bad:?}: {stderr:?}"
+        );
+        assert!(
+            !stderr.contains('\x1b'),
+            "raw escape in stderr for {bad:?}: {stderr:?}"
+        );
+    }
+}

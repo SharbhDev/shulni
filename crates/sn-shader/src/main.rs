@@ -339,11 +339,58 @@ const fn unix_o_nofollow() -> i32 {
     }
 }
 
-fn write_file_atomic_no_symlink(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if path.as_os_str().is_empty() {
-        return Err("output path must not be empty".to_owned());
+#[cfg(unix)]
+const fn unix_o_nonblock() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "ios"
+    ))]
+    {
+        0x0004
     }
-    let display = sanitize_stderr(&path.display().to_string());
+    #[cfg(all(
+        target_os = "linux",
+        not(any(
+            target_arch = "mips",
+            target_arch = "mips64",
+            target_arch = "sparc",
+            target_arch = "sparc64"
+        ))
+    ))]
+    {
+        // Linux include/uapi/asm-generic/fcntl.h: O_NONBLOCK = 04000 (0x0800).
+        0o4000
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "mips", target_arch = "mips64")))]
+    {
+        0x0080
+    }
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "sparc", target_arch = "sparc64")
+    ))]
+    {
+        0x4000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        compile_error!("unsupported unix target: add the fcntl.h O_NONBLOCK value")
+    }
+}
+
+fn inspect_existing_target(path: &Path, display: &str) -> Result<(), String> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
             if is_symlink_or_reparse(&meta) {
@@ -352,15 +399,22 @@ fn write_file_atomic_no_symlink(path: &Path, bytes: &[u8]) -> Result<(), String>
             if !meta.file_type().is_file() {
                 return Err(format!("refusing to write non-regular target '{display}'"));
             }
+            Ok(())
         }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => {
-            return Err(format!(
-                "failed to inspect output path '{display}': {}",
-                sanitize_stderr(&err.to_string())
-            ));
-        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!(
+            "failed to inspect output path '{display}': {}",
+            sanitize_stderr(&err.to_string())
+        )),
     }
+}
+
+fn write_file_atomic_no_symlink(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if path.as_os_str().is_empty() {
+        return Err("output path must not be empty".to_owned());
+    }
+    let display = sanitize_stderr(&path.display().to_string());
+    inspect_existing_target(path, &display)?;
 
     let parent = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
@@ -382,7 +436,8 @@ fn write_file_atomic_no_symlink(path: &Path, bytes: &[u8]) -> Result<(), String>
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt as _;
-            opts.mode(0o600).custom_flags(unix_o_nofollow());
+            opts.mode(0o600)
+                .custom_flags(unix_o_nofollow() | unix_o_nonblock());
         }
         match opts.open(&candidate) {
             Ok(file) => {
@@ -409,6 +464,23 @@ fn write_file_atomic_no_symlink(path: &Path, bytes: &[u8]) -> Result<(), String>
         }
     };
 
+    let fmeta = match file.metadata() {
+        Ok(m) => m,
+        Err(err) => {
+            drop(file);
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!(
+                "failed to inspect temp file for '{display}': {}",
+                sanitize_stderr(&err.to_string())
+            ));
+        }
+    };
+    if is_symlink_or_reparse(&fmeta) || !fmeta.file_type().is_file() {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("refusing non-regular temp file for '{display}'"));
+    }
+
     let write_res = file
         .write_all(bytes)
         .and_then(|()| file.flush())
@@ -420,6 +492,11 @@ fn write_file_atomic_no_symlink(path: &Path, bytes: &[u8]) -> Result<(), String>
             "failed to write temp file for '{display}': {}",
             sanitize_stderr(&err.to_string())
         ));
+    }
+
+    if let Err(err) = inspect_existing_target(path, &display) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
     }
 
     if let Err(err) = fs::rename(&tmp_path, path) {
@@ -538,9 +615,10 @@ fn validate_path_segments(flag: &str, raw: &str) -> Result<(), String> {
         || raw.starts_with('-')
         || raw.len() > MAX_CLI_ARG_BYTES
         || has_control_or_invisible(raw)
+        || (raw.contains('/') && raw.contains('\\'))
     {
         return Err(format!(
-            "invalid {flag} value: empty, untrimmed, flag-like, oversized, or disallowed characters"
+            "invalid {flag} value: empty, untrimmed, flag-like, oversized, mixed separators, or disallowed characters"
         ));
     }
     for comp in Path::new(raw).components() {
@@ -571,7 +649,13 @@ fn validate_file_label(raw: &str) -> Result<String, String> {
 
 fn validate_out_path(raw: &str) -> Result<PathBuf, String> {
     validate_path_segments("--out", raw)?;
-    if raw.ends_with(['/', '\\']) || Path::new(raw).file_name().is_none() {
+    if raw.ends_with(['/', '\\'])
+        || Path::new(raw).file_name().is_none()
+        || matches!(
+            raw.rsplit(['/', '\\']).next(),
+            None | Some("") | Some(".") | Some("..")
+        )
+    {
         return Err(format!(
             "invalid --out value '{}': expected a file path",
             sanitize_stderr(raw)
@@ -829,6 +913,7 @@ mod tests {
             r"dir\out.\a.wgsl",
             r"dir\sub \a.wgsl",
             r"dir\out:ads",
+            r"dir/sub\a.wgsl",
         ] {
             assert!(
                 parse_args(&s(&["--stdio", "--file", bad_file])).is_err(),
@@ -864,6 +949,15 @@ mod tests {
             "a.spk ",
             "-flag.spk",
             "dir/",
+            r"dir\",
+            ".",
+            "..",
+            "dir/.",
+            "dir/..",
+            r"dir\..",
+            r"dir\.",
+            r"dir/sub\out.spk",
+            "dir/sub /out.spk",
             "bad\x1b.spk",
             "bad\u{202E}.spk",
             "CON.spk",
@@ -910,5 +1004,16 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         assert!(ok_dir && ok_file && ok_link);
         Ok(())
+    }
+
+    #[test]
+    fn write_file_atomic_no_symlink_rejects_directory_target() {
+        let dir =
+            std::env::temp_dir().join(format!("sn-shader-unit-dir-target-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(fs::create_dir_all(&dir).is_ok());
+        let err = write_file_atomic_no_symlink(&dir, b"pack");
+        let _ = fs::remove_dir_all(&dir);
+        assert!(matches!(err, Err(msg) if msg.contains("non-regular target")));
     }
 }
