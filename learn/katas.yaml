@@ -82,3 +82,5 @@ kata: 40-intel-door-quota|developer|beginner|rustc_test|main.rs|checks_red_door_
 hint: 40-intel-door-quota|Combine floor == 0 && required > 0 && collected >= required.
 kata: 41-crew-manifest-cap|developer|beginner|rustc_test|main.rs|adds_rescued_divers_within_sub_hull_cap|Cap Rescued Diver Boarding|Return (added, remaining_found) capped at free hull slots using saturating math; board 0 when crew >= cap.
 hint: 41-crew-manifest-cap|Return (0, found) early if crew >= cap, then take added = found.min(cap.saturating_sub(crew)).
+kata: 42-ring-regen-check|developer|beginner|rustc_test|main.rs|regenerates_only_when_ring_is_fully_destroyed|Check Defense Ring Regeneration|Return true only when total_segments > 0 and alive_segments == 0.
+hint: 42-ring-regen-check|Combine total_segments > 0 && alive_segments == 0.

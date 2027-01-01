@@ -65,7 +65,7 @@ macro_rules! rec {
     };
 }
 
-pub const EXPECTED_FLAGSHIP_COUNT: usize = 41;
+pub const EXPECTED_FLAGSHIP_COUNT: usize = 42;
 pub const EXPECTED_ARCADE_COUNT: usize = 6;
 
 pub const GAME_NARRATIVES: &[GameNarrativeRecord] = &[
@@ -1151,6 +1151,29 @@ pub const GAME_NARRATIVES: &[GameNarrativeRecord] = &[
         "/learn/studio/",
         "Check kata 41 in Compiler Studio",
         "cargo xtask learn start 41-crew-manifest-cap"
+    ),
+    rec!(
+        "slagdome",
+        Flagship,
+        "Defense Ring Regeneration Dome",
+        "Memory and Bounds",
+        "Models concentric shield rings and full-destroy regeneration checks with fixed sector bounds.",
+        "SN-P08",
+        "principles/regions.md",
+        "specs/memory.md",
+        "adr/0002-memory-model.md",
+        "crates/sn-base/src/lib.rs",
+        "memory",
+        "https://doi.org/10.1006/inco.1996.2613",
+        "Tofte & Talpin (1997)",
+        [
+            ("Ring sectors", "Fixed 12-slot shield array"),
+            ("Zero regen", "Regenerate only when empty"),
+            ("Slag Nova", "Bounded mine and ring purge")
+        ],
+        "/learn/studio/",
+        "Check kata 42 in Compiler Studio",
+        "cargo xtask learn start 42-ring-regen-check"
     ),
 ];
 

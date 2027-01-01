@@ -454,6 +454,17 @@ pub enum DiveMutator {
     PrismBubble,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Star Castle orbital ring siege.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DomeMutator {
+    /// Sharbh `dome`: `B` fires piercing Cedar Lance and clears mines (3.0s).
+    CedarLance,
+    /// Shulni `slagdome`: `B` triggers Slag Nova purging mines and stripping outer ring (3.0s).
+    SlagNova,
+    /// Prangri `prismdome`: `B` activates Prism Orbit hull shield and twin bolts (3.0s).
+    PrismOrbit,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -497,6 +508,7 @@ pub trait WorldPack: Copy {
     fn heli_title(self) -> &'static str;
     fn lift_title(self) -> &'static str;
     fn dive_title(self) -> &'static str;
+    fn dome_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -538,6 +550,7 @@ pub trait WorldPack: Copy {
     fn heli_mutator(self) -> HeliMutator;
     fn lift_mutator(self) -> LiftMutator;
     fn dive_mutator(self) -> DiveMutator;
+    fn dome_mutator(self) -> DomeMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -592,6 +605,7 @@ pub trait WorldPack: Copy {
     fn heli_caption_start(self) -> &'static str;
     fn lift_caption_start(self) -> &'static str;
     fn dive_caption_start(self) -> &'static str;
+    fn dome_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 
     /// Per-world cinema optics palette (`Sharbh` Legacy cyan, `Shulni` Ares crimson, `Prangri` ISO silver).

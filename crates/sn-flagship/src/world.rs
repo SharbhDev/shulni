@@ -2,8 +2,8 @@
 
 use crate::core::sim::{
     BlitzMutator, BomberMutator, BowlMutator, BreakerMutator, BurstMutator, ClimbMutator,
-    CrossMutator, CycleMutator, DashMutator, DefendMutator, DigMutator, DiveMutator, DriftMutator,
-    GolfMutator, HeliMutator, HockeyMutator, HopMutator, InvadeMutator, JoustMutator,
+    CrossMutator, CycleMutator, DashMutator, DefendMutator, DigMutator, DiveMutator, DomeMutator,
+    DriftMutator, GolfMutator, HeliMutator, HockeyMutator, HopMutator, InvadeMutator, JoustMutator,
     LanderMutator, LiftMutator, LodeMutator, Match3Mutator, MazeMutator, MeteorMutator,
     MissileMutator, PinballMutator, PoolMutator, RaidMutator, RollMutator, RoverMutator,
     RunnerMutator, SliceMutator, SlideMutator, StackMutator, StarMutator, TankMutator,
@@ -179,6 +179,10 @@ impl WorldPack for ShulniWorld {
         "FORGE DIVE"
     }
 
+    fn dome_title(self) -> &'static str {
+        "FORGE DOME"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
@@ -341,6 +345,10 @@ impl WorldPack for ShulniWorld {
 
     fn dive_mutator(self) -> DiveMutator {
         DiveMutator::SlagTorpedo
+    }
+
+    fn dome_mutator(self) -> DomeMutator {
+        DomeMutator::SlagNova
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -575,6 +583,10 @@ impl WorldPack for ShulniWorld {
 
     fn dive_caption_start(self) -> &'static str {
         "A/D swim, W/S surface or dive, Space fires torpedo, B triggers Slag Torpedo."
+    }
+
+    fn dome_caption_start(self) -> &'static str {
+        "A/D rotate, W/Up thrust, Space fires plasma, B triggers Slag Nova."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {
