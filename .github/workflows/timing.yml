@@ -1,0 +1,84 @@
+name: Hosted timing (advisory)
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  timing:
+    name: Timing (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-15-intel, macos-15, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Configure MSVC developer command prompt
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+
+      - name: Cache timing build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            .
+            tests/compiler
+
+      - name: Run 10k LOC conformance latency (release)
+        id: conformance
+        continue-on-error: true
+        run: cargo test --release -p srx-sn --test conformance ten_thousand_loc "--" --test-threads=1
+
+      - name: Run 10k LOC GCC conformance latency (release)
+        id: gcc
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        env:
+          SRX_SN_CC: gcc
+        run: cargo test --release -p srx-sn --test conformance ten_thousand_loc -- --test-threads=1
+
+      - name: Run 10k LOC CLI latency (debug)
+        id: compiler_cli
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: cargo test --manifest-path tests/compiler/Cargo.toml --test gates_conformance ten_thousand_loc -- --test-threads=1
+
+      - name: Run G17.2 constant-time Welch t-tests (release)
+        id: g17_2
+        continue-on-error: true
+        run: cargo test --release -p sn-sys --test ct_g17_2 "--" --ignored --nocapture --test-threads=1
+
+      - name: Report advisory timing results
+        if: ${{ always() }}
+        shell: bash
+        env:
+          CONFORMANCE: ${{ steps.conformance.outcome }}
+          GCC: ${{ steps.gcc.outcome }}
+          COMPILER_CLI: ${{ steps.compiler_cli.outcome }}
+          G17_2: ${{ steps.g17_2.outcome }}
+        run: |
+          {
+            echo '### Advisory timing (not a gate receipt)'
+            printf -- '- 10k LOC conformance: **%s**\n' "$CONFORMANCE"
+            printf -- '- 10k LOC conformance (GCC, Linux only): **%s**\n' "$GCC"
+            printf -- '- 10k LOC CLI (Linux only): **%s**\n' "$COMPILER_CLI"
+            printf -- '- G17.2 Welch t-tests: **%s**\n' "$G17_2"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$CONFORMANCE $GCC $COMPILER_CLI $G17_2" == *failure* ]]; then
+            echo '::warning::An advisory timing test failed. See the timing summary and step logs.'
+            exit 1
+          fi

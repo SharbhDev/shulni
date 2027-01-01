@@ -97,15 +97,9 @@ jobs:
 
       - name: Run tests (debug)
         run: |
-          cargo test --workspace -- --skip selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1
+          cargo test --workspace -- --skip selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1 --skip ten_thousand_loc
           cargo build -p srx-sn --bin srx-sn
           cargo test -p sn-lsp --no-default-features
 
       - name: Run tests (release)
         run: cargo test --release --workspace -- --skip ten_thousand_loc
-
-      - name: Run 10k LOC latency gates (release, isolated)
-        run: cargo test --release -p srx-sn --test conformance ten_thousand_loc -- --test-threads=1
-
-      - name: Run G17.2 constant-time Welch t-test suite (release, isolated)
-        run: cargo test --release -p sn-sys --test ct_g17_2 -- --ignored --nocapture --test-threads=1

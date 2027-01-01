@@ -65,6 +65,9 @@ gh run watch "$RUN_ID" --repo Tantrh/shulni --exit-status
 gh run view "$RUN_ID" --repo Tantrh/shulni --json jobs \
   --jq '.jobs[] | [.name, .conclusion] | @tsv'
 ```
+The [hosted timing workflow](./.github/workflows/timing.yml) reports results for each branch push without failing CI.
+Use a quiet machine for `G1` and `G17.2` timing receipts.
+
 
 ## Required Verification Before Commit
 

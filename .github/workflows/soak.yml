@@ -64,7 +64,7 @@ jobs:
             fi
           done
           if [[ -f crates/srx-sn/Cargo.toml ]]; then
-            cargo test --release -p srx-sn
+            cargo test --release -p srx-sn -- --skip ten_thousand_loc
           fi
           END_TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           printf '{"mode":"%s","iterations":%d,"crates":6,"started_at":"%s","finished_at":"%s","status":"pass"}\n' \

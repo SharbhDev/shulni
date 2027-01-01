@@ -21,6 +21,8 @@ For `SN-DEF-008`, see the [bootstrap receipt archive](./bootstrap/receipts/). Th
 
 The [historical `G1` receipt](./bench/blood/RESULTS.md) predates the integer-semantics changes. Measure `G1` on the settled revision and a quiet host before it can pass.
 
+The [hosted timing workflow](./.github/workflows/timing.yml) reports `G1` latency and `G17.2` Welch results without failing CI.
+Use a quiet machine for timing receipts. Hosted results do not close either gate.
 Keep a gate at `harness_ready` until the evidence meets every threshold clause.
 Commit the receipt before you set the gate to `passed` in [the gate ledger](./.srx/gates.yaml).
 Set `receipt` to its repository path. Record the measured revision in `commit` and the measurement date in `date`.

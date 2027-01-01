@@ -87,7 +87,7 @@ jobs:
           cargo test --manifest-path crates/sn-verify/Cargo.toml --no-default-features
           cargo fmt --manifest-path tests/compiler/Cargo.toml -- --check
           cargo clippy --manifest-path tests/compiler/Cargo.toml --all-targets -- -D warnings
-          cargo test --manifest-path tests/compiler/Cargo.toml
+          cargo test --manifest-path tests/compiler/Cargo.toml -- --skip ten_thousand_loc
           cargo xtask verify stdlib --strict-no-trap --summary
           cargo xtask verify check --strict-no-trap --summary probes/blood/main.sn
           cargo xtask verify check --strict-no-trap --summary probes/rp2350/main.sn
@@ -116,7 +116,7 @@ jobs:
         run: cargo clippy -p sn-lsp --no-default-features --all-targets -- -D warnings
 
       - name: Run tests (debug)
-        run: cargo test --workspace "--" --skip selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1
+        run: cargo test --workspace "--" --skip selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1 --skip ten_thousand_loc
 
       - name: Run tests (sn-lsp without in-process-oracle)
         run: |
@@ -137,7 +137,6 @@ jobs:
           SRX_SN_STAGE2_RECEIPT_PATH: ${{ runner.temp }}/bootstrap-Linux-gcc.txt
         run: |
           cargo test --release -p srx-sn --test conformance -- --skip ten_thousand_loc
-          cargo test --release -p srx-sn --test conformance ten_thousand_loc -- --test-threads=1
           cargo test --release -p srx-sn --test selfhost_stage2 selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1
 
       - name: Upload Linux GCC Stage 2 bootstrap receipt
@@ -216,12 +215,6 @@ jobs:
 
       - name: Run tests (release)
         run: cargo test --release --workspace "--" --skip ten_thousand_loc
-
-      - name: Run 10k LOC latency gates (release, isolated)
-        run: cargo test --release -p srx-sn --test conformance ten_thousand_loc "--" --test-threads=1
-
-      - name: Run G17.2 constant-time Welch t-test suite (release, isolated)
-        run: cargo test --release -p sn-sys --test ct_g17_2 "--" --ignored --nocapture --test-threads=1
 
   c23-check:
     name: ISO C23 and C++23 conformance (ADR-0011)

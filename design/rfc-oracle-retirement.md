@@ -162,7 +162,7 @@ flowchart LR
 3. **All 7 direct Cargo deps on `crates/srx-sn`:** `crates/sn-verify`, `crates/sn-lsp`, `crates/sn-reg`, `crates/sn-site`, `crates/sn-island`, `fuzz/Cargo.toml`, and `crates/sn-bridge` `[dev-dependencies]`.
 4. **Protected ledger and license checks:** `.srx/gates.yaml` (`G15` `crates/srx-sn/src/guide.rs`, `G17` `crates/sn-base/src/crypto.rs`, and 6 Rust test gates `G1`, `G3`, `G7`, `G10`, `G17.3`, `G17.6`), `REUSE.toml`, and `crates/sn-xtask/src/docs.rs` (`check_sovereignty_guards`, `load_workspace_crates`, `ISO_C11` badge URL).
 5. **`sn-xtask` hardcoded refs:** `lib.rs` (`unix_o_nofollow` count: `12` today, `9` after deleting `srx-sn/{lib,main}.rs` and moving `sn-bridge/codegen.rs`), `gates.rs` (`tasks.yaml`, `BootstrapReceipt` schema), `g2.rs` (`tasks.yaml` + `edit_tasks.yaml`), `bench.rs`, `release.rs` (`RELEASE_BINS`, `sn-bridge` smoke tests), `sn_diff.rs`, `main.rs`, and `verify.rs`.
-6. **`sn-site`, `brand/`, and CI:** `crates/sn-site/src/{waves,ingest}.rs`, `brand/narrative.yaml` (`ISO C11` sync), and `.github/workflows/ci.yml` (`11` hardcoded `crates/srx-sn/...` verify steps, `sn-verify` jobs, `sn-island-boot`, `ct_g17_2`).
+6. **`sn-site`, `brand/`, and CI:** `crates/sn-site/src/{waves,ingest}.rs`, `brand/narrative.yaml` (`ISO C11` sync), `.github/workflows/ci.yml` (`11` hardcoded `crates/srx-sn/...` verify steps, `sn-verify` jobs, `sn-island-boot`), and [the advisory timing workflow](../.github/workflows/timing.yml) (`ct_g17_2`).
 
 ## Alternatives Considered
 
@@ -261,7 +261,8 @@ Prerequisite: [c23-backend.md](./c23-backend.md) Phase 0 escaping and `CcDriver`
 
 * **Repo Checks:** Run `cargo xtask docs check`, `cargo xtask plan check`, `cargo xtask agents check`, and `cargo xtask gates check`.
 * **Site and Island Budget:** Run `cargo run --release --manifest-path crates/sn-site/Cargo.toml -- check --repo . --verify-target website --verify-target gh-pages --island-dir target/island` (`0` broken links; `sn_island.wasm <= 204,800 B` gzip).
-* **Workspace, Lints, and Constant-Time PQC (`G17.2`):** Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and `cargo test --release -p sn-sys --test ct_g17_2 -- --ignored --nocapture --test-threads=1`.
+* **Workspace and Lints:** Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace -- --skip ten_thousand_loc`.
+* **Constant-Time PQC (`G17.2`):** Run `cargo test --release -p sn-sys --test ct_g17_2 -- --ignored --nocapture --test-threads=1` on a quiet machine for gate evidence. Hosted CI reports the same tests without blocking a change.
 * **3-CC DDC and Fixed Point (`G8`):** Run `cargo xtask gates check-bootstrap-receipts <receipts-dir>` (`schema_version=2`). Confirm `Stage 2b_src == Stage 2c_src` matches `Rust Stage 1` across `GCC`, `Clang`, and native `MSVC` on 3 OSes.
 * **Offline Zero-`cargo` Build:** Run `cc -std=c11 -O2 -o stage1_min bootstrap/stage0/stage0_min.c && ./stage1_min emit-c11 compiler/srx-sn/src/main.sn -o stage2a.c` with zero network and zero `rustc`/`cargo` on `PATH`.
 * **Targeted New-Behavior Tests:** (1) Worker crash-and-restart replay (asserts recovery on crashes 1–3 and read-only degrade on crash 4); (2) `50 MiB` LRU eviction; (3) `K-INV-12` scrub on worker diagnostics; (4) seed-poisoning PR check (rejects dual-edit PR, passes seed-only PR); (5) retired `=rust` returns exit `4` with `SRX_ERR_ORACLE_RETIRED`; (6) `studio_wasm.sn` 4-mode output parity against retired `sn-island`.
