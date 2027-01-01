@@ -558,6 +558,9 @@ fn push_stmt(a: &mut AstBuf, kind: U32, nst: U32, nln: U32, nh: U64, ex: U32) ->
 }
 
 pub fn int_ty(ln: U32, h: U64) -> U32 ! {} {
+    if ln == 4 && h == 150293526 {
+        return 9
+    }
     let sc = scalar_ty_code(ln, h)
     if sc >= 1 && sc <= 3 || sc == 10 {
         return sc

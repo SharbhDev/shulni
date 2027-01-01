@@ -4143,19 +4143,19 @@ fn selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1() -> Resu
     replace_exact_once(
         &mut host_lex,
         "pub const SRC_CAP: U32 = 4096",
-        "pub const SRC_CAP: U32 = 655360",
+        "pub const SRC_CAP: U32 = 1048576",
         "SRC_CAP",
     )?;
     replace_exact_once(
         &mut host_lex,
         "bytes: [U8; 4096]",
-        "bytes: [U8; 655360]",
+        "bytes: [U8; 1048576]",
         "SrcBuf.bytes",
     )?;
     replace_exact_once(
         &mut host_lex,
         "bytes: [0; 4096]",
-        "bytes: [0; 655360]",
+        "bytes: [0; 1048576]",
         "src_new",
     )?;
     replace_exact_once(
@@ -4510,7 +4510,7 @@ int main(int argc, char **argv) {
         return 3;
     }
     while ((ch = fgetc(fin)) != EOF) {
-        if (src->len >= 655360u) {
+        if (src->len >= 1048576u) {
             fclose(fin);
             free(src); free(toks); free(ast); free(out);
             return 4;
@@ -4664,7 +4664,7 @@ int main(int argc, char **argv) {
         return 3;
     }
     while ((ch = fgetc(fin)) != EOF) {
-        if (src->len >= 655360u) {
+        if (src->len >= 1048576u) {
             fclose(fin);
             free(src); free(toks); free(ast); free(out);
             return 4;
@@ -5613,7 +5613,8 @@ int main(void) {
 }
 
 /// `(label, source, rc)`: `rc` is the self-hosted `check` result, `0` when the
-/// source is valid, `ERR_INT_RANGE` (52), or `ERR_INT_NARROW` (53).
+/// source is valid, `ERR_INT_RANGE` (52), `ERR_INT_NARROW` (53), or
+/// `ERR_TYPE_MISMATCH` (54).
 /// `srx-sn` gives the same verdict for each source.
 const INT_SINK_CASES: &[(&str, &str, u32)] = &[
     // Literal values (#399).
@@ -6002,6 +6003,123 @@ const INT_SINK_CASES: &[(&str, &str, u32)] = &[
     (
         "dead_err",
         "pub fn f(b: U8) -> U8 ! {} { let r = Err(b)  match r { Ok(v) => v, Err(e) => e, } }\n",
+        0,
+    ),
+    // A `Bool` value is not an integer (#413).
+    (
+        "bool_let",
+        "pub fn f(c: Bool) -> U8 ! {} { let x: U8 = c  x }\n",
+        54,
+    ),
+    ("bool_ret", "pub fn f(a: U8) -> U8 ! {} { a > 1 }\n", 54),
+    ("bool_lit", "pub fn f() -> U8 ! {} { true }\n", 54),
+    ("bool_not", "pub fn f(c: Bool) -> U8 ! {} { !c }\n", 54),
+    (
+        "bool_arg",
+        "fn g(x: U8) -> U8 ! {} { x }\npub fn f(c: Bool) -> U8 ! {} { g(c) }\n",
+        54,
+    ),
+    (
+        "bool_field",
+        "pub struct P { x: U8 }\npub fn f(c: Bool) -> U8 ! {} { let p = P { x: c }  p.x }\n",
+        54,
+    ),
+    (
+        "bool_payload",
+        "pub fn f(c: Bool) -> Option<U8> ! {} { Some(c) }\n",
+        54,
+    ),
+    ("bool_arith", "pub fn f(c: Bool) -> U8 ! {} { c + 1 }\n", 54),
+    ("bool_neg", "pub fn f(c: Bool) -> I8 ! {} { -c }\n", 54),
+    (
+        "bool_shift",
+        "pub fn f(c: Bool) -> U8 ! {} { 1 << c }\n",
+        54,
+    ),
+    (
+        "bool_add_assign",
+        "pub fn f(c: Bool) -> U8 ! {} { let x: U8 = 1  x += c  x }\n",
+        54,
+    ),
+    (
+        "bool_div_assign",
+        "pub fn f(c: Bool) -> U8 ! {} { let x: U8 = 1  x /= c  x }\n",
+        54,
+    ),
+    (
+        "bool_shift_assign",
+        "pub fn f(c: Bool) -> U8 ! {} { let x: U8 = 1  x <<= c  x }\n",
+        54,
+    ),
+    (
+        "bool_range",
+        "pub fn f(c: Bool) -> U8 ! {} { for i in 0..c { }  0 }\n",
+        54,
+    ),
+    (
+        "bool_err",
+        "pub fn f(c: Bool) -> Result<U8, U8> ! {} { Err(c) }\n",
+        54,
+    ),
+    (
+        "bool_try",
+        "fn g() -> Result<U8, Bool> ! {} { Err(true) }\npub fn f() -> Result<U8, U8> ! {} { let v = g()?  Ok(v) }\n",
+        54,
+    ),
+    (
+        "bool_arm",
+        "pub fn f(c: Bool, x: U8) -> U64 ! {} { let y = if c { x } else { c }  y }\n",
+        54,
+    ),
+    (
+        "bool_const",
+        "pub const K: Bool = true\npub fn f() -> U8 ! {} { K }\n",
+        54,
+    ),
+    (
+        "bool_same",
+        "pub struct P { x: Bool }\nfn g(x: Bool) -> Bool ! {} { !x }\npub fn f(a: U8) -> Bool ! {} { let y: Bool = a > 1 && a < 3  let p = P { x: g(y) }  p.x }\n",
+        0,
+    ),
+    (
+        "bool_or_assign",
+        "pub fn f(c: Bool) -> U8 ! {} { let x: U8 = 1  x |= c  x }\n",
+        0,
+    ),
+    (
+        "bool_err_same",
+        "pub fn f(c: Bool) -> Result<U8, Bool> ! {} { Err(c) }\n",
+        0,
+    ),
+    (
+        "bool_some_same",
+        "pub fn f(c: Bool) -> Option<Bool> ! {} { let o: Option<Bool> = Some(c)  o }\n",
+        0,
+    ),
+    (
+        "bool_array_same",
+        "pub fn f(c: Bool) -> Bool ! {} { let a: [Bool; 2] = [c, true]  a[0] }\n",
+        0,
+    ),
+    // A turbofish argument gives a generic parameter its type (#413).
+    (
+        "turbofish_arg",
+        "fn id<T>(x: T) -> T ! {} { x }\npub fn f(b: U64) -> U8 ! {} { id::<U8>(b) }\n",
+        53,
+    ),
+    (
+        "turbofish_ret",
+        "fn id<T>(x: T) -> T ! {} { x }\npub fn f(b: U64) -> U8 ! {} { let y: U8 = id::<U64>(b)  y }\n",
+        53,
+    ),
+    (
+        "turbofish_fits",
+        "fn id<T>(x: T) -> T ! {} { x }\npub fn f(b: U8) -> U64 ! {} { id::<U64>(b) }\n",
+        0,
+    ),
+    (
+        "turbofish_widens",
+        "fn id<T>(x: T) -> T ! {} { x }\npub fn f(b: U8) -> U64 ! {} { id::<U8>(b) }\n",
         0,
     ),
 ];
