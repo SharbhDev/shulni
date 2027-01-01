@@ -40,6 +40,7 @@ pub mod roll;
 pub mod rover;
 pub mod runner;
 pub mod scene;
+pub mod serve;
 pub mod sim;
 pub mod slice;
 pub mod slide;

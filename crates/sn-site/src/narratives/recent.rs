@@ -532,4 +532,27 @@ pub(super) const FLAGSHIP_RECENT: &[GameNarrativeRecord] = &[
         "Check kata 45 in Compiler Studio",
         "cargo xtask learn start 45-pepper-charge-use"
     ),
+    rec!(
+        "slagserve",
+        Flagship,
+        "Returning Mug Catch Window",
+        "Memory and Bounds",
+        "Models four parallel synth-bar counters with closed-interval mug catches and twin slag pours.",
+        "SN-P08",
+        "principles/regions.md",
+        "specs/memory.md",
+        "adr/0002-memory-model.md",
+        "crates/sn-base/src/lib.rs",
+        "memory",
+        "https://doi.org/10.1006/inco.1996.2613",
+        "Tofte & Talpin (1997)",
+        [
+            ("Counter shift", "Wrap across four bar lanes"),
+            ("Mug catch", "Guard lane and closed x bounds"),
+            ("Slag Pour", "Twin superheated counter pours")
+        ],
+        "/learn/studio/",
+        "Check kata 46 in Compiler Studio",
+        "cargo xtask learn start 46-mug-catch-window"
+    ),
 ];

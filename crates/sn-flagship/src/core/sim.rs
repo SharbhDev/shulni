@@ -498,6 +498,17 @@ pub enum ChefMutator {
     PrismSpice,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Serve synth-bar arcade.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServeMutator {
+    /// Sharbh `serve`: `B` fires a cedar power pour and auto-catches returning mugs (4.0s).
+    CedarTap,
+    /// Shulni `slagserve`: `B` launches twin superheated slag mugs on two bars (4.0s).
+    SlagPour,
+    /// Prangri `prismserve`: `B` deploys a prism decoy that slows advancing lines (4.0s).
+    PrismDecoy,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -545,6 +556,7 @@ pub trait WorldPack: Copy {
     fn fort_title(self) -> &'static str;
     fn disc_title(self) -> &'static str;
     fn chef_title(self) -> &'static str;
+    fn serve_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -590,6 +602,7 @@ pub trait WorldPack: Copy {
     fn fort_mutator(self) -> FortMutator;
     fn disc_mutator(self) -> DiscMutator;
     fn chef_mutator(self) -> ChefMutator;
+    fn serve_mutator(self) -> ServeMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -648,6 +661,7 @@ pub trait WorldPack: Copy {
     fn fort_caption_start(self) -> &'static str;
     fn disc_caption_start(self) -> &'static str;
     fn chef_caption_start(self) -> &'static str;
+    fn serve_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 
     /// Per-world cinema optics palette (`Sharbh` Legacy cyan, `Shulni` Ares crimson, `Prangri` ISO silver).

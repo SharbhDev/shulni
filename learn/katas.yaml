@@ -90,3 +90,5 @@ kata: 44-parry-window-boost|developer|beginner|rustc_test|main.rs|boosts_parry_s
 hint: 44-parry-window-boost|Use base_speed.saturating_mul(3) / 2 and clamp with .min(max_speed).
 kata: 45-pepper-charge-use|developer|beginner|rustc_test|main.rs|spends_pepper_charge_and_stuns_within_range|Spend Pepper Cloud Charge|Return (0, false) if charges == 0, else return (charges - 1, dist <= reach).
 hint: 45-pepper-charge-use|Guard charges == 0 early before subtracting 1 and checking dist <= reach.
+kata: 46-mug-catch-window|developer|beginner|rustc_test|main.rs|catches_returning_mug_only_within_lane_and_radius|Check Returning Mug Catch Window|Return true only when catch_min_x <= catch_max_x, player_lane == mug_lane, and mug_x lies inside the closed interval.
+hint: 46-mug-catch-window|Combine catch_min_x <= catch_max_x && player_lane == mug_lane with inclusive mug_x bounds.
