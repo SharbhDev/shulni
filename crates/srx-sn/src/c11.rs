@@ -1,7 +1,7 @@
 //! Strict ISO C11 backend (`sn-emit-core`) and `ModuleSeam` header emitter (`specs/sn.md` §4).
 
 use crate::backend_common::{
-    is_float_ty, is_int_ty, is_signed_int_ty, reject_symlink_dir, scan_fn_for_crypto_token,
+    ensure_safe_dir_nofollow, is_float_ty, is_int_ty, is_signed_int_ty, scan_fn_for_crypto_token,
     scan_name_for_crypto_token, shift_bit_width, unify_expr_tys, validate_artifact_stem,
     write_regular_atomic,
 };
@@ -13,7 +13,6 @@ use crate::ir::{
 use crate::sha256::sha256_hex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::fs;
 use std::path::Path;
 
 /// Generated source-map entry linking emitted ISO C11 spans back to `.sn` source (`G7`).
@@ -6291,14 +6290,8 @@ pub fn write_artifacts(
     crate_name: &str,
 ) -> Result<(), String> {
     validate_artifact_stem("C11", crate_name)?;
-    reject_symlink_dir(out_dir)?;
-    reject_symlink_dir(abi_dir)?;
-    fs::create_dir_all(out_dir)
-        .map_err(|e| format!("Failed creating out_dir '{}': {e}", out_dir.display()))?;
-    fs::create_dir_all(abi_dir)
-        .map_err(|e| format!("Failed creating abi_dir '{}': {e}", abi_dir.display()))?;
-    reject_symlink_dir(out_dir)?;
-    reject_symlink_dir(abi_dir)?;
+    ensure_safe_dir_nofollow(out_dir)?;
+    ensure_safe_dir_nofollow(abi_dir)?;
     let c_path = out_dir.join(format!("{crate_name}.c"));
     let map_path = out_dir.join(format!("{crate_name}.map.yaml"));
     let h_path = abi_dir.join(format!("{crate_name}.h"));
@@ -6318,6 +6311,7 @@ pub fn write_artifacts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     #[test]
@@ -6860,6 +6854,8 @@ mod tests {
         let sym_abi = root.join("sym_abi");
         let _ = symlink(&abi_dir, &sym_abi);
         assert!(write_artifacts(&artifacts, &out_dir, &sym_abi, "fresh").is_err());
+        assert!(write_artifacts(&artifacts, &out_dir, &sym_abi.join("nested"), "fresh").is_err());
+        assert!(!abi_dir.join("nested").exists());
 
         let _ = fs::remove_dir_all(&root);
     }
