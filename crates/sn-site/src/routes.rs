@@ -386,16 +386,16 @@ fn page_shell_with_meta(
         html_escape(&ctx.resolver.href("/favicon.ico")),
         html_escape(&ctx.resolver.asset("favicon-32x32.png")),
         html_escape(&ctx.resolver.asset("apple-touch-icon.png")),
-        pn_web::render_editorial_state_inputs(),
+        crate::nx::render_editorial_state_inputs(),
         html_escape(&ctx.resolver.href("/")),
         html_escape(&ctx.resolver.asset("print/mark-dark.svg")),
         html_escape(&ctx.resolver.asset("print/mark-light.svg")),
-        pn_web::render_editorial_header_controls(
+        crate::nx::render_editorial_header_controls(
             "https://github.com/Tantrh/shulni",
             "GitHub Repository",
         ),
-        pn_web::render_appearance_popover(),
-        pn_web::render_mobile_appearance_controls(),
+        crate::nx::render_appearance_popover(),
+        crate::nx::render_mobile_appearance_controls(),
         html_escape(&ctx.resolver.href("/")),
         html_escape(&ctx.resolver.href("/waves/")),
         html_escape(&ctx.resolver.href("/reference/")),
@@ -1472,32 +1472,32 @@ fn render_home(
     let secondary_href_esc = html_escape(&secondary_href);
     let crate_count = data.crates.len();
 
-    let stage = pn_web::render_ed_stage(
+    let stage = crate::nx::render_ed_stage(
         "Shulni language guarantees",
         "sn · 0 B GC · 36.9 KiB SRAM",
         &[
-            pn_web::EdStageTab {
+            crate::nx::EdStageTab {
                 tab_label: "Source & Lexical Arenas",
                 title: "Scoped memory with zero lifetime annotations",
                 body: "Frame arenas allocate sequentially and reclaim in constant time without garbage collection pauses or unsafe blocks.",
                 code: "fn build_frame(arena: &Arena) -> Frame {\n  let buf = arena.alloc_slice::<u32>(256);\n  Frame { pixels: buf }\n}\n// 0 unsafe blocks · O(1) bulk arena reset",
                 links: &[(&resolver.href("/docs/specs/sn/"), "Language Spec")],
             },
-            pn_web::EdStageTab {
+            crate::nx::EdStageTab {
                 tab_label: "Strict ISO C11",
                 title: "Zero-warning C11 emission with pinned ABI headers",
                 body: "Every public function names its side effects. Undeclared I/O fails static checking before strict ISO C11 codegen runs.",
                 code: "fn fetch(url: Str) ! {Io, Alloc} -> Bytes\n$ cc -std=c11 -pedantic-errors -Werror out.c\nOK  0 warnings · 0 implicit casts · 0 UB",
                 links: &[(&resolver.href("/waves/invariants/"), "Rejection Proofs")],
             },
-            pn_web::EdStageTab {
+            crate::nx::EdStageTab {
                 tab_label: "WASI 0.3 & RP2350",
                 title: "Dual-target codegen verified on constrained silicon",
                 body: "Compile identical trap-on-overflow semantics to sandboxed WASI 0.3 modules and bare-metal RP2350 boards.",
                 code: "target: rp2350-none-eabihf  SRAM: 36.9 KiB\ntarget: wasm32-wasip3        p99: 55.5 ms\nOK  parity checked across C11 and WASI 0.3",
                 links: &[(&resolver.href("/waves/"), "Compiled Gallery")],
             },
-            pn_web::EdStageTab {
+            crate::nx::EdStageTab {
                 tab_label: "sn-verify Soundness",
                 title: "Machine-checked safety before emission",
                 body: "Anti-vacuous proofs verify bounds, overflow traps, and capability isolation offline with zero ambient timers.",

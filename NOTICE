@@ -8,6 +8,7 @@ The linked runtime library crate (crates/sn-base) is licensed under Apache-2.0 W
 Mirrored first-party components:
 - Sharbh srx-icons packed vector IR (Apache-2.0): mirrored byte-for-byte in crates/sn-site/src/icons/.
 - Sharbh srx-site pure-Rust HTTP/1.1 + rustls client (Apache-2.0): mirrored byte-for-byte in crates/sn-site/src/http.rs.
+- Prangri pn-web zero-JS component kit and editorial CSS (Apache-2.0): mirrored in crates/sn-site/src/nx/.
 
 Transitive third-party license notices:
 - ring (https://github.com/briansmith/ring, MIT AND ISC AND OpenSSL): transitive via rustls in sn-site TLS deployment client (clarified in deny.toml).

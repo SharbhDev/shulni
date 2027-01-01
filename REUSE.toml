@@ -12,13 +12,21 @@ path = [
   "AGENTS.md", "GEMINI.md", "README.md", "CONTRIBUTING.md", "CRITIQUE.md", "GOVERNANCE.md", "MAINTAINERS.md",
   "SECURITY.md", "SUPPORT.md", "CONDUCT.md", "CHANGELOG.md", "DEFERRED.md",
   "LICENSE", "NOTICE", "DCO", "TRADEMARKS.md",
-  "crates/srx-sn/**", "crates/sn-lsp/**", "crates/sn-bridge/**", "crates/sn-reg/**", "crates/sn-sys/**", "crates/sn-xtask/**", "crates/sn-verify/**", "crates/sn-asset-gen/**", "crates/sn-shader/**",
-  "crates/sn-arcade/**", "crates/sn-arcade-sys/**", "crates/sn-flagship/**", "crates/sn-flagship-sys/**", "crates/sn-site/**", "crates/sn-island/**", "crates/sn-island-sys/**", "fuzz/**", "stdlib/**",
   "adr/**", "brand/**", "design/**", "dossiers/**", "features/**", "learn/**",
   "plan/**", "principles/**", "research/**", "scripts/**", "specs/**", "CHANGELOG.d/**",
-  "probes/**", "wave1/**", "wave3/**", "wave4/**", "bench/**", "tests/**", "tools/**", "compiler/**", "bootstrap/receipts/**"
+  "probes/**", "wave1/**", "wave3/**", "wave4/**", "bootstrap/receipts/**"
 ]
 precedence = "override"
+SPDX-FileCopyrightText = "2026 Sarvex Jatasra <sarvex.jatasra@gmail.com>"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = [
+  "crates/srx-sn/**", "crates/sn-lsp/**", "crates/sn-bridge/**", "crates/sn-reg/**", "crates/sn-sys/**", "crates/sn-xtask/**", "crates/sn-verify/**", "crates/sn-asset-gen/**", "crates/sn-shader/**",
+  "crates/sn-arcade/**", "crates/sn-arcade-sys/**", "crates/sn-flagship/**", "crates/sn-flagship-sys/**", "crates/sn-site/**", "crates/sn-island/**", "crates/sn-island-sys/**",
+  "fuzz/**", "stdlib/**", "bench/**", "tests/**", "tools/**", "compiler/**"
+]
+precedence = "closest"
 SPDX-FileCopyrightText = "2026 Sarvex Jatasra <sarvex.jatasra@gmail.com>"
 SPDX-License-Identifier = "Apache-2.0"
 

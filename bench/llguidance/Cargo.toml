@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.92.0"
 license = "Apache-2.0"
 repository = "https://github.com/Tantrh/shulni"
-authors = ["Sarvex ☠ Jatasra <sarvex.jatasra@gmail.com>"]
+authors = ["Sarvex Jatasra <sarvex.jatasra@gmail.com>"]
 description = "Out-of-band G15 benchmark: llguidance per-token mask latency for the srx-sn Lark grammar."
 publish = false
 

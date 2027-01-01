@@ -48,8 +48,8 @@ fn read_dir_bounded(dir: &Path) -> Result<Vec<fs::DirEntry>, SiteError> {
 
 pub const BASE_CSS: &str = include_str!("../assets/base.css");
 pub const STUDIO_CSS: &str = include_str!("../assets/studio.css");
-pub const NX_CSS: &str = pn_web::NX_COMPONENTS_CSS;
-pub const INTERACTIVE_CSS: &str = pn_web::NX_INTERACTIVE_CSS;
+pub const NX_CSS: &str = crate::nx::NX_COMPONENTS_CSS;
+pub const INTERACTIVE_CSS: &str = crate::nx::NX_INTERACTIVE_CSS;
 
 pub const ARCADE_CSS: &str = include_str!("../assets/arcade.css");
 
