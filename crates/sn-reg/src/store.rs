@@ -24,7 +24,10 @@ pub(crate) fn validate_sha256_hex(sha256: &str) -> Result<(), String> {
             .bytes()
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     {
-        return Err(format!("Invalid SHA-256 digest '{sha256}'."));
+        return Err(format!(
+            "Invalid SHA-256 digest '{}'.",
+            crate::sanitize_err_token(sha256)
+        ));
     }
     Ok(())
 }
@@ -383,7 +386,8 @@ fn unquote_yaml(raw: &str) -> Result<String, String> {
             return Ok(inner.to_owned());
         }
         return Err(format!(
-            "Unbalanced or malformed quotes in index.yaml value '{trimmed}'."
+            "Unbalanced or malformed quotes in index.yaml value '{}'.",
+            crate::sanitize_err_token(trimmed)
         ));
     }
     if trimmed.starts_with('\'') || trimmed.ends_with('\'') {
@@ -396,7 +400,8 @@ fn unquote_yaml(raw: &str) -> Result<String, String> {
             return Ok(inner.to_owned());
         }
         return Err(format!(
-            "Unbalanced or malformed single quotes in index.yaml value '{trimmed}'."
+            "Unbalanced or malformed single quotes in index.yaml value '{}'.",
+            crate::sanitize_err_token(trimmed)
         ));
     }
     Ok(trimmed.to_owned())
@@ -424,7 +429,8 @@ fn parse_strict_yaml_bool(key: &str, raw: &str) -> Result<bool, String> {
         "true" => Ok(true),
         "false" => Ok(false),
         other => Err(format!(
-            "Invalid boolean for {key} in index.yaml: expected 'true' or 'false', got '{other}'."
+            "Invalid boolean for {key} in index.yaml: expected 'true' or 'false', got '{}'.",
+            crate::sanitize_err_token(other)
         )),
     }
 }
@@ -569,7 +575,10 @@ fn parse_index_yaml(yaml: &str) -> Result<Vec<RegistryEntry>, String> {
             continue;
         }
         let Some(entry) = cur.as_mut() else {
-            return Err(format!("Unexpected line in index.yaml: '{trimmed}'."));
+            return Err(format!(
+                "Unexpected line in index.yaml: '{}'.",
+                crate::sanitize_err_token(trimmed)
+            ));
         };
         if let Some(rest) = trimmed.strip_prefix("version:") {
             let val = unquote_yaml(rest)?;
@@ -597,7 +606,10 @@ fn parse_index_yaml(yaml: &str) -> Result<Vec<RegistryEntry>, String> {
             let val = parse_strict_yaml_bool("yanked", rest)?;
             PartialRegistryEntry::set_unique(&mut entry.yanked, "yanked", val)?;
         } else {
-            return Err(format!("Unknown index.yaml key: '{trimmed}'."));
+            return Err(format!(
+                "Unknown index.yaml key: '{}'.",
+                crate::sanitize_err_token(trimmed)
+            ));
         }
     }
     if let Some(last) = cur.take() {
@@ -975,5 +987,38 @@ entries:
 
         let _ = fs::remove_dir_all(&root);
         Ok(())
+    }
+
+    #[test]
+    fn store_parser_errors_scrub_secrets_and_escapes() {
+        let sha_err = validate_sha256_hex("\x1b[31mSRX-PQC-SK1:sha_canary")
+            .err()
+            .unwrap_or_default();
+        assert!(sha_err.contains("[REDACTED:K-INV-12]"), "err={sha_err:?}");
+        assert!(!sha_err.contains("sha_canary"), "leaked: {sha_err:?}");
+        assert!(!sha_err.contains('\x1b'), "escape leaked: {sha_err:?}");
+
+        for (yaml, canary) in [
+            (
+                "schema_version: 1\nentries:\n  - name: \"pkg\"\n    mcu_ready: Bearer idx_bool_canary\n",
+                "idx_bool_canary",
+            ),
+            (
+                "schema_version: 1\nentries:\n  - name: \"pkg\"\n    unknown_key: ghp_idx_key_canary\n",
+                "idx_key_canary",
+            ),
+            (
+                "schema_version: 1\nentries:\n  - name: \"unterminated SRX-SECRET:idx_quote_canary\n",
+                "idx_quote_canary",
+            ),
+        ] {
+            let err = parse_index_yaml(yaml).err().unwrap_or_default();
+            assert!(
+                err.contains("[REDACTED:K-INV-12]"),
+                "missing redaction for {canary}: {err:?}"
+            );
+            assert!(!err.contains(canary), "leaked {canary}: {err:?}");
+            assert!(!err.contains('\x1b'), "escape leaked: {err:?}");
+        }
     }
 }

@@ -92,7 +92,10 @@ fn validate_safe_depot_dir_name(raw: &str) -> Result<(), String> {
         || raw.starts_with(' ')
         || raw.eq_ignore_ascii_case(DEPOT_FILENAME)
     {
-        return Err(format!("Unsafe depot dir_name '{raw}'."));
+        return Err(format!(
+            "Unsafe depot dir_name '{}'.",
+            crate::sanitize_err_token(raw)
+        ));
     }
     Ok(())
 }
@@ -105,7 +108,9 @@ fn dep_dir_name(dep_name: &str, rel_path: &str) -> Result<String, String> {
             || has_control_or_invisible(rel_path))
     {
         return Err(format!(
-            "Unsafe dependency path '{rel_path}' for '{dep_name}'."
+            "Unsafe dependency path '{}' for '{}'.",
+            crate::sanitize_err_token(rel_path),
+            crate::sanitize_err_token(dep_name)
         ));
     }
     let base = rel_path
@@ -501,7 +506,8 @@ fn unquote_yaml(raw: &str) -> Result<String, String> {
             return Ok(inner.to_owned());
         }
         return Err(format!(
-            "Unbalanced or malformed quotes in sn.depot.yaml value '{trimmed}'."
+            "Unbalanced or malformed quotes in sn.depot.yaml value '{}'.",
+            crate::sanitize_err_token(trimmed)
         ));
     }
     if trimmed.starts_with('\'') || trimmed.ends_with('\'') {
@@ -514,7 +520,8 @@ fn unquote_yaml(raw: &str) -> Result<String, String> {
             return Ok(inner.to_owned());
         }
         return Err(format!(
-            "Unbalanced or malformed single quotes in sn.depot.yaml value '{trimmed}'."
+            "Unbalanced or malformed single quotes in sn.depot.yaml value '{}'.",
+            crate::sanitize_err_token(trimmed)
         ));
     }
     Ok(trimmed.to_owned())
@@ -541,7 +548,8 @@ fn parse_strict_depot_bool(key: &str, raw: &str) -> Result<bool, String> {
         "true" => Ok(true),
         "false" => Ok(false),
         other => Err(format!(
-            "Invalid boolean for {key} in sn.depot.yaml: expected 'true' or 'false', got '{other}'."
+            "Invalid boolean for {key} in sn.depot.yaml: expected 'true' or 'false', got '{}'.",
+            crate::sanitize_err_token(other)
         )),
     }
 }
@@ -737,7 +745,10 @@ fn parse_depot_yaml(yaml: &str) -> Result<DepotManifest, String> {
             continue;
         }
         let Some(entry) = cur.as_mut() else {
-            return Err(format!("Unexpected line in sn.depot.yaml: '{trimmed}'."));
+            return Err(format!(
+                "Unexpected line in sn.depot.yaml: '{}'.",
+                crate::sanitize_err_token(trimmed)
+            ));
         };
         if let Some(rest) = trimmed.strip_prefix("version:") {
             let val = unquote_yaml(rest)?;
@@ -757,7 +768,10 @@ fn parse_depot_yaml(yaml: &str) -> Result<DepotManifest, String> {
             let val = parse_strict_depot_bool("mcu_ready", rest)?;
             PartialDepotEntry::set_unique(&mut entry.mcu_ready, "mcu_ready", val)?;
         } else {
-            return Err(format!("Unknown sn.depot.yaml key: '{trimmed}'."));
+            return Err(format!(
+                "Unknown sn.depot.yaml key: '{}'.",
+                crate::sanitize_err_token(trimmed)
+            ));
         }
     }
     if let Some(last) = cur.take() {
@@ -1408,5 +1422,37 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn resolver_parser_errors_scrub_secrets_and_escapes() {
+        let dir_err = validate_safe_depot_dir_name("-SRX-PQC-SK1:dir_canary")
+            .err()
+            .unwrap_or_default();
+        assert!(dir_err.contains("[REDACTED:K-INV-12]"), "err={dir_err:?}");
+        assert!(!dir_err.contains("dir_canary"), "leaked: {dir_err:?}");
+
+        for (yaml, canary) in [
+            (
+                "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"dep\"\n    mcu_ready: Bearer depot_bool_canary\n",
+                "depot_bool_canary",
+            ),
+            (
+                "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"dep\"\n    bogus: ghp_depot_key_canary\n",
+                "depot_key_canary",
+            ),
+            (
+                "schema_version: 1\nroot_name: \"unterminated SRX-SECRET:depot_quote_canary\n",
+                "depot_quote_canary",
+            ),
+        ] {
+            let err = parse_depot_yaml(yaml).err().unwrap_or_default();
+            assert!(
+                err.contains("[REDACTED:K-INV-12]"),
+                "missing redaction for {canary}: {err:?}"
+            );
+            assert!(!err.contains(canary), "leaked {canary}: {err:?}");
+            assert!(!err.contains('\x1b'), "escape leaked: {err:?}");
+        }
     }
 }

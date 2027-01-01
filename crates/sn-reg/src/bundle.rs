@@ -112,7 +112,8 @@ pub fn validate_safe_rel_path(rel: &str) -> Result<(), String> {
             .bytes()
             .any(|b| matches!(b, b'<' | b'>' | b'"' | b'|' | b'?' | b'*'))
     {
-        return Err(format!("Unsafe bundle path rejected: '{rel}'."));
+        let safe = crate::sanitize_err_token(rel);
+        return Err(format!("Unsafe bundle path rejected: '{safe}'."));
     }
     if has_control_or_invisible(rel) {
         return Err("Control or invisible character rejected in bundle path.".to_owned());
@@ -121,23 +122,27 @@ pub fn validate_safe_rel_path(rel: &str) -> Result<(), String> {
     for seg in rel.split('/') {
         depth += 1;
         if depth > MAX_BUNDLE_PATH_DEPTH {
+            let safe = crate::sanitize_err_token(rel);
             return Err(format!(
-                "Bundle path exceeds max depth {MAX_BUNDLE_PATH_DEPTH}: '{rel}'."
+                "Bundle path exceeds max depth {MAX_BUNDLE_PATH_DEPTH}: '{safe}'."
             ));
         }
         if seg.is_empty() || seg == "." || seg == ".." {
+            let safe = crate::sanitize_err_token(rel);
             return Err(format!(
-                "Path traversal or empty segment rejected: '{rel}'."
+                "Path traversal or empty segment rejected: '{safe}'."
             ));
         }
         if seg.ends_with(' ') || seg.ends_with('.') {
+            let safe = crate::sanitize_err_token(rel);
             return Err(format!(
-                "Trailing dot or space in bundle path segment rejected: '{rel}'."
+                "Trailing dot or space in bundle path segment rejected: '{safe}'."
             ));
         }
         if is_windows_reserved_device_name(seg) {
+            let safe = crate::sanitize_err_token(rel);
             return Err(format!(
-                "Reserved Windows device name in bundle path rejected: '{rel}'."
+                "Reserved Windows device name in bundle path rejected: '{safe}'."
             ));
         }
     }
@@ -179,7 +184,8 @@ fn parse_strict_bundle_bool(field: &str, raw: &str) -> Result<bool, String> {
         "true" => Ok(true),
         "false" => Ok(false),
         other => Err(format!(
-            "Invalid boolean for bundle header field '{field}': expected 'true' or 'false', got '{other}'."
+            "Invalid boolean for bundle header field '{field}': expected 'true' or 'false', got '{}'.",
+            crate::sanitize_err_token(other)
         )),
     }
 }
@@ -489,14 +495,16 @@ pub fn parse_and_verify_bundle(
     let actual_sha256 = sha256_hex(bytes);
     if actual_sha256 != expected_sha256 {
         return Err(format!(
-            "Bundle SHA-256 mismatch: expected {expected_sha256}, got {actual_sha256}."
+            "Bundle SHA-256 mismatch: expected {}, got {actual_sha256}.",
+            crate::sanitize_err_token(expected_sha256)
         ));
     }
     let mut pos = 0usize;
     let magic = read_line_utf8(bytes, &mut pos)?;
     if magic != BUNDLE_MAGIC {
         return Err(format!(
-            "Invalid bundle magic '{magic}', expected '{BUNDLE_MAGIC}'."
+            "Invalid bundle magic '{}', expected '{BUNDLE_MAGIC}'.",
+            crate::sanitize_err_token(magic)
         ));
     }
     let mut name: Option<String> = None;
@@ -533,7 +541,10 @@ pub fn parse_and_verify_bundle(
             let parsed = crate::parse_strict_unsigned_u32("file_count", v)?;
             set_unique_header(&mut file_count, "file_count", parsed)?;
         } else {
-            return Err(format!("Unknown bundle header field '{line}'."));
+            return Err(format!(
+                "Unknown bundle header field '{}'.",
+                crate::sanitize_err_token(line)
+            ));
         }
     }
 
@@ -562,7 +573,12 @@ pub fn parse_and_verify_bundle(
         let path_line = read_line_utf8(bytes, &mut pos)?;
         let rel_path = path_line
             .strip_prefix("path=")
-            .ok_or_else(|| format!("Expected 'path=' in bundle, got '{path_line}'."))?
+            .ok_or_else(|| {
+                format!(
+                    "Expected 'path=' in bundle, got '{}'.",
+                    crate::sanitize_err_token(path_line)
+                )
+            })?
             .to_owned();
         validate_safe_rel_path(&rel_path)?;
         if !seen_folded.insert(rel_path.to_ascii_lowercase()) {
@@ -572,9 +588,12 @@ pub fn parse_and_verify_bundle(
         }
 
         let len_line = read_line_utf8(bytes, &mut pos)?;
-        let len_str = len_line
-            .strip_prefix("len=")
-            .ok_or_else(|| format!("Expected 'len=' in bundle, got '{len_line}'."))?;
+        let len_str = len_line.strip_prefix("len=").ok_or_else(|| {
+            format!(
+                "Expected 'len=' in bundle, got '{}'.",
+                crate::sanitize_err_token(len_line)
+            )
+        })?;
         let data_len = crate::parse_strict_unsigned_usize("len", len_str)?;
         if data_len > MAX_PACKAGE_FILE_BYTES {
             return Err(format!(
@@ -585,7 +604,12 @@ pub fn parse_and_verify_bundle(
         let hash_line = read_line_utf8(bytes, &mut pos)?;
         let expected_file_hash = hash_line
             .strip_prefix("sha256=")
-            .ok_or_else(|| format!("Expected 'sha256=' in bundle, got '{hash_line}'."))?
+            .ok_or_else(|| {
+                format!(
+                    "Expected 'sha256=' in bundle, got '{}'.",
+                    crate::sanitize_err_token(hash_line)
+                )
+            })?
             .to_owned();
 
         let end = pos
@@ -597,7 +621,8 @@ pub fn parse_and_verify_bundle(
         let actual_file_hash = sha256_hex(payload);
         if actual_file_hash != expected_file_hash {
             return Err(format!(
-                "File SHA-256 mismatch for '{rel_path}': expected {expected_file_hash}, got {actual_file_hash}."
+                "File SHA-256 mismatch for '{rel_path}': expected {}, got {actual_file_hash}.",
+                crate::sanitize_err_token(&expected_file_hash)
             ));
         }
         let text = std::str::from_utf8(payload)
@@ -1170,5 +1195,41 @@ mod tests {
         assert!(encode_bundle("pkg", " 0.1.0", "0", "0", true, 1, one_file()).is_err());
         assert!(encode_bundle("pkg", "0.1.0 ", "0", "0", true, 1, one_file()).is_err());
         assert!(encode_bundle("valid_pkg-1", "0.1.0", "0", "0", true, 1, one_file()).is_ok());
+    }
+
+    #[test]
+    fn bundle_error_messages_scrub_secrets_and_escapes() {
+        let rel_err = validate_safe_rel_path("bad/\x1b[31mSRX-PQC-SK1:rel_canary")
+            .err()
+            .unwrap_or_default();
+        assert!(rel_err.contains("[REDACTED:K-INV-12]"), "err={rel_err:?}");
+        assert!(!rel_err.contains("rel_canary"), "leaked: {rel_err:?}");
+        assert!(!rel_err.contains('\x1b'), "escape leaked: {rel_err:?}");
+
+        let bad_magic = b"\x1b[31mSRX-SECRET:magic_canary\n";
+        let magic_err = parse_and_verify_bundle(bad_magic, &sha256_hex(bad_magic))
+            .err()
+            .unwrap_or_default();
+        assert!(
+            magic_err.contains("[REDACTED:K-INV-12]"),
+            "err={magic_err:?}"
+        );
+        assert!(!magic_err.contains("magic_canary"), "leaked: {magic_err:?}");
+        assert!(!magic_err.contains('\x1b'), "escape leaked: {magic_err:?}");
+
+        let bad_hdr = b"SN-BUNDLE-V1\n\x1b[31mghp_hdr_canary=1\n---\n";
+        let hdr_err = parse_and_verify_bundle(bad_hdr, &sha256_hex(bad_hdr))
+            .err()
+            .unwrap_or_default();
+        assert!(hdr_err.contains("[REDACTED:K-INV-12]"), "err={hdr_err:?}");
+        assert!(!hdr_err.contains("ghp_hdr_canary"), "leaked: {hdr_err:?}");
+        assert!(!hdr_err.contains('\x1b'), "escape leaked: {hdr_err:?}");
+
+        let bool_err = parse_strict_bundle_bool("mcu_ready", "\x1b[31mBearer bool_canary")
+            .err()
+            .unwrap_or_default();
+        assert!(bool_err.contains("[REDACTED:K-INV-12]"), "err={bool_err:?}");
+        assert!(!bool_err.contains("bool_canary"), "leaked: {bool_err:?}");
+        assert!(!bool_err.contains('\x1b'), "escape leaked: {bool_err:?}");
     }
 }

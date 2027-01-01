@@ -75,19 +75,25 @@ pub(crate) fn has_disallowed_doc_char(s: &str) -> bool {
     })
 }
 
+const MAX_ERROR_TOKEN_BYTES: usize = 128;
+
+pub(crate) fn sanitize_err_token(raw: &str) -> String {
+    scrub::sanitize_error_output(raw, MAX_ERROR_TOKEN_BYTES)
+}
+
 pub(crate) fn parse_strict_unsigned_u32(field: &str, raw: &str) -> Result<u32, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || !trimmed.bytes().all(|b| b.is_ascii_digit())
         || (trimmed.len() > 1 && trimmed.starts_with('0'))
     {
-        return Err(format!(
-            "Invalid unsigned integer '{trimmed}' for '{field}'."
-        ));
+        let safe = sanitize_err_token(trimmed);
+        return Err(format!("Invalid unsigned integer '{safe}' for '{field}'."));
     }
-    trimmed
-        .parse::<u32>()
-        .map_err(|e| format!("Invalid unsigned integer '{trimmed}' for '{field}': {e}"))
+    trimmed.parse::<u32>().map_err(|e| {
+        let safe = sanitize_err_token(trimmed);
+        format!("Invalid unsigned integer '{safe}' for '{field}': {e}")
+    })
 }
 
 pub(crate) fn parse_strict_unsigned_usize(field: &str, raw: &str) -> Result<usize, String> {
@@ -96,13 +102,13 @@ pub(crate) fn parse_strict_unsigned_usize(field: &str, raw: &str) -> Result<usiz
         || !trimmed.bytes().all(|b| b.is_ascii_digit())
         || (trimmed.len() > 1 && trimmed.starts_with('0'))
     {
-        return Err(format!(
-            "Invalid unsigned integer '{trimmed}' for '{field}'."
-        ));
+        let safe = sanitize_err_token(trimmed);
+        return Err(format!("Invalid unsigned integer '{safe}' for '{field}'."));
     }
-    trimmed
-        .parse::<usize>()
-        .map_err(|e| format!("Invalid unsigned integer '{trimmed}' for '{field}': {e}"))
+    trimmed.parse::<usize>().map_err(|e| {
+        let safe = sanitize_err_token(trimmed);
+        format!("Invalid unsigned integer '{safe}' for '{field}': {e}")
+    })
 }
 
 fn is_system_root_symlink(path: &Path) -> bool {
@@ -661,5 +667,38 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn parse_strict_unsigned_scrubs_secrets_escapes_and_bounds_tokens() {
+        let err_u32 = parse_strict_unsigned_u32("file_count", "\x1b[31mSRX-PQC-SK1:u32_canary")
+            .err()
+            .unwrap_or_default();
+        assert!(err_u32.contains("[REDACTED:K-INV-12]"), "err={err_u32:?}");
+        assert!(!err_u32.contains("u32_canary"), "leaked: {err_u32:?}");
+        assert!(!err_u32.contains('\x1b'), "escape leaked: {err_u32:?}");
+
+        let err_usize = parse_strict_unsigned_usize("len", "\u{009B}31mghp_usize_canary")
+            .err()
+            .unwrap_or_default();
+        assert!(
+            err_usize.contains("[REDACTED:K-INV-12]"),
+            "err={err_usize:?}"
+        );
+        assert!(!err_usize.contains("usize_canary"), "leaked: {err_usize:?}");
+        assert!(
+            !err_usize.contains('\u{009B}'),
+            "escape leaked: {err_usize:?}"
+        );
+
+        let long_bad = "x".repeat(512);
+        let err_long = parse_strict_unsigned_u32("file_count", &long_bad)
+            .err()
+            .unwrap_or_default();
+        assert!(
+            err_long.len() <= 200,
+            "unbounded error: len={}",
+            err_long.len()
+        );
     }
 }
