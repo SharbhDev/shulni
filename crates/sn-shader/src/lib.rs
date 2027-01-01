@@ -2,6 +2,7 @@
 
 pub mod emit_naga;
 pub mod envelope;
+pub mod frontend_sn;
 pub mod pack;
 pub mod scrub;
 pub mod types;

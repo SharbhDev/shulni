@@ -286,7 +286,12 @@ version = "0.0.1"
 dependencies = [
  "blake3",
  "naga",
+ "sn-sys",
 ]
+
+[[package]]
+name = "sn-sys"
+version = "0.0.1"
 
 [[package]]
 name = "spirv"

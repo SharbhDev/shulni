@@ -303,12 +303,18 @@ fn parse_wgsl(file: &str, source: &str) -> Result<Module, ShaderError> {
         let (line, col) = err
             .location(source)
             .map_or((1, 1), |loc| (loc.line_number, loc.line_position));
+        let message = err.message();
+        let code = if message.contains("is recursive") {
+            DiagnosticCode::Recursion
+        } else {
+            DiagnosticCode::Parse
+        };
         ShaderError::verify(ShaderDiagnostic::simple(
             file,
             line,
             col,
-            DiagnosticCode::Parse,
-            err.message().to_owned(),
+            code,
+            message.to_owned(),
         ))
     })
 }

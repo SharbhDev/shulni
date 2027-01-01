@@ -4,6 +4,7 @@
 //! Untrusted hosts MUST verify a detached Ed25519 signature or re-run sandboxed compilation
 //! before GPU submission.
 
+mod attest;
 mod codec;
 
 use std::time::{Duration, Instant};
@@ -15,6 +16,10 @@ use crate::types::{
 };
 use crate::verify::verify_source;
 
+pub use self::attest::{
+    ATTEST_DOMAIN, decode_hex_32, decode_hex_64, encode_hex_32, encode_hex_64, sign_shader_pack,
+    verify_shader_pack_signature, zeroize_bytes_safe,
+};
 pub use self::codec::encode_pack_summary_json;
 use self::codec::{
     Cursor, decode_profile_tier, encode_profile_tier, encode_target_id, read_cost_receipt,

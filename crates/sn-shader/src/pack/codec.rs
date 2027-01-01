@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use crate::envelope::push_json_str;
+use crate::pack::attest::encode_hex_32;
 use crate::pack::{
     CANONICAL_TARGETS, DIGEST_LEN, MAX_TARGET_MODEL_BYTES, MAX_UNIFORM_STR_BYTES, MAX_UNIFORMS,
     VerifiedShaderPack, VerifiedTargetPayload,
@@ -26,9 +27,9 @@ pub fn encode_pack_summary_json(pack: &VerifiedShaderPack) -> String {
     push_json_str(&mut out, pack.profile_tier.as_str());
     let _ = write!(out, ",\"no_fast_math\":{}", pack.no_fast_math);
     out.push_str(",\"source_blake3\":");
-    push_json_str(&mut out, &hex_encode_32(&pack.source_blake3));
+    push_json_str(&mut out, &encode_hex_32(&pack.source_blake3));
     out.push_str(",\"pack_blake3\":");
-    push_json_str(&mut out, &hex_encode_32(&pack.pack_blake3));
+    push_json_str(&mut out, &encode_hex_32(&pack.pack_blake3));
     out.push_str(",\"cost_receipt\":{");
     let _ = write!(
         out,
@@ -61,7 +62,7 @@ pub fn encode_pack_summary_json(pack: &VerifiedShaderPack) -> String {
         out.push_str(",\"target_model\":");
         push_json_str(&mut out, &target.target_model);
         out.push_str(",\"payload_blake3\":");
-        push_json_str(&mut out, &hex_encode_32(&target.payload_blake3));
+        push_json_str(&mut out, &encode_hex_32(&target.payload_blake3));
         let _ = write!(out, ",\"payload_len\":{}}}", target.payload.len());
     }
     out.push_str("]}");
@@ -427,14 +428,6 @@ fn decode_target_id(file: &str, raw: u8) -> Result<ShaderTarget, ShaderError> {
             format!("invalid target_id value {raw}"),
         )),
     }
-}
-
-fn hex_encode_32(bytes: &[u8; DIGEST_LEN]) -> String {
-    let mut out = String::with_capacity(DIGEST_LEN * 2);
-    for b in bytes {
-        let _ = write!(out, "{b:02x}");
-    }
-    out
 }
 
 pub(crate) fn size_error(file: &str, bound: usize, actual: usize, message: &str) -> ShaderError {
