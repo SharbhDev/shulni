@@ -12,6 +12,8 @@ pub mod changelog;
 pub mod compiler;
 pub mod compiler_ddc;
 pub mod compiler_native;
+mod compiler_native_cas;
+mod compiler_native_cas_scan;
 mod compiler_native_depot;
 mod compiler_native_fs;
 mod compiler_native_guide;

@@ -11,7 +11,7 @@ const MAX_STDERR_CHARS: usize = 512;
 const MIX_ADD_OK: &str = "\
 @no_trap
 fn mix_add(acc: U64, step: U64) -> U64 ! {} {
-    let v = acc + step * 11400714819323198485 + 1
+    let v: U64 = wrap_add(wrap_add(acc, wrap_mul(step, 11400714819323198485)), 1)
     v ^ v >> 17
 }
 ";
@@ -452,6 +452,17 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn mix_add_ok_matches_probes_blood_main() -> Result<(), String> {
+        let probe = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../probes/blood/main.sn");
+        let src = read_capped(&probe)?;
+        assert!(
+            src.contains(MIX_ADD_OK.trim_end()),
+            "MIX_ADD_OK drifted from probes/blood/main.sn"
+        );
         Ok(())
     }
 }
