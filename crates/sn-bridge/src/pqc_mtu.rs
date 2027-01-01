@@ -258,7 +258,8 @@ fn normalize_for_canary_scan_inner(input: &str, preserve_bare_esc_tail: bool) ->
                             break;
                         }
                     }
-                    if let Some(&next) = chars.peek()
+                    if !preserve_bare_esc_tail
+                        && let Some(&next) = chars.peek()
                         && ('0'..='~').contains(&next)
                     {
                         let _ = chars.next();
@@ -367,7 +368,8 @@ fn strip_escapes_preserve_body_inner(input: &str, preserve_bare_esc_tail: bool) 
                             break;
                         }
                     }
-                    if let Some(&next) = chars.peek()
+                    if !preserve_bare_esc_tail
+                        && let Some(&next) = chars.peek()
                         && ('0'..='~').contains(&next)
                     {
                         let _ = chars.next();
@@ -1860,5 +1862,25 @@ mod pqc_mtu_hardening_tests {
                 "leaked {leak:?} in {scrubbed:?}"
             );
         }
+    }
+
+    #[test]
+    fn closes_nf_escape_final_byte_swallowing_k_inv_12_bypasses() {
+        for raw in [
+            "\x1b(sk_\x1b[31mlive_nf_secret",
+            "\x1b(SRX-PQC-\x1b[31mSK1:nf_secret",
+            "gh\x1b)0p_nf_mid",
+        ] {
+            assert!(contains_secret_canary(raw), "missed canary: {raw:?}");
+            assert_eq!(
+                scrub_telemetry_record(raw),
+                TELEMETRY_REDACTED_TAG,
+                "unexpected scrubbed output for {raw:?}"
+            );
+        }
+
+        let benign = "plain \x1b(Btext\x1b[1 q\x1b F ok\x1b[0m";
+        assert!(!contains_secret_canary(benign));
+        assert_eq!(scrub_telemetry_record(benign), "plain text ok");
     }
 }
