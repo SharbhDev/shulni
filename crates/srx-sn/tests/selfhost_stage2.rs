@@ -9247,6 +9247,139 @@ int main(void) {
             n4_run.status.code(),
             String::from_utf8_lossy(&n4_run.stderr)
         );
+        let nm4_sn = out_dir.join("nested4_match.sn");
+        let nm4_c = out_dir.join("nested4_match.c");
+        let nm4_harness = out_dir.join("nested4_match_harness.c");
+        let nm4_bin = out_dir.join(if is_msvc {
+            "nested4_match_bin.exe"
+        } else {
+            "nested4_match_bin"
+        });
+        fs::write(
+            &nm4_sn,
+            r#"struct Leaf {
+    z: U32,
+}
+enum L4 {
+    E4,
+    V4(U32),
+}
+enum L3 {
+    E3,
+    V3(L4),
+}
+enum L2 {
+    E2,
+    V2(L3),
+}
+enum L1 {
+    E1,
+    V1(L2),
+}
+enum Box3 {
+    Wrap(Leaf),
+    Nil,
+}
+pub fn nested4_match(flag: Bool) -> U32 ! {} {
+    let a = L1::V1(L2::V2(L3::V3(L4::V4(30))))
+    let d4: U32 = match a {
+        L1::E1 => 0,
+        L1::V1(b) => match b {
+            L2::E2 => 0,
+            L2::V2(c) => match c {
+                L3::E3 => 0,
+                L3::V3(d) => match d {
+                    L4::E4 => 0,
+                    L4::V4(v) => v,
+                },
+            },
+        },
+    }
+    let bx = Box3::Wrap(Leaf { z: 7 })
+    let d3: U32 = match bx {
+        Box3::Nil => 0,
+        Box3::Wrap(lf) => match flag {
+            false => 0,
+            true => match a {
+                L1::E1 => 0,
+                L1::V1(b) => match b {
+                    L2::E2 => 0,
+                    L2::V2(c) => lf.z + 5,
+                },
+            },
+        },
+    }
+    let sc: U32 = match (match flag {
+        true => 1,
+        false => 2,
+    }) {
+        1 => 11,
+        _ => 22,
+    }
+    d4 + d3 + sc
+}
+"#,
+        )
+        .map_err(|e| e.to_string())?;
+        let nm4_r = Command::new(&host_bin)
+            .arg(&nm4_sn)
+            .arg(&nm4_c)
+            .output()
+            .map_err(|e| format!("run host stage2 on nested4_match: {e}"))?;
+        assert!(
+            nm4_r.status.success(),
+            "self-compile nested4_match failed ({:?}): {}",
+            nm4_r.status.code(),
+            String::from_utf8_lossy(&nm4_r.stderr)
+        );
+        fs::write(
+            &nm4_harness,
+            r#"
+#include <stdbool.h>
+#include <stdint.h>
+uint32_t sn_nested4_match(bool flag);
+int main(void) {
+    return (sn_nested4_match(true) == 53U && sn_nested4_match(false) == 52U) ? 0 : 1;
+}
+"#,
+        )
+        .map_err(|e| e.to_string())?;
+        compile_c11(
+            &cc,
+            is_msvc,
+            &out_dir,
+            &out_dir,
+            &["nested4_match.c", "nested4_match_harness.c"],
+            &nm4_bin,
+            true,
+        )?;
+        let nm4_run = Command::new(&nm4_bin)
+            .output()
+            .map_err(|e| format!("run nested4_match: {e}"))?;
+        let nm4_err = String::from_utf8_lossy(&nm4_run.stderr);
+        assert!(
+            nm4_run.status.success() && !nm4_err.contains("runtime error:"),
+            "nested4_match runtime failed ({:?}): {nm4_err}",
+            nm4_run.status.code()
+        );
+        let nm5_sn = out_dir.join("neg_nested5_match.sn");
+        let nm5_c = out_dir.join("neg_nested5_match.c");
+        fs::write(
+            &nm5_sn,
+            "pub fn bad(x: U32) -> U32 ! {} { match x { 0 => match x { 0 => match x { 0 => match x { 0 => match x { 0 => 1, _ => 0 }, _ => 0 }, _ => 0 }, _ => 0 }, _ => 0 } }\n",
+        )
+        .map_err(|e| e.to_string())?;
+        let nm5_r = Command::new(&host_bin)
+            .arg(&nm5_sn)
+            .arg(&nm5_c)
+            .output()
+            .map_err(|e| format!("run host stage2 on neg_nested5_match: {e}"))?;
+        let nm5_err = String::from_utf8_lossy(&nm5_r.stderr);
+        assert!(
+            !nm5_r.status.success() && nm5_err.contains("rc=11 ovf=0"),
+            "expected `rc=11 ovf=0` for neg_nested5_match, got status={:?} stderr={nm5_err}",
+            nm5_r.status.code()
+        );
     }
 
     // #399, #400: the self-hosted `check` rejects what `srx-sn` rejects.

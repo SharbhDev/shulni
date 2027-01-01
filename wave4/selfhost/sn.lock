@@ -24,7 +24,7 @@ imports = []
 [[module]]
 name = "parse"
 path = "src/parse.sn"
-sha256 = "fed1df23703cf7ffa18c8380cb73cc05ca03a717a9cfaa3ddf31ccb3967b24e2"
+sha256 = "567bdc3978bcd5cad6a637ec9d78f776bc7d67e511446ea808d6e667bdd185fa"
 imports = ["lex"]
 
 [[module]]
