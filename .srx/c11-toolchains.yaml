@@ -38,8 +38,10 @@ targets:
     flags: ["-std=c11", "-pedantic-errors", "-Werror", "-ffp-contract=off"]
     sanitizers: ["undefined", "address", "thread"]
     objdump: "objdump"
-    pinned: false
-    reason: "The advisory Linux ARM64 GCC receipt is not yet verified."
+    # ubuntu-24.04-arm ARM64 image 20261213.212.1.
+    # https://github.com/Tantrh/shulni/actions/runs/53115269801/job/164525742614
+    # Arm GNU Toolchain 14.2.Rel1 (GCC 14.2.1), aarch64-none-linux-gnu.
+    sha256: "9eb397a69e923aad8e69e4a808694ab8c8b080104d6c4bec5d6527cc784256d5"
 
   - target: "x86_64-pc-windows-msvc"
     cc: "cl"
@@ -57,8 +59,10 @@ targets:
     flags: ["-std=c11", "-pedantic-errors", "-Werror", "-ffreestanding", "-fstack-usage"]
     sanitizers: []
     objdump: "arm-none-eabi-objdump"
-    pinned: false
-    reason: "The advisory Arm bare-metal GCC receipt is not yet verified."
+    # ubuntu-24.04 X64 image 20261129.29.1.
+    # https://github.com/Tantrh/shulni/actions/runs/53115269801/job/164525742588
+    # Arm GNU Toolchain 14.2.Rel1 (GCC 14.2.1), arm-none-eabi.
+    sha256: "2e6d1fc0b7709d2fc08278a06bbcbfadb6fafcf5837e13cde01a1fbd07ad6db1"
 
   - target: "riscv32imac-unknown-none-elf"
     cc: "riscv32-unknown-elf-gcc"
@@ -66,5 +70,7 @@ targets:
     flags: ["-std=c11", "-pedantic-errors", "-Werror", "-ffreestanding", "-fstack-usage"]
     sanitizers: []
     objdump: "riscv32-unknown-elf-objdump"
-    pinned: false
-    reason: "The advisory RISC-V bare-metal GCC receipt is not yet verified."
+    # ubuntu-24.04 X64 image 20261129.29.1.
+    # https://github.com/Tantrh/shulni/actions/runs/53115269801/job/164525742380
+    # riscv-gnu-toolchain release 2026.12.31 (GCC 16.2.0), riscv32-unknown-elf.
+    sha256: "57620d393b354f1b3b9acf94916483ce10ced951a2768a69e5cb756fdd5ea1ae"
