@@ -1128,10 +1128,13 @@ pub fn emit_site(
             "pqc" => Some(6u32),
             _ => None,
         };
+        let brief = crate::narratives::find_game_narrative(&d.slug)
+            .map(|r| crate::narratives::render_game_brief(r, &href_fn))
+            .unwrap_or_default();
         if let Some(gid) = game_id
             && let Some(assets) = arcade
         {
-            let body = render_arcade_body(&d.slug, &classic);
+            let body = render_arcade_body(&d.slug, &classic, &brief);
             let script = format!(
                 "<script type=\"module\" src=\"{}\" integrity=\"{}\" crossorigin=\"anonymous\" data-game-id=\"{gid}\" data-wasm-url=\"{}\" data-wasm-integrity=\"{}\"></script>\n",
                 html_escape(&resolver.asset("arcade/boot.js")),
@@ -1160,7 +1163,7 @@ pub fn emit_site(
                 ),
             ));
         } else {
-            insert(&route, &d.title, &d.subtitle, &classic);
+            insert(&route, &d.title, &d.subtitle, &format!("{classic}{brief}"));
         }
     }
 
@@ -1257,7 +1260,7 @@ pub fn emit_site(
     Ok(pages.len())
 }
 
-fn render_arcade_body(slug: &str, classic_drill_html: &str) -> String {
+fn render_arcade_body(slug: &str, classic_drill_html: &str, brief_html: &str) -> String {
     let mut switcher =
         String::from("<nav class=\"arcade-switcher\" aria-label=\"Switch arcade game\">");
     for (s, lbl) in [
@@ -1398,6 +1401,7 @@ fn render_arcade_body(slug: &str, classic_drill_html: &str) -> String {
 <div class=\"arcade-classic-wrap\">\n\
 {classic_drill_html}\n\
 </div>\n\
+{brief_html}\
 <section class=\"trinity-arcades\">\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">TANTRH ARCADES</div><h2>Play Across All Four Repositories</h2></div></div>\n\
 <div class=\"grid grid-2\">\n\
@@ -3550,6 +3554,9 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
         "piston" => "TANTRH PINBALL TRIAD",
         _ => "3D LAB",
     };
+    let brief = crate::narratives::find_game_narrative(slug)
+        .map(|r| crate::narratives::render_game_brief(r, &|p| resolver.href(p)))
+        .unwrap_or_default();
     format!(
         "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / <a href=\"{}\">Learn</a> / {title}</p>\n\
 <div class=\"eyebrow\">{} {tier_label} &middot; {genre_tag}</div>\n\
@@ -3557,6 +3564,7 @@ fn render_flagship_body(slug: &str, enabled: bool, resolver: &UrlResolver) -> St
 <p class=\"lead\">{lead}</p>\n\
 <div class=\"game-meta\">{pills}</div>\n\
 {body}\
+{brief}\
 <p class=\"btn-row\"><a class=\"btn\" href=\"{}\">Learn Hub</a>{alt_links}</p>\n",
         resolver.href("/"),
         resolver.href("/learn/"),

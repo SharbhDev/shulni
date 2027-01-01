@@ -14,6 +14,7 @@ pub mod ingest;
 pub(crate) mod ir;
 pub mod manifest;
 pub mod markdown;
+pub mod narratives;
 pub mod nx;
 pub mod og;
 pub mod og_card;
@@ -631,6 +632,7 @@ pub fn build_site(opts: &BuildOptions) -> Result<BuildManifest, SiteError> {
     let data = ingest_repo(&opts.repo)?;
     let wave_bundle = waves::compile_wave_bundle(&opts.repo)?;
     let drills = drills::load_drills(&opts.repo)?;
+    narratives::validate_game_narratives(&opts.repo)?;
 
     prepare_clean_output_dir(&opts.out)?;
 

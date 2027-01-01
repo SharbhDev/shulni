@@ -314,6 +314,20 @@ fn arcade_route_meta(rel_out: &str) -> Option<(&'static str, &'static str, &'sta
         .find(|(r, _, _)| *r == rel_out)
 }
 
+pub(crate) fn flagship_slugs() -> Vec<&'static str> {
+    FLAGSHIP_ROUTES
+        .iter()
+        .filter_map(|(rel, _, _)| rel.strip_prefix("learn/")?.strip_suffix("/index.html"))
+        .collect()
+}
+
+pub(crate) fn arcade_slugs() -> Vec<&'static str> {
+    ARCADE_ROUTES
+        .iter()
+        .filter_map(|(rel, _, _)| rel.strip_prefix("learn/")?.strip_suffix("/index.html"))
+        .collect()
+}
+
 #[derive(Debug, Clone)]
 pub struct VerifyStats {
     pub js_file_count: usize,

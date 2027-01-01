@@ -1484,3 +1484,94 @@ fn cli_binary_sanitizes_stderr_enforces_bounds_and_rejects_non_utf8() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn flagship_and_arcade_pages_render_grounded_briefs_and_pass_verification() -> Result<(), String> {
+    let repo = repo_root();
+    sn_site::narratives::validate_game_narratives(&repo).map_err(|e| e.to_string())?;
+    for (target, origin, base_path, prefix, label) in [
+        (
+            SiteTarget::Website,
+            "https://shulni.dev",
+            "/",
+            "",
+            "brief-web",
+        ),
+        (
+            SiteTarget::GhPages,
+            "https://tantrh.github.io",
+            "/shulni",
+            "/shulni",
+            "brief-gh",
+        ),
+    ] {
+        let out = temp_out(label);
+        build_site(&BuildOptions {
+            target,
+            repo: repo.clone(),
+            out: out.clone(),
+            origin: origin.to_owned(),
+            base_path: base_path.to_owned(),
+            arcade_dir: None,
+            island_dir: None,
+            flagship_dir: None,
+            fonts_dir: None,
+        })
+        .map_err(|e| format!("{label} build_site: {e}"))?;
+        let report =
+            sn_site::verify::verify_site_all(&repo, &out, target, base_path, false, false, false)
+                .map_err(|e| format!("{label} verify_site_all: {e}"))?;
+        assert_eq!(report.broken_link_count, 0);
+        for rel in [
+            "learn/forge/index.html",
+            "learn/slaglift/index.html",
+            "learn/slagdive/index.html",
+            "learn/effects/index.html",
+            "learn/secrets/index.html",
+            "learn/pqc/index.html",
+        ] {
+            let html = fs::read_to_string(out.join(rel))
+                .map_err(|e| format!("{label} read {rel}: {e}"))?;
+            assert!(
+                html.contains("class=\"card game-brief\""),
+                "{label} {rel} missing game-brief"
+            );
+            assert!(
+                html.contains("Interactive Concept Trainer &middot; Not a Runtime Benchmark"),
+                "{label} {rel} missing honesty pill"
+            );
+            assert!(
+                html.contains(&format!("href=\"{prefix}/docs/principles/")),
+                "{label} {rel} missing principle link"
+            );
+            assert!(
+                html.contains(&format!("href=\"{prefix}/docs/specs/")),
+                "{label} {rel} missing spec link"
+            );
+            assert!(
+                html.contains(&format!("href=\"{prefix}/docs/adr/")),
+                "{label} {rel} missing adr link"
+            );
+            assert!(
+                html.contains(&format!("href=\"{prefix}/docs/research/")),
+                "{label} {rel} missing research link"
+            );
+            assert!(
+                html.contains(&format!("href=\"{prefix}/learn/studio/\"")),
+                "{label} {rel} missing studio link"
+            );
+            if target == SiteTarget::GhPages {
+                assert!(
+                    sn_site::verify::verify_tier1_no_executable_scripts(
+                        std::path::Path::new(rel),
+                        &html
+                    )
+                    .is_ok(),
+                    "{label} {rel} must have zero executable scripts"
+                );
+            }
+        }
+        let _ = fs::remove_dir_all(&out);
+    }
+    Ok(())
+}
