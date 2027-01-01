@@ -247,12 +247,28 @@ fn is_windows_reserved_device_name(seg: &str) -> bool {
 }
 
 pub(crate) fn validate_bench_input_path(flag: &str, raw: &str) -> Result<(), String> {
-    if raw.is_empty()
+    if raw.trim().is_empty()
+        || raw != raw.trim()
         || raw.len() > MAX_BENCH_PATH_BYTES
         || raw.starts_with('-')
         || raw.chars().any(crate::is_control_or_invisible)
     {
         return Err(format!("invalid path for {flag}"));
+    }
+    for comp in Path::new(raw).components() {
+        if let std::path::Component::Normal(os) = comp {
+            let Some(seg) = os.to_str() else {
+                return Err(format!("invalid path for {flag}"));
+            };
+            if seg.split(['/', '\\']).any(|sub| {
+                sub.contains(':')
+                    || sub.ends_with(' ')
+                    || (sub.ends_with('.') && sub != "." && sub != "..")
+                    || is_windows_reserved_device_name(sub)
+            }) {
+                return Err(format!("invalid path for {flag}"));
+            }
+        }
     }
     Ok(())
 }
@@ -264,12 +280,12 @@ pub(crate) fn validate_bench_output_path(flag: &str, raw: &str) -> Result<(), St
             std::path::Component::ParentDir => {
                 return Err(format!("output path for {flag} must not contain '..'"));
             }
-            std::path::Component::Normal(s)
-                if s.to_str().is_some_and(is_windows_reserved_device_name) =>
+            std::path::Component::Normal(os)
+                if os
+                    .to_str()
+                    .is_some_and(|seg| seg.split(['/', '\\']).any(|sub| sub == "..")) =>
             {
-                return Err(format!(
-                    "output path for {flag} uses a reserved Windows device name"
-                ));
+                return Err(format!("output path for {flag} must not contain '..'"));
             }
             _ => {}
         }
@@ -1775,15 +1791,45 @@ mod tests {
         assert!(validate_bench_input_path("--corpus", "a\u{202E}b").is_err());
         let oversize = "a".repeat(MAX_BENCH_PATH_BYTES + 1);
         assert!(validate_bench_input_path("--corpus", &oversize).is_err());
+        for bad in [
+            "   ",
+            " ../probes",
+            "../probes ",
+            "dir/CON",
+            "dir/out.",
+            "dir/sub /file",
+            "dir/out:ads",
+            r"dir\CON",
+            r"dir\out.\file",
+            r"dir\sub \file",
+            r"dir\out:ads",
+        ] {
+            assert!(
+                validate_bench_input_path("--corpus", bad).is_err(),
+                "expected input rejection for {bad:?}"
+            );
+        }
 
         assert!(validate_bench_output_path("--out", "target/out.json").is_ok());
         for bad in [
             "../out.json",
             "--out",
+            "   ",
+            " target/out.json",
+            "target/out.json ",
             "CON.md",
             "dir/CONIN$",
             "COM0",
             "nul .json",
+            "dir/out.",
+            "dir/sub /out.json",
+            "dir/out:ads",
+            r"dir\..\escape.json",
+            r"dir\CON.json",
+            r"dir\COM0",
+            r"dir\out.\file",
+            r"dir\sub \file",
+            r"dir\out:ads",
             "out\u{202E}.json",
             oversize.as_str(),
         ] {

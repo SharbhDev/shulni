@@ -120,11 +120,66 @@ pub fn print_usage() {
 
 const MAX_VERIFY_PATH_BYTES: usize = 4_096;
 
+fn is_windows_reserved_device_name(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg).trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
+            | "COM0"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT0"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn has_unsafe_path_segment(path: &Path) -> bool {
+    for comp in path.components() {
+        if let Component::Normal(os) = comp {
+            let Some(seg) = os.to_str() else {
+                return true;
+            };
+            if seg.split(['/', '\\']).any(|sub| {
+                sub.contains(':')
+                    || sub.ends_with(' ')
+                    || (sub.ends_with('.') && sub != "." && sub != "..")
+                    || is_windows_reserved_device_name(sub)
+            }) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn validate_path_flag(flag: &str, val: &str) -> Result<PathBuf, String> {
     if val.trim().is_empty()
+        || val != val.trim()
         || val.len() > MAX_VERIFY_PATH_BYTES
         || val.starts_with('-')
         || val.chars().any(crate::is_control_or_invisible)
+        || has_unsafe_path_segment(Path::new(val))
     {
         return Err(format!("Invalid {flag} path value."));
     }
@@ -660,12 +715,14 @@ fn validate_env_bin_path(raw: &OsStr, label: &str) -> Result<PathBuf, String> {
         return Err(format!("{label} must be valid UTF-8."));
     };
     if s.trim().is_empty()
+        || s != s.trim()
         || s.len() > MAX_VERIFY_PATH_BYTES
         || s.starts_with('-')
         || s.chars().any(crate::is_control_or_invisible)
+        || has_unsafe_path_segment(Path::new(s))
     {
         return Err(format!(
-            "{label} must not be whitespace-only, oversized, start with '-', or contain control/invisible characters."
+            "{label} must not be whitespace-only, untrimmed, oversized, start with '-', or contain control/invisible/unsafe path segments."
         ));
     }
     let p = PathBuf::from(s);
@@ -1672,5 +1729,34 @@ mod tests {
         assert!(parse_args(&["self-test".to_owned(), "--lane=v2".to_owned()]).is_err());
         assert!(parse_args(&["self-test".to_owned(), "extra.sn".to_owned()]).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn path_and_env_validators_reject_untrimmed_reserved_ads_and_mixed_separators() {
+        assert!(super::validate_path_flag("--out", "target/verify.json").is_ok());
+        assert!(super::validate_path_flag("--cache-dir", "../cache").is_ok());
+        for bad in [
+            " target/x",
+            "target/x ",
+            "dir/CON",
+            "dir/COM0",
+            "dir/out:ads",
+            "dir/out.",
+            "dir/sub /leaf",
+            r"dir\CON",
+            r"dir\COM0",
+            r"dir\out.\leaf",
+            r"dir\sub \leaf",
+            r"dir\out:ads",
+        ] {
+            assert!(
+                super::validate_path_flag("--out", bad).is_err(),
+                "expected validate_path_flag rejection for {bad:?}"
+            );
+            assert!(
+                super::validate_env_bin_path(std::ffi::OsStr::new(bad), "SRX_SN_BIN").is_err(),
+                "expected validate_env_bin_path rejection for {bad:?}"
+            );
+        }
     }
 }

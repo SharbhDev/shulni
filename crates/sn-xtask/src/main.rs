@@ -197,10 +197,12 @@ fn parse_gates_bootstrap_receipts(args: &[String]) -> Result<CliAction<'_>, Stri
                     comp,
                     std::path::Component::Normal(os)
                         if os.to_str().is_some_and(|seg| {
-                            seg.contains(':')
-                                || seg.ends_with('.')
-                                || seg.ends_with(' ')
-                                || is_windows_reserved_device_name(seg)
+                            seg.split(['/', '\\']).any(|sub| {
+                                sub.contains(':')
+                                    || sub.ends_with('.')
+                                    || sub.ends_with(' ')
+                                    || is_windows_reserved_device_name(sub)
+                            })
                         })
                 )
             })
@@ -711,6 +713,11 @@ mod tests {
             "dir/out.",
             "dir/sub /leaf",
             " dir ",
+            r"dir\CON",
+            r"dir\COM0",
+            r"dir\out.\leaf",
+            r"dir\sub \leaf",
+            r"dir\out:ads",
         ] {
             assert!(
                 parse_cli_args(&s(&["gates", "check-bootstrap-receipts", bad])).is_err(),

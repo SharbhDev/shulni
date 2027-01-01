@@ -131,6 +131,7 @@ fn is_safe_artifact_filename(name: &str) -> bool {
         || name.eq_ignore_ascii_case("SHA256SUMS.sig")
         || name.contains('/')
         || name.contains('\\')
+        || name.contains(':')
         || name.contains('\0')
         || name.chars().any(crate::is_control_or_invisible)
         || is_windows_reserved_stem(name)
@@ -201,9 +202,31 @@ fn resolve_abs(path: &Path) -> Result<PathBuf, String> {
     Ok(cwd.join(path))
 }
 
+const MAX_RELEASE_PATH_BYTES: usize = 4_096;
+
 fn validate_path_arg(raw: &str, flag: &str) -> Result<PathBuf, String> {
-    if raw.is_empty() || raw.chars().any(crate::is_control_or_invisible) {
+    if raw.trim().is_empty()
+        || raw != raw.trim()
+        || raw.len() > MAX_RELEASE_PATH_BYTES
+        || raw.starts_with('-')
+        || raw.chars().any(crate::is_control_or_invisible)
+    {
         return Err(format!("Invalid {flag} path value."));
+    }
+    for comp in Path::new(raw).components() {
+        if let Component::Normal(os) = comp {
+            let Some(seg) = os.to_str() else {
+                return Err(format!("Invalid {flag} path value."));
+            };
+            if seg.split(['/', '\\']).any(|sub| {
+                sub.contains(':')
+                    || sub.ends_with(' ')
+                    || (sub.ends_with('.') && sub != "." && sub != "..")
+                    || is_windows_reserved_stem(sub)
+            }) {
+                return Err(format!("Invalid {flag} path value."));
+            }
+        }
     }
     resolve_abs(Path::new(raw))
 }
@@ -2316,5 +2339,35 @@ mod tests {
         assert_eq!(fs::read(&good_dst).map_err(|e| e.to_string())?, b"bin");
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn validate_path_arg_rejects_untrimmed_dash_oversize_reserved_ads_and_mixed_separators() {
+        assert!(validate_path_arg("dist/release", "--out").is_ok());
+        assert!(!is_safe_artifact_filename("artifact.tar.gz:ads"));
+        let oversize = "a".repeat(MAX_RELEASE_PATH_BYTES + 1);
+        for bad in [
+            "",
+            "   ",
+            " dist",
+            "dist ",
+            "--out",
+            oversize.as_str(),
+            "a\u{202E}b",
+            "dir/CON",
+            "dir/out:ads",
+            "dir/out.",
+            "dir/sub /leaf",
+            r"dir\CON",
+            r"dir\COM0",
+            r"dir\out.\leaf",
+            r"dir\sub \leaf",
+            r"dir\out:ads",
+        ] {
+            assert!(
+                validate_path_arg(bad, "--out").is_err(),
+                "expected validate_path_arg rejection for {bad:?}"
+            );
+        }
     }
 }
