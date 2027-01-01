@@ -23,3 +23,4 @@ This directory stores sequential Architecture Decision Records named `NNNN-<slug
 | [ADR-0012](./0012-oq5-backend-tier3.md) | OQ-5 Backend Tier 3 Phase 0 Go Decision (`Linux aarch64` `ELF64`) | **Accepted** | `OQ-5` Checkpoint 0 `go` (`0.9497`), `pkg.o` + `cc`, post-`G8` gated |
 | [ADR-0013](./0013-graph.md) | Content-Addressed Semantic Graph, Proof-Carrying Artifacts, and WASI 0.3 Emission | **Accepted** | `RFC-H4`, `graph-v1.shard`, `ProofCertificateV1`, `sharbh:core@2.0.0`, `SN-INV-01` |
 | [ADR-0014](./0014-shaders.md) | Isolated `sn-shader` Verifier and `SRXSPK01` Shader Pack | **Accepted** | `crates/sn-shader`, `SRXSPK01`, `--pack` / `--verify-pack`, `SN-FF-033` |
+| [ADR-0015](./0015-desktop-launcher-seam.md) | Single-OS Desktop Launcher Pure-Logic Seam Addendum (Gated) | **Proposed** | `macOS` pure-logic seam, `G0`/`G2`/`G14` gate, `Backend Tier 1`, `no_trap`, `Tantrh/prangri ADR-0019` |
