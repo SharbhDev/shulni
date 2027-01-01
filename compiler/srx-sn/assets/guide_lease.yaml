@@ -1,0 +1,12 @@
+schema_version: 1
+topic: lease
+crate: sn-base
+summary: "Generational Stratum-3 slab pool (SlabPool16, Handle<U64>, LeaseState, LeaseError)."
+apis: ["slab_new(U32)->SlabPool16", "slab_acquire(&mut SlabPool16)->Result<Handle<U64>,LeaseError>", "slab_begin_drain(&mut SlabPool16, Handle<U64>)->Result<U32,LeaseError>", "slab_complete_drain(&mut SlabPool16, Handle<U64>)->Result<U32,LeaseError>", "slab_release_live(&mut SlabPool16, Handle<U64>)->Result<U32,LeaseError>", "slab_state_of(&SlabPool16, Handle<U64>)->Result<LeaseState,LeaseError>"]
+variants: "LeaseState(Free|Live|Draining); LeaseError(SlabExhausted|StaleGeneration|InvalidSlot|NotLive|NotDraining)"
+invariants: "Use SlabPool16 (not SlabPool); stale generations return Err(LeaseError)."
+example: |
+  use sn_base::lease::LeaseError
+  use sn_base::lease::slab_new
+  use sn_base::lease::slab_acquire
+  pub fn demo() -> Result<Handle<U64>, LeaseError> ! {} { let p = slab_new(1); slab_acquire(&mut p) }

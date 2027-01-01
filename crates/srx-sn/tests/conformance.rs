@@ -11222,3 +11222,29 @@ int main(void) {
     }
     Ok(())
 }
+
+#[test]
+fn compiler_assets_guide_and_grammars_match_oracle_byte_for_byte() -> Result<(), String> {
+    let assets_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../compiler/srx-sn/assets");
+    let read_asset = |name: &str| -> Result<String, String> {
+        fs::read_to_string(assets_dir.join(name))
+            .map_err(|e| format!("failed reading asset '{name}': {e}"))
+    };
+    assert_eq!(
+        read_asset("stdlib_index.yaml")?,
+        srx_sn::guide::render_stdlib_index()
+    );
+    assert_eq!(
+        read_asset("sn.lark")?,
+        srx_sn::guide::render_llguidance_ebnf()
+    );
+    assert_eq!(read_asset("sn.gbnf")?, srx_sn::guide::render_llama_gbnf());
+    for topic in srx_sn::guide::GUIDE_TOPICS {
+        assert_eq!(
+            read_asset(&format!("guide_{topic}.yaml"))?,
+            srx_sn::guide::render_guide_card(topic)?,
+            "guide asset drift for topic '{topic}'"
+        );
+    }
+    Ok(())
+}

@@ -1,0 +1,10 @@
+schema_version: 1
+topic: sys
+crate: sn-sys
+summary: "Zero-Alloc OS and hardware primitives (stdlib/sn-sys, depends on sn-base)."
+apis: [spsc, entropy, reactor]
+invariants: "spsc and reactor pass McuStaticVault; crypto leaves stay outside Tier 1 C11."
+example: |
+  use sn_sys::spsc::spsc_new
+  use sn_sys::spsc::spsc_is_empty
+  pub fn demo() -> Bool ! {} { let r = spsc_new(); spsc_is_empty(&r) }

@@ -1,0 +1,10 @@
+schema_version: 1
+topic: math
+crate: sn-base
+summary: "Checked/wrapping math, TrapKind, SRX_ABI_VERSION."
+apis: [SRX_ABI_VERSION, U64_MAX, U32_MAX, trap_add_u64, trap_sub_u64, trap_mul_u64, trap_div_u64, trap_rem_u64, wrap_add_u64, wrap_sub_u64, wrap_mul_u64, saturating_add_u32, saturating_sub_u32]
+variants: "TrapKind(AddOverflow|SubUnderflow|MulOverflow|DivByZero|DivOverflow)"
+invariants: "+ - * trap on overflow; builtins (no use): wrap_* modular, as_<int>_wrap truncates, try_<int> -> Option, as_f32/as_f64 round; lossy int cast is IR_INT_NARROW."
+int_builtins: [wrap_add, wrap_sub, wrap_mul, as_u8_wrap, as_u16_wrap, as_u32_wrap, as_u64_wrap, as_i8_wrap, as_i16_wrap, as_i32_wrap, as_i64_wrap, try_u8, try_u16, try_u32, try_u64, try_i8, try_i16, try_i32, try_i64, as_f32, as_f64]
+example: |
+  pub fn demo(x: U64) -> U32 ! {} { as_u32_wrap(wrap_mul(x, 3)) }

@@ -1,0 +1,11 @@
+schema_version: 1
+topic: spsc
+crate: sn-sys
+summary: "Wait-free bounded FIFO SpscRing16 for RP2350 dual-core messaging (G11)."
+apis: ["SPSC_RING_16_CAP: U32", "spsc_new()->SpscRing16", "spsc_push(&mut SpscRing16, U64)->Result<U32,RingError>", "spsc_pop(&mut SpscRing16)->Option<U64>", "spsc_len(&SpscRing16)->U32", "spsc_is_empty(&SpscRing16)->Bool", "spsc_is_full(&SpscRing16)->Bool"]
+variants: "RingError(RingFull) (non-generic SpscRing16; always import any enum/type you name)"
+example: |
+  use sn_sys::spsc::spsc_new
+  use sn_sys::spsc::spsc_push
+  use sn_sys::spsc::spsc_pop
+  pub fn demo() -> Option<U64> ! {} { let r = spsc_new(); let _ = spsc_push(&mut r, 7); spsc_pop(&mut r) }

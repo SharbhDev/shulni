@@ -1,0 +1,11 @@
+schema_version: 1
+topic: entropy
+crate: sn-sys
+summary: "SP 800-90B-aligned RCT/APT monitor and RP2350 PCN 28 warm-up (EntropyHealth)."
+apis: ["entropy_new(SiliconStepping)->EntropyHealth", "entropy_with_cutoffs(SiliconStepping, U32, U32)->Result<EntropyHealth,CryptoError>", "entropy_feed_raw_sample(&mut EntropyHealth, U8)->Result<U32,CryptoError>", "entropy_is_ready(&EntropyHealth)->Bool", "entropy_consume_budget(&mut EntropyHealth, U64)->Result<U32,CryptoError>", "entropy_notify_power_loss(&mut EntropyHealth)->Unit", "entropy_reset_and_reseed(&mut EntropyHealth)->Unit"]
+variants: "SiliconStepping(HostOs|Rp2350A2|Rp2350A4)"
+example: |
+  use sn_sys::entropy::SiliconStepping
+  use sn_sys::entropy::entropy_new
+  use sn_sys::entropy::entropy_is_ready
+  pub fn demo() -> Bool ! {} { let e = entropy_new(SiliconStepping::HostOs); entropy_is_ready(&e) }

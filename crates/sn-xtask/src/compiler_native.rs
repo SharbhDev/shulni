@@ -3,6 +3,7 @@
 use crate::cc_driver::{CStd, CcDriver, CcToolchain};
 use crate::compiler_native_depot::DEPOT_C_SRC;
 use crate::compiler_native_fs::PKG_AND_FS_C_SRC;
+use crate::compiler_native_guide::guide_c_source;
 use crate::compiler_native_pkg::LOCK_AND_BUNDLE_C_SRC;
 use crate::compiler_native_sha256::SHA256_AND_LOCK_C_SRC;
 use crate::compiler_seed::SeedScale;
@@ -75,6 +76,9 @@ const CLI_MAIN_C_SRC: &str = concat!(
     "        puts(\"shulni stage0_min selfhost (ADR-0009)\");\n",
     "        return 0;\n",
     "    }\n",
+    "    if (strcmp(cmd, \"stdlib-index\") == 0) return s0_cmd_stdlib_index(argc, argv);\n",
+    "    if (strcmp(cmd, \"grammar-ebnf\") == 0) return s0_cmd_grammar_ebnf(argc, argv);\n",
+    "    if (strcmp(cmd, \"guide\") == 0) return s0_cmd_guide(argc, argv);\n",
     "    if (strcmp(cmd, \"check\") == 0) {\n",
     "        is_pkg = 0; is_emit = 0; is_lock = 0;\n",
     "    } else if (strcmp(cmd, \"emit-c11\") == 0 || strcmp(cmd, \"emit-c23\") == 0) {\n",
@@ -187,22 +191,26 @@ const CLI_MAIN_C_SRC: &str = concat!(
 /// Returns the standalone strict ISO `C11 ∩ C23` CLI driver appended to `stage0_selfhost.c`.
 ///
 /// Supports `--version`/`-V`, `check`, `emit-c11`/`emit-c23`, `pkg-check`,
-/// `pkg-emit-c11`/`pkg-emit-c23`, and `pkg-lock`, with cryptographic `sn.lock`
-/// SHA-256 verification and `SRX_SN_BACKEND=rust` exit code `4`.
+/// `pkg-emit-c11`/`pkg-emit-c23`, `pkg-lock`, `stdlib-index`, `grammar-ebnf`,
+/// and `guide`, with cryptographic `sn.lock` SHA-256 verification and
+/// `SRX_SN_BACKEND=rust` exit code `4`.
 pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
     static DRIVER: OnceLock<String> = OnceLock::new();
     DRIVER.get_or_init(|| {
+        let guide_c = guide_c_source();
         let mut s = String::with_capacity(
             PKG_AND_FS_C_SRC.len()
                 + SHA256_AND_LOCK_C_SRC.len()
                 + DEPOT_C_SRC.len()
                 + LOCK_AND_BUNDLE_C_SRC.len()
+                + guide_c.len()
                 + CLI_MAIN_C_SRC.len(),
         );
         s.push_str(PKG_AND_FS_C_SRC);
         s.push_str(SHA256_AND_LOCK_C_SRC);
         s.push_str(DEPOT_C_SRC);
         s.push_str(LOCK_AND_BUNDLE_C_SRC);
+        s.push_str(&guide_c);
         s.push_str(CLI_MAIN_C_SRC);
         s
     })
@@ -422,6 +430,7 @@ fn smoke_test_native_compiler(repo_root: &Path, bin_path: &Path) -> Result<(), S
         ));
     }
     smoke_test_pkg_lock_and_tamper(bin_path)?;
+    smoke_test_native_guide(repo_root, bin_path)?;
     let retired = Command::new(bin_path)
         .env("SRX_SN_BACKEND", "rust")
         .arg("--version")
@@ -510,6 +519,62 @@ pub fn build_native_compiler(
     Ok(out_path)
 }
 
+fn smoke_test_native_guide(repo_root: &Path, bin_path: &Path) -> Result<(), String> {
+    let run = |args: &[&str], expected_code: i32| -> Result<std::process::Output, String> {
+        let out = Command::new(bin_path)
+            .args(args)
+            .output()
+            .map_err(|e| format!("Failed spawning native srx-sn {}: {e}", args.join(" ")))?;
+        if out.status.code() != Some(expected_code) {
+            return Err(format!(
+                "native srx-sn {} exited {:?}, expected {expected_code}: {}",
+                args.join(" "),
+                out.status.code(),
+                crate::verify::sanitize_stderr_snippet(&out.stderr)
+            ));
+        }
+        Ok(out)
+    };
+    let idx_asset = read_checked_utf8(repo_root, "compiler/srx-sn/assets/stdlib_index.yaml")?;
+    let idx_out = run(&["stdlib-index"], 0)?;
+    if idx_out.stdout != idx_asset.as_bytes() {
+        return Err("native srx-sn stdlib-index drifted from asset.".to_owned());
+    }
+    let lark_asset = read_checked_utf8(repo_root, "compiler/srx-sn/assets/sn.lark")?;
+    if run(&["grammar-ebnf"], 0)?.stdout != lark_asset.as_bytes() {
+        return Err("native srx-sn grammar-ebnf drifted from sn.lark.".to_owned());
+    }
+    let gbnf_asset = read_checked_utf8(repo_root, "compiler/srx-sn/assets/sn.gbnf")?;
+    if run(&["grammar-ebnf", "--gbnf"], 0)?.stdout != gbnf_asset.as_bytes() {
+        return Err("native srx-sn grammar-ebnf --gbnf drifted from sn.gbnf.".to_owned());
+    }
+    let base_asset = read_checked_utf8(repo_root, "compiler/srx-sn/assets/guide_base.yaml")?;
+    if run(&["guide", "base"], 0)?.stdout != base_asset.as_bytes() {
+        return Err("native srx-sn guide base drifted from asset.".to_owned());
+    }
+    let gjson = String::from_utf8(run(&["guide", "--json"], 0)?.stdout)
+        .map_err(|e| format!("native srx-sn guide --json not UTF-8: {e}"))?;
+    for needle in [
+        "\"schema_version\":1",
+        "\"stdlib_index_yaml\"",
+        "\"ebnf_grammar\"",
+        "\"topics\":[\"base\"",
+    ] {
+        if !gjson.contains(needle) {
+            return Err(format!("native srx-sn guide --json missing {needle}."));
+        }
+    }
+    let mjson = String::from_utf8(run(&["guide", "--json", "math"], 0)?.stdout)
+        .map_err(|e| format!("native srx-sn guide --json math not UTF-8: {e}"))?;
+    if !mjson.contains("\"topic\":\"math\"") {
+        return Err("native srx-sn guide --json math missing topic field.".to_owned());
+    }
+    let _ = run(&["guide", "bogus"], 3)?;
+    let _ = run(&["stdlib-index", "--max-tokens", "1"], 1)?;
+    let _ = run(&["stdlib-index", "--max-tokens", "01"], 3)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::stage0_selfhost_cli_driver_c_source;
@@ -544,6 +609,9 @@ mod tests {
         assert!(!src.contains("strncpy"));
         assert!(src.contains("qsort("));
         assert!(src.contains("schema_version"));
+        assert!(src.contains("s0_cmd_guide"));
+        assert!(src.contains("s0_cmd_stdlib_index"));
+        assert!(src.contains("s0_cmd_grammar_ebnf"));
     }
 
     #[test]

@@ -1,0 +1,44 @@
+schema_version: 1
+lang: shulni
+ext: .sn
+primitives: [Unit, Bool, U8, U16, U32, U64, I8, I16, I32, I64, F32, F64, Str, Bytes, ArenaSlice, Option<T>, Result<T, E>, Handle<T>, LockGuard, "[T; N]", Secret<T>]
+effects:
+  non_yielding: [Alloc, Entropy, PqcKem, PqcSign]
+  yielding: [BlockFfi, Io, Task, Timer]
+rules:
+  pure_fn: "pub fn add(x: U32, y: U32) -> U32 ! {} { x + y }"
+  effect_fn: "@no_trap pub fn read_id(fd: U32) -> U32 ! {Io} requires fd > 0 else 0 ensures result >= 0 { fd }"
+  effect_rule: "Use ! {} when pure or list only declared effects inside ! {...} before { body }"
+  borrows_rule: "Keep &T and &mut T on pure (! {}) fns; yielding fns take values or Handle<T> (SN-MEM-02)"
+  state_rule: "Pass mutable state as fn params (e.g. r: &mut SpscRing16) or local let bindings; declare every variable"
+  bindings_rule: "All let bindings are mutable by default: let x: U64 = 0"
+  unit_rule: "Use empty body or bare return for -> Unit; return Result<U32, E> with Ok(0) for status"
+  contracts_rule: "Put requires/ensures after ! {...} before { body } using pure expressions without calls; bind result only in ensures"
+  extern_rule: "Declare bodyless extern fn; Secret<T> params or returns require @allow_secret immediately before extern fn"
+  imports_rule: "Standalone .sn files need no use; builtins (primitives, FrameArena, SlabPool, ct_eq) and effects need no use; import exact sn_base::* or sn_sys::* item paths one per line (e.g. use sn_base::math::trap_add_u64)"
+  methods_rule: "Use free fns or match; only Handle<T> has .index(), .generation(), and .is_valid()"
+  no_trap_rule: "Mark @no_trap only when every callee is @no_trap"
+  int_rule: "+ - * trap on overflow; use wrap_add/sub/mul for modular math, try_<int> or as_<int>_wrap to narrow"
+  types_rule: "Declare small local struct/enum helpers when no listed stdlib item matches"
+  forbidden: [async, await, unsafe, macro, dyn, yield, goto, setjmp]
+  secrets: "SN-INV-01: Secret<T> bans Clone, Debug, Eq, indexing; use ct_eq and zeroize; Secret wrappers return Bool or U64; Backend Tier 1 C11 rejects @crypto_leaf"
+helpers:
+  sn-base:
+    - "stdlib/sn-base"
+    - "slice: ArenaSlice, FrameArena256, SliceError(OutOfMemory|WrongArena|OutOfBounds|SizeOverflow), arr_get, slice_get, arena_new, arena_alloc_zeroed, arena_read_byte, arena_write_byte, arena_reset"
+    - "lease: SlabPool16, LeaseError(SlabExhausted|StaleGeneration|InvalidSlot|NotLive|NotDraining), LeaseState(Free|Live|Draining), slab_new, slab_acquire, slab_begin_drain, slab_complete_drain, slab_release_live"
+    - "math: SRX_ABI_VERSION, U64_MAX, U32_MAX, TrapKind(AddOverflow|SubUnderflow|MulOverflow|DivByZero|DivOverflow), trap_add_u64, trap_sub_u64, trap_mul_u64, trap_div_u64, trap_rem_u64, wrap_add_u64, wrap_sub_u64, wrap_mul_u64"
+    - "crypto: CryptoSuite, TargetProfile(Host|McuRp2350), CryptoError(InvalidDomainTag|BufferTooSmall|VerificationFailed|EntropyFault|VaultExhausted|McuSuiteForbidden|DowngradeRejected|InvalidHandle|InvalidEnvelopeVersion), PqcEnvelopeHeader, validate_suite_for_profile, ct_eq_bytes"
+  sn-sys:
+    - "stdlib/sn-sys"
+    - "entropy: EntropyHealth, SiliconStepping, entropy_new, entropy_is_ready"
+    - "digest: Rust host module; .sn keeps existing hash fields"
+    - "sha3: Rust host module; .sn keeps existing hash fields"
+    - "reactor: CoreReactor16, BlockFfiPools, IdleWaitMode(WfiWfeTickless|EpollKqueueIocpWait), BlockPoolKind(Net|Fs|Db), ReactorError, PERIODIC_IDLE_TIMERS=0, SQPOLL_ENABLED=false"
+    - "spsc: SpscRing16, RingError(RingFull), SPSC_RING_16_CAP, spsc_new, spsc_push, spsc_pop, spsc_len, spsc_is_empty, spsc_is_full"
+    - "tier1_excluded: aead, dtn, ed25519, mldsa65, mlkem768, slhdsa, vault (McuStaticVault), x25519 (external -fno-lto)"
+sn-base-crypto:
+  suite: [X25519MlKem768, XWing, MlDsa65Ed25519Sha512, SlhDsaVerifyOnly, XChaCha20Poly1305, Aes256GcmSivHostOnly]
+  guard: "SN-INV-01 Secret<T> affine; bans Aes256GcmSivHostOnly on RP2350"
+  verbs: [keygen, kem_encap, kem_decap, sign, verify, seal, open, wrap, unwrap, ct_eq]
+  note: "seal omits nonce; Backend Tier 1 C11 rejects @crypto_leaf"

@@ -1,0 +1,19 @@
+schema_version: 1
+topic: crypto
+crate: sn-base
+summary: "PQC. Secret<T> and ct_eq stay builtins."
+invariants: "@allow_secret before Secret extern fn. Return Bool or U64."
+sn-base-crypto:
+  suite: [X25519MlKem768, XWing, MlDsa65Ed25519Sha512, SlhDsaVerifyOnly, XChaCha20Poly1305, Aes256GcmSivHostOnly]
+  guard: "SN-INV-01 Secret<T> affine; bans Aes256GcmSivHostOnly on RP2350"
+  verbs: [keygen, kem_encap, kem_decap, sign, verify, seal, open, wrap, unwrap, ct_eq]
+  note: "seal omits nonce; Backend Tier 1 C11 rejects @crypto_leaf"
+example: |
+  use sn_base::crypto::CryptoError
+  @allow_secret extern fn kem_encap(h: Secret<Bytes>) -> U64 ! {PqcKem}
+  @allow_secret extern fn pqc_verify(pk: Secret<Bytes>, msg: U64, sig: Secret<Bytes>) -> Bool ! {PqcSign}
+  pub fn verify(pk: Secret<Bytes>, msg: U64, sig: Secret<Bytes>) -> Bool ! {PqcSign} { pqc_verify(pk, msg, sig) }
+  pub fn eq(a: Secret<Bytes>, b: Secret<Bytes>) -> Bool ! {} { ct_eq(a, b) }
+  @trusted_extern @no_trap
+  extern fn rand_u64() -> U64 ! {Entropy}
+  pub fn nonce() -> U64 ! {Entropy} { rand_u64() }
