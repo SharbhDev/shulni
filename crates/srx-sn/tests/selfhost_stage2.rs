@@ -8771,6 +8771,10 @@ impl Slot for Pair {
         self.b = 1
     }
 }
+enum OuterSlot {
+    Hold(Slot),
+    Nil,
+}
 enum OuterMsg {
     Wrap(PrivMsg),
     Empty,
@@ -8813,10 +8817,41 @@ pub fn run_topo() -> U32 ! {} {
     }
     let om = OuterMsg::Wrap(PrivMsg::Small(13))
     let m_sum: U32 = match om {
-        OuterMsg::Wrap(pm) => 13,
+        OuterMsg::Wrap(pm) => match pm {
+            PrivMsg::Small(v) => v,
+            PrivMsg::Big(b) => b.x + b.y + b.z,
+        },
         OuterMsg::Empty => 0,
     }
-    g1 + h.tail + gs + g2 + h2.tail + o_sum + e_sum + em_sum + env.tail + m_sum
+    let om2 = OuterMsg::Wrap(PrivMsg::Big(Inner { x: 1, y: 2, z: 3 }))
+    let m_sum2: U32 = match om2 {
+        OuterMsg::Wrap(pm) => match pm {
+            PrivMsg::Small(v) => v,
+            PrivMsg::Big(b) => b.x + b.y + b.z,
+        },
+        OuterMsg::Empty => 0,
+    }
+    let m_shad: U32 = match om {
+        OuterMsg::Wrap(x) => match x {
+            PrivMsg::Small(x) => x,
+            PrivMsg::Big(x) => x.x + x.y,
+        },
+        OuterMsg::Empty => 0,
+    }
+    let pm_big = PrivMsg::Big(Inner { x: 1, y: 2, z: 3 })
+    let m_out: U32 = match pm_big {
+        PrivMsg::Small(v) => v,
+        PrivMsg::Big(b) => match env.msg {
+            PrivMsg::Small(v) => v + b.x,
+            PrivMsg::Big(b2) => b.z + b2.y,
+        },
+    }
+    let os = OuterSlot::Hold(Slot::Cell(Cell { v: 19 }))
+    let os_v: U32 = match os {
+        OuterSlot::Hold(s) => s.get(),
+        OuterSlot::Nil => 0,
+    }
+    g1 + h.tail + gs + g2 + h2.tail + o_sum + e_sum + em_sum + env.tail + m_sum + m_sum2 + m_shad + m_out + os_v
 }
 "#,
         )
@@ -8854,6 +8889,7 @@ pub fn run_topo() -> U32 ! {} {
         assert!(pos("} srx_Cell_t;") < pos("} srx_Slot_t;"));
         assert!(pos("} srx_Pair_t;") < pos("} srx_Slot_t;"));
         assert!(pos("} srx_Slot_t;") < pos("} srx_Holder_t;"));
+        assert!(pos("} srx_Slot_t;") < pos("} srx_OuterSlot_t;"));
         assert!(c_text.contains("} srx_Node_t;"));
         fs::write(
             &tc_harness,
@@ -8861,7 +8897,7 @@ pub fn run_topo() -> U32 ! {} {
 #include <stdint.h>
 uint32_t sn_run_topo(void);
 int main(void) {
-    return sn_run_topo() == 161U ? 0 : 1;
+    return sn_run_topo() == 204U ? 0 : 1;
 }
 "#,
         )
@@ -8901,6 +8937,24 @@ int main(void) {
             !neg_r.status.success() && neg_err.contains("rc=28 ovf=0"),
             "expected `rc=28 ovf=0` for neg_arr_field_no_idx, got status={:?} stderr={neg_err}",
             neg_r.status.code()
+        );
+        let nm_sn = out_dir.join("neg_nested_match_non_exhaustive.sn");
+        let nm_c = out_dir.join("neg_nested_match_non_exhaustive.c");
+        fs::write(
+            &nm_sn,
+            "enum Inner { A(U32), B }\nenum Outer { Wrap(Inner), Empty }\npub fn bad() -> U32 ! {} { let o = Outer::Wrap(Inner::A(1))\nmatch o { Outer::Wrap(i) => match i { Inner::A(v) => v }, Outer::Empty => 0 } }\n",
+        )
+        .map_err(|e| e.to_string())?;
+        let nm_r = Command::new(&host_bin)
+            .arg(&nm_sn)
+            .arg(&nm_c)
+            .output()
+            .map_err(|e| format!("run host stage2 on neg_nested_match_non_exhaustive: {e}"))?;
+        let nm_err = String::from_utf8_lossy(&nm_r.stderr);
+        assert!(
+            !nm_r.status.success() && nm_err.contains("rc=31 ovf=0"),
+            "expected `rc=31 ovf=0` for neg_nested_match_non_exhaustive, got status={:?} stderr={nm_err}",
+            nm_r.status.code()
         );
         let n4_sn = out_dir.join("nested4_struct_lit.sn");
         let n4_c = out_dir.join("nested4_struct_lit.c");

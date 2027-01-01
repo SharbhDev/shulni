@@ -1472,26 +1472,42 @@ fn check_contract_expr(a: &AstBuf, fi: U32, root: U32, is_ens: Bool, vln: &[U32;
     0
 }
 
+fn chk_env_find(env_ln: &[U32; 64], env_h: &[U64; 64], env_prev: &[U32; 64], cur_env: U32, ln: U32, h: U64) -> U32 {
+    let e: U32 = cur_env
+    let lim: U32 = 0
+    while e > 0 && lim < 64 {
+        let ei: U32 = e - 1 & 63
+        if env_ln[ei] == ln && env_h[ei] == h {
+            return e
+        }
+        e = env_prev[ei]
+        lim += 1
+    }
+    0
+}
+
 fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64], vsty: &[U32; 64], vety: &[U32; 64], varr: &[U32; 64], vref: &[U32; 64], vwrap: &[U32; 64], vgs: &[U32; 64], vcnt: U32, slice_mask: U64, float_mask: U64, lock_mask: &mut [U64; 1], reach: &mut [U64; 1024]) -> U32 {
     let stack: [U32; 256] = [0; 256]
-    let stk_bln: [U32; 256] = [0; 256]
-    let stk_bh: [U64; 256] = [0; 256]
-    let stk_bsty: [U32; 256] = [255; 256]
+    let stk_env: [U32; 256] = [0; 256]
+    let env_ln: [U32; 64] = [0; 64]
+    let env_h: [U64; 64] = [0; 64]
+    let env_sty: [U32; 64] = [255; 64]
+    let env_ety: [U32; 64] = [255; 64]
+    let env_prev: [U32; 64] = [0; 64]
+    let env_cnt: U32 = 0
     let sp: U32 = 1
     stack[0] = root
     let cur_mod = a.fn_mod[fi]
     while sp > 0 {
         sp -= 1
         let idx = stack[sp]
-        let cur_bln = stk_bln[sp]
-        let cur_bh = stk_bh[sp]
-        let cur_bsty = stk_bsty[sp]
+        let cur_env = stk_env[sp]
         let k = a.ex_kind[idx]
         if k == EX_STR {
             continue
         }
         if k == EX_VAR {
-            let is_bound = cur_bln > 0 && a.ex_name_ln[idx] == cur_bln && a.ex_name_h[idx] == cur_bh
+            let is_bound = cur_env > 0 && chk_env_find(&env_ln, &env_h, &env_prev, cur_env, a.ex_name_ln[idx], a.ex_name_h[idx]) != 0
             if !is_bound && !var_defined(vln, vh, vcnt, a.ex_name_ln[idx], a.ex_name_h[idx]) && resolve_const(a, cur_mod, a.ex_name_ln[idx], a.ex_name_h[idx]) == CONST_NONE {
                 let uei = resolve_unqualified_variant_enum(a, cur_mod, a.ex_name_ln[idx], a.ex_name_h[idx])
                 if uei == 255 {
@@ -1520,9 +1536,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                 }
                 if sp < 256 {
                     stack[sp] = a.ex_lhs[idx]
-                    stk_bln[sp] = cur_bln
-                    stk_bh[sp] = cur_bh
-                    stk_bsty[sp] = cur_bsty
+                    stk_env[sp] = cur_env
                     sp += 1
                 }
             }
@@ -1539,9 +1553,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
             }
             if sp < 256 {
                 stack[sp] = a.ex_lhs[idx]
-                stk_bln[sp] = cur_bln
-                stk_bh[sp] = cur_bh
-                stk_bsty[sp] = cur_bsty
+                stk_env[sp] = cur_env
                 sp += 1
             }
             continue
@@ -1555,17 +1567,11 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
             }
             if sp + 3 <= 256 {
                 stack[sp] = a.ex_argc[idx]
-                stk_bln[sp] = cur_bln
-                stk_bh[sp] = cur_bh
-                stk_bsty[sp] = cur_bsty
+                stk_env[sp] = cur_env
                 stack[sp + 1] = a.ex_rhs[idx]
-                stk_bln[sp + 1] = cur_bln
-                stk_bh[sp + 1] = cur_bh
-                stk_bsty[sp + 1] = cur_bsty
+                stk_env[sp + 1] = cur_env
                 stack[sp + 2] = a.ex_lhs[idx]
-                stk_bln[sp + 2] = cur_bln
-                stk_bh[sp + 2] = cur_bh
-                stk_bsty[sp + 2] = cur_bsty
+                stk_env[sp + 2] = cur_env
                 sp += 3
             }
             continue
@@ -1582,9 +1588,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
             }
             if sp < 256 {
                 stack[sp] = a.ex_lhs[idx]
-                stk_bln[sp] = cur_bln
-                stk_bh[sp] = cur_bh
-                stk_bsty[sp] = cur_bsty
+                stk_env[sp] = cur_env
                 sp += 1
             }
             continue
@@ -1606,9 +1610,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
             }
             if sp < 256 {
                 stack[sp] = base
-                stk_bln[sp] = cur_bln
-                stk_bh[sp] = cur_bh
-                stk_bsty[sp] = cur_bsty
+                stk_env[sp] = cur_env
                 sp += 1
             }
             continue
@@ -1645,9 +1647,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
             }
             if sp < 256 {
                 stack[sp] = a.ex_lhs[ri]
-                stk_bln[sp] = cur_bln
-                stk_bh[sp] = cur_bh
-                stk_bsty[sp] = cur_bsty
+                stk_env[sp] = cur_env
                 sp += 1
             }
             continue
@@ -1666,9 +1666,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                 }
                 if sp < 256 {
                     stack[sp] = a.ca_expr[ca_st + ei]
-                    stk_bln[sp] = cur_bln
-                    stk_bh[sp] = cur_bh
-                    stk_bsty[sp] = cur_bsty
+                    stk_env[sp] = cur_env
                     sp += 1
                 }
                 ei += 1
@@ -1699,13 +1697,9 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
             }
             if sp + 2 <= 256 {
                 stack[sp] = base
-                stk_bln[sp] = cur_bln
-                stk_bh[sp] = cur_bh
-                stk_bsty[sp] = cur_bsty
+                stk_env[sp] = cur_env
                 stack[sp + 1] = a.ex_rhs[idx]
-                stk_bln[sp + 1] = cur_bln
-                stk_bh[sp + 1] = cur_bh
-                stk_bsty[sp + 1] = cur_bsty
+                stk_env[sp + 1] = cur_env
                 sp += 2
             }
             continue
@@ -1722,13 +1716,21 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
             let ac = a.ex_argc[idx]
             if sp < 256 {
                 stack[sp] = scrut
-                stk_bln[sp] = cur_bln
-                stk_bh[sp] = cur_bh
-                stk_bsty[sp] = cur_bsty
+                stk_env[sp] = cur_env
                 sp += 1
             }
             let sw = expr_wrap_ty(a, cur_mod, scrut, vln, vh, vwrap, vcnt)
-            let sei = expr_enum_ty(a, cur_mod, scrut, vln, vh, vsty, vety, vcnt)
+            let scrut_i: U32 = scrut % EXPR_CAP
+            let se: U32 = if a.ex_kind[scrut_i] == EX_VAR && cur_env > 0 {
+                chk_env_find(&env_ln, &env_h, &env_prev, cur_env, a.ex_name_ln[scrut_i], a.ex_name_h[scrut_i])
+            } else {
+                0
+            }
+            let sei: U32 = if se != 0 && env_ety[se - 1 & 63] != 255 {
+                env_ety[se - 1 & 63]
+            } else {
+                expr_enum_ty(a, cur_mod, scrut, vln, vh, vsty, vety, vcnt)
+            }
             let wrap_bsty: U32 = if sw == WRAP_RESULT || sw == WRAP_OPTION {
                 scrut_wrapped_struct_ty(a, cur_mod, scrut, vln, vh, vsty, vcnt)
             } else {
@@ -1742,18 +1744,20 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                 let pk = a.ma_pat_kind[gi]
                 if sp < 256 {
                     stack[sp] = a.ma_expr[gi]
-                    if pk == PAT_OK || pk == PAT_ERR || pk == PAT_SOME {
-                        stk_bln[sp] = a.ma_va_ln[gi]
-                        stk_bh[sp] = a.ma_pat_val[gi]
-                        stk_bsty[sp] = if pk == PAT_ERR {
+                    if (pk == PAT_OK || pk == PAT_ERR || pk == PAT_SOME) && a.ma_va_ln[gi] > 0 && env_cnt < 64 {
+                        env_ln[env_cnt] = a.ma_va_ln[gi]
+                        env_h[env_cnt] = a.ma_pat_val[gi]
+                        env_sty[env_cnt] = if pk == PAT_ERR {
                             255
                         } else {
                             wrap_bsty
                         }
+                        env_ety[env_cnt] = 255
+                        env_prev[env_cnt] = cur_env
+                        env_cnt += 1
+                        stk_env[sp] = env_cnt
                     } else {
-                        stk_bln[sp] = cur_bln
-                        stk_bh[sp] = cur_bh
-                        stk_bsty[sp] = cur_bsty
+                        stk_env[sp] = cur_env
                     }
                     sp += 1
                 }
@@ -1803,10 +1807,14 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                                     if !a.en_is_tagged[pei % ENUM_CAP] || !a.ev_has_payload[evi] {
                                         return ERR_ARITY
                                     }
-                                    if sp > 0 {
-                                        stk_bln[sp - 1] = a.ma_bind_ln[gi]
-                                        stk_bh[sp - 1] = a.ma_bind_h[gi]
-                                        stk_bsty[sp - 1] = resolve_struct(a, a.en_mod[pei % ENUM_CAP], a.ev_pty_ln[evi], a.ev_pty_h[evi])
+                                    if sp > 0 && env_cnt < 64 {
+                                        env_ln[env_cnt] = a.ma_bind_ln[gi]
+                                        env_h[env_cnt] = a.ma_bind_h[gi]
+                                        env_sty[env_cnt] = resolve_struct(a, a.en_mod[pei % ENUM_CAP], a.ev_pty_ln[evi], a.ev_pty_h[evi])
+                                        env_ety[env_cnt] = resolve_enum(a, a.en_mod[pei % ENUM_CAP], a.ev_pty_ln[evi], a.ev_pty_h[evi])
+                                        env_prev[env_cnt] = cur_env
+                                        env_cnt += 1
+                                        stk_env[sp - 1] = env_cnt
                                     }
                                 }
                                 let vbit: U32 = 1 << vi
@@ -1842,14 +1850,17 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
         if k == EX_FIELD {
             if sp < 256 {
                 stack[sp] = a.ex_lhs[idx]
-                stk_bln[sp] = cur_bln
-                stk_bh[sp] = cur_bh
-                stk_bsty[sp] = cur_bsty
+                stk_env[sp] = cur_env
                 sp += 1
             }
             let flhs: U32 = a.ex_lhs[idx] % EXPR_CAP
-            let bsi: U32 = if a.ex_kind[flhs] == EX_VAR && cur_bln > 0 && a.ex_name_ln[flhs] == cur_bln && a.ex_name_h[flhs] == cur_bh && cur_bsty != 255 {
-                cur_bsty
+            let fe: U32 = if a.ex_kind[flhs] == EX_VAR && cur_env > 0 {
+                chk_env_find(&env_ln, &env_h, &env_prev, cur_env, a.ex_name_ln[flhs], a.ex_name_h[flhs])
+            } else {
+                0
+            }
+            let bsi: U32 = if fe != 0 && env_sty[fe - 1 & 63] != 255 {
+                env_sty[fe - 1 & 63]
             } else {
                 expr_struct_ty(a, cur_mod, a.ex_lhs[idx], vln, vh, vsty, vety, vcnt)
             }
@@ -1935,9 +1946,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                 }
                 if sp < 256 {
                     stack[sp] = a.si_expr[gi]
-                    stk_bln[sp] = cur_bln
-                    stk_bh[sp] = cur_bh
-                    stk_bsty[sp] = cur_bsty
+                    stk_env[sp] = cur_env
                     sp += 1
                 }
                 ki += 1
@@ -1986,13 +1995,9 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
             }
             if sp + 2 <= 256 {
                 stack[sp] = a.ex_lhs[idx]
-                stk_bln[sp] = cur_bln
-                stk_bh[sp] = cur_bh
-                stk_bsty[sp] = cur_bsty
+                stk_env[sp] = cur_env
                 stack[sp + 1] = a.ex_rhs[idx]
-                stk_bln[sp + 1] = cur_bln
-                stk_bh[sp + 1] = cur_bh
-                stk_bsty[sp + 1] = cur_bsty
+                stk_env[sp + 1] = cur_env
                 sp += 2
             }
             continue
@@ -2006,13 +2011,9 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                 let ca0 = a.ex_lhs[idx % EXPR_CAP]
                 if sp + 2 <= 256 {
                     stack[sp] = a.ca_expr[ca0]
-                    stk_bln[sp] = cur_bln
-                    stk_bh[sp] = cur_bh
-                    stk_bsty[sp] = cur_bsty
+                    stk_env[sp] = cur_env
                     stack[sp + 1] = a.ca_expr[ca0 + 1]
-                    stk_bln[sp + 1] = cur_bln
-                    stk_bh[sp + 1] = cur_bh
-                    stk_bsty[sp + 1] = cur_bsty
+                    stk_env[sp + 1] = cur_env
                     sp += 2
                 }
                 continue
@@ -2024,13 +2025,9 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                 let ca0 = a.ex_lhs[idx % EXPR_CAP]
                 if sp + 2 <= 256 {
                     stack[sp] = a.ca_expr[ca0 % CALL_ARG_CAP]
-                    stk_bln[sp] = cur_bln
-                    stk_bh[sp] = cur_bh
-                    stk_bsty[sp] = cur_bsty
+                    stk_env[sp] = cur_env
                     stack[sp + 1] = a.ca_expr[(ca0 + 1) % CALL_ARG_CAP]
-                    stk_bln[sp + 1] = cur_bln
-                    stk_bh[sp + 1] = cur_bh
-                    stk_bsty[sp + 1] = cur_bsty
+                    stk_env[sp + 1] = cur_env
                     sp += 2
                 }
                 continue
@@ -2042,13 +2039,9 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                 let caw = a.ex_lhs[idx % EXPR_CAP]
                 if sp + 2 <= 256 {
                     stack[sp] = a.ca_expr[caw % CALL_ARG_CAP]
-                    stk_bln[sp] = cur_bln
-                    stk_bh[sp] = cur_bh
-                    stk_bsty[sp] = cur_bsty
+                    stk_env[sp] = cur_env
                     stack[sp + 1] = a.ca_expr[(caw + 1) % CALL_ARG_CAP]
-                    stk_bln[sp + 1] = cur_bln
-                    stk_bh[sp + 1] = cur_bh
-                    stk_bsty[sp + 1] = cur_bsty
+                    stk_env[sp + 1] = cur_env
                     sp += 2
                 }
                 continue
@@ -2068,9 +2061,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                 let ca_ic = a.ex_lhs[idx % EXPR_CAP]
                 if sp < 256 {
                     stack[sp] = a.ca_expr[ca_ic % CALL_ARG_CAP]
-                    stk_bln[sp] = cur_bln
-                    stk_bh[sp] = cur_bh
-                    stk_bsty[sp] = cur_bsty
+                    stk_env[sp] = cur_env
                     sp += 1
                 }
                 continue
@@ -2084,8 +2075,13 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                 }
                 let recv3 = a.ca_expr[ca3 % CALL_ARG_CAP]
                 let rfl3: U32 = recv3 % EXPR_CAP
-                let r_si: U32 = if a.ex_kind[rfl3] == EX_VAR && cur_bln > 0 && a.ex_name_ln[rfl3] == cur_bln && a.ex_name_h[rfl3] == cur_bh && cur_bsty != 255 {
-                    cur_bsty
+                let re: U32 = if a.ex_kind[rfl3] == EX_VAR && cur_env > 0 {
+                    chk_env_find(&env_ln, &env_h, &env_prev, cur_env, a.ex_name_ln[rfl3], a.ex_name_h[rfl3])
+                } else {
+                    0
+                }
+                let r_si: U32 = if re != 0 && env_sty[re - 1 & 63] != 255 {
+                    env_sty[re - 1 & 63]
                 } else {
                     expr_struct_ty(a, cur_mod, recv3, vln, vh, vsty, vety, vcnt)
                 }
@@ -2102,7 +2098,11 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                         return ERR_UNDEF_FN
                     }
                 } else {
-                    let r_ei = expr_enum_ty(a, cur_mod, recv3, vln, vh, vsty, vety, vcnt)
+                    let r_ei: U32 = if re != 0 && env_ety[re - 1 & 63] != 255 {
+                        env_ety[re - 1 & 63]
+                    } else {
+                        expr_enum_ty(a, cur_mod, recv3, vln, vh, vsty, vety, vcnt)
+                    }
                     if r_ei != 255 && a.en_is_iface[r_ei % ENUM_CAP] {
                         let found_im: U32 = 255
                         let ifmi: U32 = 0
@@ -2155,9 +2155,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                         while ai3 < ac3 {
                             if sp < 256 {
                                 stack[sp] = a.ca_expr[(ca3 + ai3) % CALL_ARG_CAP]
-                                stk_bln[sp] = cur_bln
-                                stk_bh[sp] = cur_bh
-                                stk_bsty[sp] = cur_bsty
+                                stk_env[sp] = cur_env
                                 sp += 1
                             }
                             ai3 += 1
@@ -2198,9 +2196,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                             }
                             if sp < 256 {
                                 stack[sp] = a.ca_expr[a.ex_lhs[idx]]
-                                stk_bln[sp] = cur_bln
-                                stk_bh[sp] = cur_bh
-                                stk_bsty[sp] = cur_bsty
+                                stk_env[sp] = cur_env
                                 sp += 1
                             }
                             continue
@@ -2233,9 +2229,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                             }
                             if sp < 256 {
                                 stack[sp] = a.ca_expr[a.ex_lhs[idx]]
-                                stk_bln[sp] = cur_bln
-                                stk_bh[sp] = cur_bh
-                                stk_bsty[sp] = cur_bsty
+                                stk_env[sp] = cur_env
                                 sp += 1
                             }
                             continue
@@ -2453,9 +2447,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                 }
                 if sp < 256 {
                     stack[sp] = arg
-                    stk_bln[sp] = cur_bln
-                    stk_bh[sp] = cur_bh
-                    stk_bsty[sp] = cur_bsty
+                    stk_env[sp] = cur_env
                     sp += 1
                 }
                 ai += 1
