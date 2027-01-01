@@ -423,9 +423,17 @@ pub fn parse_c11_toolchain_pins(yaml_text: &str) -> Vec<(String, String)> {
     for line in yaml_text.lines() {
         let trimmed = line.trim();
         if let Some(target) = parse_quoted_yaml_value(trimmed, "- target:") {
-            current_target = Some(target);
+            current_target = if !target.trim().is_empty() && !target.starts_with('-') {
+                Some(target)
+            } else {
+                None
+            };
         } else if let Some(target) = parse_quoted_yaml_value(trimmed, "target:") {
-            current_target = Some(target);
+            current_target = if !target.trim().is_empty() && !target.starts_with('-') {
+                Some(target)
+            } else {
+                None
+            };
         } else if let Some(sha) = parse_quoted_yaml_value(trimmed, "sha256:")
             && let Some(target) = current_target.take()
         {
@@ -762,6 +770,14 @@ pub fn verify_shulni_depot_manifest_pins(
     g8_stage2a_sha256: &str,
     g8_stage2b_sha256: &str,
 ) -> Result<Vec<String>, DepotPolicyError> {
+    if manifest_toml
+        .chars()
+        .any(|c| !matches!(c, '\n' | '\r' | '\t') && (c.is_control() || is_bidi_or_invisible(c)))
+    {
+        return Err(DepotPolicyError::UnpinnedOrUnknownDigest(
+            "manifest contains disallowed control or invisible characters".to_owned(),
+        ));
+    }
     if !is_valid_pinned_sha256(g8_stage2a_sha256) || !is_valid_pinned_sha256(g8_stage2b_sha256) {
         return Err(DepotPolicyError::UnpinnedOrUnknownDigest(
             g8_stage2a_sha256.to_owned(),
@@ -3565,6 +3581,33 @@ mod tests {
                 compute_materialized_bundle_sha256(missing_dir, name, version, "src/main.sn", true)
                     .is_err(),
                 "expected rejection for name={name:?} version={version:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn verify_manifest_pins_and_c11_pins_reject_invisibles_blank_and_dash_targets() {
+        let sha_ok = "a".repeat(64);
+        let sha_bad = "b".repeat(64);
+        let yaml = format!(
+            "- target: \"   \"\n  sha256: \"{sha_bad}\"\n- target: \"aarch64-macos\"\n- target: \"-linux\"\n  sha256: \"{sha_bad}\"\n- target: \"x86_64-linux\"\n  sha256: \"{sha_ok}\"\n"
+        );
+        assert_eq!(
+            parse_c11_toolchain_pins(&yaml),
+            vec![("x86_64-linux".to_owned(), sha_ok.clone())]
+        );
+
+        for bad_char in ["\u{202E}", "\u{E0001}", "\x1b"] {
+            let manifest = format!("# comment {bad_char}\nsha256_hex = \"{sha_ok}\"\n");
+            assert!(
+                verify_shulni_depot_manifest_pins(
+                    &manifest,
+                    std::slice::from_ref(&sha_ok),
+                    &sha_ok,
+                    &sha_ok
+                )
+                .is_err(),
+                "expected rejection for manifest containing {bad_char:?}"
             );
         }
     }
