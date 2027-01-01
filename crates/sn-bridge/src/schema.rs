@@ -1338,9 +1338,76 @@ pub fn canonical_seams() -> Vec<BridgeSeamSpec> {
     ]
 }
 
+/// Frozen `sharbh:core@2.0.0` WIT contract carried inside [`ProofBundleRef`] (`RFC-H4`).
+pub const PROOF_WIT_CONTRACT_V2: &str = "sharbh:core@2.0.0";
+
+/// Out-of-process reference linking a `FoundationBridge` ABI version to a `ProofCertificateV1`
+/// and semantic graph root (`RFC-H4`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProofBundleRef {
+    pub abi_version: u32,
+    pub artifact_blake3_hex: String,
+    pub graph_root_blake3_hex: String,
+    pub wit_contract: String,
+}
+
+fn is_nonzero_lower_hex_64(raw: &str) -> bool {
+    raw.len() == 64
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && raw.bytes().any(|b| b != b'0')
+}
+
+/// Validates ABI version parity, non-zero `BLAKE3` digests, and `sharbh:core@2.0.0` contract.
+pub fn validate_proof_bundle_ref(bundle: &ProofBundleRef) -> Result<(), String> {
+    if bundle.abi_version != SRX_ABI_VERSION {
+        return Err(format!(
+            "proof bundle abi_version {} does not match SRX_ABI_VERSION {SRX_ABI_VERSION}",
+            bundle.abi_version
+        ));
+    }
+    if !is_nonzero_lower_hex_64(&bundle.artifact_blake3_hex) {
+        return Err("invalid artifact_blake3_hex in ProofBundleRef".to_owned());
+    }
+    if !is_nonzero_lower_hex_64(&bundle.graph_root_blake3_hex) {
+        return Err("invalid graph_root_blake3_hex in ProofBundleRef".to_owned());
+    }
+    if bundle.wit_contract != PROOF_WIT_CONTRACT_V2 {
+        return Err(format!(
+            "proof bundle wit_contract '{}' != '{PROOF_WIT_CONTRACT_V2}'",
+            bundle.wit_contract
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proof_bundle_ref_enforces_abi_digests_and_wit_contract() {
+        let ok = ProofBundleRef {
+            abi_version: SRX_ABI_VERSION,
+            artifact_blake3_hex: "a".repeat(64),
+            graph_root_blake3_hex: "b".repeat(64),
+            wit_contract: PROOF_WIT_CONTRACT_V2.to_owned(),
+        };
+        assert!(validate_proof_bundle_ref(&ok).is_ok());
+
+        let mut bad_abi = ok.clone();
+        bad_abi.abi_version = SRX_ABI_VERSION + 1;
+        assert!(validate_proof_bundle_ref(&bad_abi).is_err());
+
+        let mut zero_art = ok.clone();
+        zero_art.artifact_blake3_hex = "0".repeat(64);
+        assert!(validate_proof_bundle_ref(&zero_art).is_err());
+
+        let mut bad_wit = ok;
+        bad_wit.wit_contract = "sharbh:core@1.0.0".to_owned();
+        assert!(validate_proof_bundle_ref(&bad_wit).is_err());
+    }
 
     #[test]
     fn validate_seam_spec_catches_case_and_whitespace_secret_and_op_bypasses() {

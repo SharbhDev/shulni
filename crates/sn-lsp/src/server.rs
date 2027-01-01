@@ -604,6 +604,7 @@ impl LspServer {
                                     Json::Array(vec![
                                         Json::s("sn-lsp.organizeImports"),
                                         Json::s("sn-lsp.formatDocument"),
+                                        Json::s("sn-lsp.graphSummary"),
                                     ]),
                                 )]),
                             ),
@@ -1907,6 +1908,50 @@ impl LspServer {
                                 _ => None,
                             })
                             .unwrap_or(Json::Null);
+                        reply_ok(id, res)
+                    }
+                    Some("sn-lsp.graphSummary") => {
+                        if self.worker.is_some() {
+                            let doc_info = arg_uri.and_then(|u| {
+                                self.docs
+                                    .get(u)
+                                    .map(|d| (d.path.clone(), d.version.max(0) as u64))
+                            });
+                            if let (Some((path, ver)), Some(worker)) =
+                                (doc_info, self.worker.as_mut())
+                                && !worker.is_degraded()
+                                && let Ok(resp) =
+                                    worker.lsp_query("graph_summary", &path, 0, 0, Some(ver))
+                                && !worker.is_degraded()
+                                && resp.get("ok").and_then(Json::as_bool) == Some(true)
+                                && let Some(payload) = resp.get("payload")
+                            {
+                                return reply_ok(id, payload.clone());
+                            }
+                            return reply_ok(id, Json::Null);
+                        }
+                        #[cfg(feature = "in-process-oracle")]
+                        let res = arg_uri
+                            .and_then(|u| self.docs.get(u))
+                            .map(|doc| {
+                                match srx_sn::graph::index_source_to_graph(&doc.path, &doc.text) {
+                                    Ok(shard) => Json::obj([
+                                        ("root_blake3", Json::s(&shard.root_blake3)),
+                                        ("node_count", Json::Number(shard.nodes.len() as i64)),
+                                        (
+                                            "wit_contract",
+                                            Json::s(srx_sn::wasm::SHARBH_CORE_WIT_CONTRACT),
+                                        ),
+                                    ]),
+                                    Err(err) => Json::obj([(
+                                        "error",
+                                        Json::s(srx_sn::inspect::scrub_secret_text(&err)),
+                                    )]),
+                                }
+                            })
+                            .unwrap_or(Json::Null);
+                        #[cfg(not(feature = "in-process-oracle"))]
+                        let res = Json::Null;
                         reply_ok(id, res)
                     }
                     Some(other) => match id {

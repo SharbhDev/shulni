@@ -12,5 +12,6 @@ pub use runtime::{
     resolve_ade_backend_route_with,
 };
 pub use schema::{
-    AdeCrate, AdeTrack, BridgeCrate, BridgeSeamSpec, SRX_ABI_VERSION, canonical_seams,
+    AdeCrate, AdeTrack, BridgeCrate, BridgeSeamSpec, PROOF_WIT_CONTRACT_V2, ProofBundleRef,
+    SRX_ABI_VERSION, canonical_seams, validate_proof_bundle_ref,
 };

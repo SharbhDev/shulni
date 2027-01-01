@@ -602,6 +602,7 @@ pub const DIAG_WASM_FLOAT_TO_INT: &str = "WASM_FLOAT_TO_INT";
 pub const DIAG_WASM_NO_CRYPTO: &str = "WASM_NO_CRYPTO";
 pub const DIAG_WASM_RODATA_TOO_LARGE: &str = "WASM_RODATA_TOO_LARGE";
 pub const DIAG_WASM_UNKNOWN_CALLEE: &str = "WASM_UNKNOWN_CALLEE";
+pub const DIAG_SN_SECRET_WIT_EXPORT: &str = "E_SN_SECRET_WIT_EXPORT";
 
 const fn d(
     code: &'static str,
@@ -1375,6 +1376,12 @@ pub const DIAG_CODES: &[DiagSpec] = &[
         "wasm",
         FixKind::Mechanical,
         "Call targets an unknown callee in wasm32 emit.",
+    ),
+    d(
+        DIAG_SN_SECRET_WIT_EXPORT,
+        "wasm",
+        FixKind::PqcUnsafe,
+        "Secret<T> cannot cross an untrusted WIT export boundary (SN-INV-01).",
     ),
 ];
 

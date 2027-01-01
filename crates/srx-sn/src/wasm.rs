@@ -483,6 +483,125 @@ pub fn emit_wasm_with_options(
     emit_wasm_with_export_prefix(module, crate_name, options, None)
 }
 
+/// Frozen `sharbh:core@2.0.0` WIT contract version for `Backend Tier 2` (`OQ-H4-2`).
+pub const SHARBH_CORE_WIT_CONTRACT: &str = "sharbh:core@2.0.0";
+
+/// One entry in the deterministic Shulni Effect-to-WIT capability table (`RFC-H4`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EffectWitBinding {
+    pub effect: Effect,
+    pub wit_interface: Option<&'static str>,
+    pub capability_note: &'static str,
+}
+
+/// Maps declared single-shot Shulni effects to capability-scoped `WASI 0.3` WIT interfaces.
+///
+/// Pure `! {}` returns an empty vector (zero host imports). `Alloc` uses the bounded
+/// linear-memory arena (`None`, zero `WasmGC`).
+pub fn effect_to_wit_bindings(effects: crate::ir::EffectSet) -> Vec<EffectWitBinding> {
+    let mut out = Vec::new();
+    for eff in effects.to_vec() {
+        let binding = match eff {
+            Effect::Alloc => EffectWitBinding {
+                effect: eff,
+                wit_interface: None,
+                capability_note: "bounded linear-memory arena (zero WasmGC)",
+            },
+            Effect::Io => EffectWitBinding {
+                effect: eff,
+                wit_interface: Some("wasi:io/streams@0.3.0"),
+                capability_note: "scoped stream handle; zero ambient FS or network",
+            },
+            Effect::Timer => EffectWitBinding {
+                effect: eff,
+                wit_interface: Some("wasi:clocks/monotonic-clock@0.3.0"),
+                capability_note: "scoped monotonic clock handle",
+            },
+            Effect::Task => EffectWitBinding {
+                effect: eff,
+                wit_interface: Some("wasi:cli/environment@0.3.0"),
+                capability_note: "single-shot cooperative yield frame (G11/G12)",
+            },
+            Effect::BlockFfi => EffectWitBinding {
+                effect: eff,
+                wit_interface: Some("srx:block-ffi/host@0.3.0"),
+                capability_note: "signed host capability grant required",
+            },
+            Effect::PqcKem => EffectWitBinding {
+                effect: eff,
+                wit_interface: Some("srx:pqc-kem/ops@0.3.0"),
+                capability_note: "routed PQC KEM capability handle (SN-INV-01)",
+            },
+            Effect::PqcSign => EffectWitBinding {
+                effect: eff,
+                wit_interface: Some("srx:pqc-sign/ops@0.3.0"),
+                capability_note: "routed PQC Sign capability handle (SN-INV-01)",
+            },
+            Effect::Entropy => EffectWitBinding {
+                effect: eff,
+                wit_interface: Some("wasi:random/random@0.3.0"),
+                capability_note: "scoped host entropy handle",
+            },
+        };
+        out.push(binding);
+    }
+    out
+}
+
+fn ty_contains_secret(
+    ty: &IrTy,
+    module: &ModuleIr,
+    visited: &mut std::collections::BTreeSet<String>,
+) -> bool {
+    match ty {
+        IrTy::SecretHandle => true,
+        IrTy::Ref { inner, .. } | IrTy::Option(inner) | IrTy::Array(inner, _) => {
+            ty_contains_secret(inner, module, visited)
+        }
+        IrTy::Result(ok, err) => {
+            ty_contains_secret(ok, module, visited) || ty_contains_secret(err, module, visited)
+        }
+        IrTy::Named(name) => {
+            if !visited.insert(name.clone()) {
+                return false;
+            }
+            if let Some(s) = module.structs.iter().find(|s| s.name == *name)
+                && s.fields
+                    .iter()
+                    .any(|f| ty_contains_secret(&f.ty, module, visited))
+            {
+                return true;
+            }
+            if let Some(e) = module.enums.iter().find(|e| e.name == *name)
+                && e.variants.iter().any(|v| {
+                    v.payload
+                        .as_ref()
+                        .is_some_and(|p| ty_contains_secret(p, module, visited))
+                })
+            {
+                return true;
+            }
+            false
+        }
+        IrTy::Unit
+        | IrTy::Bool
+        | IrTy::U8
+        | IrTy::U16
+        | IrTy::U32
+        | IrTy::U64
+        | IrTy::I8
+        | IrTy::I16
+        | IrTy::I32
+        | IrTy::I64
+        | IrTy::F32
+        | IrTy::F64
+        | IrTy::Str
+        | IrTy::Bytes
+        | IrTy::Handle(_)
+        | IrTy::LockGuard => false,
+    }
+}
+
 /// Emits `Backend Tier 2` artifacts with explicit options and an optional export-name prefix to strip.
 pub fn emit_wasm_with_export_prefix(
     module: &ModuleIr,
@@ -491,6 +610,31 @@ pub fn emit_wasm_with_export_prefix(
     strip_export_prefix: Option<&str>,
 ) -> Result<WasmArtifacts, Vec<Diagnostic>> {
     let mut errs = Vec::new();
+    for f in &module.functions {
+        if !f.is_pub {
+            continue;
+        }
+        let mut visited_ret = std::collections::BTreeSet::new();
+        let ret_secret = f.ret_is_secret || ty_contains_secret(&f.ret_ty, module, &mut visited_ret);
+        let routed_crypto = f.declared_effects.contains(Effect::PqcKem)
+            || f.declared_effects.contains(Effect::PqcSign);
+        let param_secret = f.params.iter().any(|(_, t, _)| {
+            let mut visited = std::collections::BTreeSet::new();
+            ty_contains_secret(t, module, &mut visited)
+        });
+        if ret_secret || (param_secret && !routed_crypto) {
+            errs.push(Diagnostic {
+                code: crate::catalog::DIAG_SN_SECRET_WIT_EXPORT.to_owned(),
+                file: module.module_path.clone(),
+                span: f.span,
+                fn_name: f.name.clone(),
+                message: "Secret<T> cannot cross an untrusted WIT export boundary (SN-INV-01)."
+                    .to_owned(),
+                fix_kind: FixKind::PqcUnsafe,
+                delta: String::new(),
+            });
+        }
+    }
     for ex in &module.externs {
         if let Some(tok) = scan_name_for_crypto_token(&ex.name) {
             errs.push(Diagnostic {
@@ -1939,6 +2083,7 @@ fn render_wit(
     let pkg = kebab_case(crate_name);
     let mut out = String::new();
     let _ = writeln!(out, "// Generated by srx-sn Backend Tier 2 (WASI 0.3).");
+    let _ = writeln!(out, "// sharbh-core: {SHARBH_CORE_WIT_CONTRACT}");
     let _ = writeln!(out, "package shulni:{pkg}@0.3.0;");
     let _ = writeln!(out);
 

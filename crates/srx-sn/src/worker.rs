@@ -1466,12 +1466,42 @@ fn handle_lsp_query(
                 )),
             ),
         ]),
+        "graph_summary" => match crate::graph::index_source_to_graph(path, &text) {
+            Ok(shard) => {
+                let modules = shard
+                    .nodes
+                    .iter()
+                    .filter(|n| n.kind == crate::graph::GraphNodeKind::Module)
+                    .count();
+                Json::obj([
+                    ("kind", Json::s("graph_summary")),
+                    ("root_blake3", Json::s(&shard.root_blake3)),
+                    ("node_count", Json::Number(shard.nodes.len() as i64)),
+                    ("modules", Json::Number(modules as i64)),
+                    (
+                        "wit_contract",
+                        Json::s(crate::wasm::SHARBH_CORE_WIT_CONTRACT),
+                    ),
+                ])
+            }
+            Err(err) => {
+                let safe = crate::inspect::scrub_secret_text(&err);
+                Json::obj([
+                    ("kind", Json::s("graph_summary")),
+                    ("error", Json::s(&safe)),
+                    (
+                        "wit_contract",
+                        Json::s(crate::wasm::SHARBH_CORE_WIT_CONTRACT),
+                    ),
+                ])
+            }
+        },
         other => {
             let safe = mcp::sanitize_error_token(other);
             return err_envelope(
                 id,
                 &format!(
-                    "Unknown lsp_query kind '{safe}' (expected hover, type_def, impl, call_hierarchy, selection_range, diagnostics, definition, declaration, document_symbols, formatting, references, signature_help, completion, code_actions, document_highlight, folding_range, linked_editing, prepare_rename, rename, semantic_tokens, inlay_hints, code_lens, moniker, type_hierarchy, organize_imports, or document_links)."
+                    "Unknown lsp_query kind '{safe}' (expected hover, type_def, impl, call_hierarchy, selection_range, diagnostics, definition, declaration, document_symbols, formatting, references, signature_help, completion, code_actions, document_highlight, folding_range, linked_editing, prepare_rename, rename, semantic_tokens, inlay_hints, code_lens, moniker, type_hierarchy, organize_imports, document_links, or graph_summary)."
                 ),
             );
         }

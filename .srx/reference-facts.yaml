@@ -76,6 +76,7 @@ diag: EFF_LEAK|effect|signature_widening|false|shipped|Function invokes an effec
 diag: EXTERN_ATTRS_LOCKED|cas|capability_change|false|shipped|Edit-CAS patch modifies locked extern attributes.
 diag: EXTERN_CONFLICT|pkg|capability_change|false|shipped|Conflicting extern declarations exist across modules.
 diag: EXTERN_FORBIDDEN|pkg|capability_change|false|shipped|Module declares an extern symbol forbidden by policy.
+diag: E_SN_SECRET_WIT_EXPORT|wasm|pqc_unsafe|false|shipped|Secret<T> cannot cross an untrusted WIT export boundary (SN-INV-01).
 diag: FMT_DRIFT|inspect|mechanical|true|shipped|Source file differs from canonical srx-sn fmt output.
 diag: GEN_ARITY|generics|mechanical|true|shipped|Generic type or function argument count mismatches.
 diag: GEN_BOUND_UNSAT|generics|signature_widening|false|shipped|Type argument does not satisfy required interface bound.
