@@ -156,20 +156,27 @@ fn validate_cli_path(label: &str, value: &str) -> Result<PathBuf, String> {
             "{label} must not start with '-' or have leading/trailing whitespace."
         ));
     }
+    if value.contains('/') && value.contains('\\') {
+        return Err(format!(
+            "{label} must not mix '/' and '\\' path separators."
+        ));
+    }
     let path = Path::new(value);
     for comp in path.components() {
-        if let Component::Normal(os) = comp
-            && let Some(seg) = os.to_str()
-            && seg.split(['/', '\\']).any(|sub| {
+        if let Component::Normal(os) = comp {
+            let Some(seg) = os.to_str() else {
+                return Err(format!("{label} contains a non-UTF-8 path segment."));
+            };
+            if seg.split(['/', '\\']).any(|sub| {
                 sub.contains(':')
                     || sub.ends_with('.')
                     || sub.ends_with(' ')
                     || is_windows_reserved_device_name(sub)
-            })
-        {
-            return Err(format!(
-                "{label} contains an unsafe Windows device name, ADS colon, or trailing dot/space."
-            ));
+            }) {
+                return Err(format!(
+                    "{label} contains an unsafe Windows device name, ADS colon, or trailing dot/space."
+                ));
+            }
         }
     }
     Ok(path.to_path_buf())
@@ -961,6 +968,7 @@ mod tests {
             r"dir\out.\leaf",
             r"dir\sub \leaf",
             r"dir\out:ads",
+            r"dir/sub\reg",
         ] {
             assert!(parse_cli_args(&args(&["list", "--registry", bad])).is_err());
             assert!(

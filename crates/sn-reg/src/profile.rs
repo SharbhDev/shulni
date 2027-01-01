@@ -15,7 +15,8 @@ impl TargetProfile {
             "host" | "host-os-slab" | "HostOsSlab" => Ok(Self::HostOsSlab),
             "rp2350" | "mcu" | "mcu-static-vault" | "McuStaticVault" => Ok(Self::McuStaticVault),
             other => Err(format!(
-                "Invalid target profile '{other}' (expected 'host' or 'rp2350')."
+                "Invalid target profile '{}' (expected 'host' or 'rp2350').",
+                crate::sanitize_err_token(other)
             )),
         }
     }
@@ -27,5 +28,30 @@ impl TargetProfile {
             Self::HostOsSlab => "host",
             Self::McuStaticVault => "rp2350",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_accepts_known_profiles_and_scrubs_invalid_tokens() {
+        assert_eq!(TargetProfile::parse("host"), Ok(TargetProfile::HostOsSlab));
+        assert_eq!(
+            TargetProfile::parse("rp2350"),
+            Ok(TargetProfile::McuStaticVault)
+        );
+        let secret_err = TargetProfile::parse("\x1b[31mBearer tok_prof_secret")
+            .err()
+            .unwrap_or_default();
+        assert!(!secret_err.contains('\x1b'));
+        assert!(!secret_err.contains("tok_prof_secret"));
+        assert!(secret_err.contains("[REDACTED:K-INV-12]"));
+
+        let long_err = TargetProfile::parse(&"p".repeat(400))
+            .err()
+            .unwrap_or_default();
+        assert!(long_err.len() < 260, "unbounded error: {}", long_err.len());
     }
 }

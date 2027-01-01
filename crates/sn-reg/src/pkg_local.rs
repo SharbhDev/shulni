@@ -132,7 +132,11 @@ fn unquote_toml_str(raw: &str) -> Result<String, String> {
                     }
                     out.push(ch);
                 }
-                Some(other) => return Err(format!("Unsupported escape '\\{other}' in TOML.")),
+                Some(other) => {
+                    let mut buf = [0u8; 4];
+                    let safe = crate::sanitize_err_token(other.encode_utf8(&mut buf));
+                    return Err(format!("Unsupported escape '\\{safe}' in TOML."));
+                }
                 None => return Err("Trailing backslash in TOML string.".to_owned()),
             },
             ch if ch.is_control() || crate::is_disallowed_invisible(ch) => {
@@ -227,7 +231,9 @@ fn parse_toml_bool(key: &str, val: &str, line_no: usize) -> Result<bool, String>
         "true" => Ok(true),
         "false" => Ok(false),
         other => Err(format!(
-            "Invalid boolean '{other}' for '{key}' at line {line_no} (expected true or false)."
+            "Invalid boolean '{}' for '{}' at line {line_no} (expected true or false).",
+            crate::sanitize_err_token(other),
+            crate::sanitize_err_token(key)
         )),
     }
 }
@@ -333,12 +339,14 @@ fn parse_allowed_effects(val: &str, line_no: usize) -> Result<Vec<String>, Strin
     for name in &items {
         if !KNOWN_EFFECTS.contains(&name.as_str()) {
             return Err(format!(
-                "Unknown effect '{name}' in 'allowed_effects' at line {line_no}."
+                "Unknown effect '{}' in 'allowed_effects' at line {line_no}.",
+                crate::sanitize_err_token(name)
             ));
         }
         if !seen.insert(name.as_str()) {
             return Err(format!(
-                "Duplicate effect '{name}' in 'allowed_effects' at line {line_no}."
+                "Duplicate effect '{}' in 'allowed_effects' at line {line_no}.",
+                crate::sanitize_err_token(name)
             ));
         }
     }
@@ -375,11 +383,15 @@ pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
         if let Some(sec) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
             let sec_name = sec.trim();
             if sec_name != "package" && sec_name != "dependencies" {
-                return Err(format!("Unknown section '[{sec_name}]' at line {line_no}."));
+                return Err(format!(
+                    "Unknown section '[{}]' at line {line_no}.",
+                    crate::sanitize_err_token(sec_name)
+                ));
             }
             if !seen_sections.insert(sec_name.to_owned()) {
                 return Err(format!(
-                    "Duplicate section '[{sec_name}]' at line {line_no}."
+                    "Duplicate section '[{}]' at line {line_no}.",
+                    crate::sanitize_err_token(sec_name)
                 ));
             }
             section = sec_name.to_owned();
@@ -394,7 +406,8 @@ pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
             "package" => {
                 if !seen_pkg_keys.insert(key.to_owned()) {
                     return Err(format!(
-                        "Duplicate key '{key}' in [package] at line {line_no}."
+                        "Duplicate key '{}' in [package] at line {line_no}.",
+                        crate::sanitize_err_token(key)
                     ));
                 }
                 match key {
@@ -408,7 +421,8 @@ pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
                     "allow_extern" => allow_extern = Some(parse_toml_bool(key, val, line_no)?),
                     other => {
                         return Err(format!(
-                            "Unknown key '{other}' in [package] at line {line_no}."
+                            "Unknown key '{}' in [package] at line {line_no}.",
+                            crate::sanitize_err_token(other)
                         ));
                     }
                 }
@@ -416,11 +430,15 @@ pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
             "dependencies" => {
                 if !is_valid_pkg_name(key) {
                     return Err(format!(
-                        "Invalid dependency name '{key}' at line {line_no}."
+                        "Invalid dependency name '{}' at line {line_no}.",
+                        crate::sanitize_err_token(key)
                     ));
                 }
                 if dependencies.contains_key(key) {
-                    return Err(format!("Duplicate dependency '{key}' at line {line_no}."));
+                    return Err(format!(
+                        "Duplicate dependency '{}' at line {line_no}.",
+                        crate::sanitize_err_token(key)
+                    ));
                 }
                 if dependencies.len() >= MAX_MANIFEST_DEPS {
                     return Err(format!(
@@ -440,18 +458,22 @@ pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
                                 continue;
                             }
                             return Err(format!(
-                                "Empty field in inline dependency '{key}' at line {line_no}."
+                                "Empty field in inline dependency '{}' at line {line_no}.",
+                                crate::sanitize_err_token(key)
                             ));
                         }
                         let Some((ik, iv)) = p.split_once('=') else {
                             return Err(format!(
-                                "Malformed inline dependency '{key}' at line {line_no}."
+                                "Malformed inline dependency '{}' at line {line_no}.",
+                                crate::sanitize_err_token(key)
                             ));
                         };
                         let ik = ik.trim();
                         if !seen_inline.insert(ik.to_owned()) {
                             return Err(format!(
-                                "Duplicate key '{ik}' in dependency '{key}' at line {line_no}."
+                                "Duplicate key '{}' in dependency '{}' at line {line_no}.",
+                                crate::sanitize_err_token(ik),
+                                crate::sanitize_err_token(key)
                             ));
                         }
                         match ik {
@@ -464,7 +486,9 @@ pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
                             }
                             other => {
                                 return Err(format!(
-                                    "Unknown key '{other}' in dependency '{key}' at line {line_no}."
+                                    "Unknown key '{}' in dependency '{}' at line {line_no}.",
+                                    crate::sanitize_err_token(other),
+                                    crate::sanitize_err_token(key)
                                 ));
                             }
                         }
@@ -474,12 +498,15 @@ pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
                 }
                 let Some(dep_path) = dep_path else {
                     return Err(format!(
-                        "Dependency '{key}' missing 'path' at line {line_no}."
+                        "Dependency '{}' missing 'path' at line {line_no}.",
+                        crate::sanitize_err_token(key)
                     ));
                 };
                 if !is_safe_dep_path(&dep_path) {
                     return Err(format!(
-                        "Invalid dependency path '{dep_path}' for '{key}' at line {line_no}."
+                        "Invalid dependency path '{}' for '{}' at line {line_no}.",
+                        crate::sanitize_err_token(&dep_path),
+                        crate::sanitize_err_token(key)
                     ));
                 }
                 dependencies.insert(
@@ -494,7 +521,8 @@ pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
             }
             _ => {
                 return Err(format!(
-                    "Key '{key}' appears outside [package] or [dependencies] at line {line_no}."
+                    "Key '{}' appears outside [package] or [dependencies] at line {line_no}.",
+                    crate::sanitize_err_token(key)
                 ));
             }
         }
@@ -502,11 +530,17 @@ pub fn parse_manifest(src: &str) -> Result<PackageManifest, String> {
 
     let pkg_name = name.ok_or_else(|| "sn.toml missing [package].name.".to_owned())?;
     if !is_valid_pkg_name(&pkg_name) {
-        return Err(format!("Invalid package name '{pkg_name}'."));
+        return Err(format!(
+            "Invalid package name '{}'.",
+            crate::sanitize_err_token(&pkg_name)
+        ));
     }
     let pkg_version = version.ok_or_else(|| "sn.toml missing [package].version.".to_owned())?;
     if !is_valid_version(&pkg_version) {
-        return Err(format!("Invalid package version '{pkg_version}'."));
+        return Err(format!(
+            "Invalid package version '{}'.",
+            crate::sanitize_err_token(&pkg_version)
+        ));
     }
     if let Some(ref lic) = license
         && (lic.trim().is_empty()
@@ -543,7 +577,10 @@ impl PartialLockEntry {
             .name
             .ok_or_else(|| "sn.lock [[module]] missing name.".to_owned())?;
         if name.is_empty() || crate::has_control_or_invisible(&name) {
-            return Err(format!("Invalid module name '{name}' in sn.lock."));
+            return Err(format!(
+                "Invalid module name '{}' in sn.lock.",
+                crate::sanitize_err_token(&name)
+            ));
         }
         let path = self
             .path
@@ -554,19 +591,24 @@ impl PartialLockEntry {
             .ok_or_else(|| "sn.lock [[module]] missing sha256.".to_owned())?;
         if !is_valid_sha256_hex(&sha256) {
             return Err(format!(
-                "Invalid sha256 '{sha256}' for module '{name}' in sn.lock."
+                "Invalid sha256 '{}' for module '{}' in sn.lock.",
+                crate::sanitize_err_token(&sha256),
+                crate::sanitize_err_token(&name)
             ));
         }
         let imports = self.imports.unwrap_or_default();
         if imports.len() > MAX_LOCK_MODULE_IMPORTS {
             return Err(format!(
-                "sn.lock module '{name}' exceeds maximum import count ({MAX_LOCK_MODULE_IMPORTS})."
+                "sn.lock module '{}' exceeds maximum import count ({MAX_LOCK_MODULE_IMPORTS}).",
+                crate::sanitize_err_token(&name)
             ));
         }
         for imp in &imports {
             if imp.is_empty() || crate::has_control_or_invisible(imp) {
                 return Err(format!(
-                    "Invalid import '{imp}' in sn.lock module '{name}'."
+                    "Invalid import '{}' in sn.lock module '{}'.",
+                    crate::sanitize_err_token(imp),
+                    crate::sanitize_err_token(&name)
                 ));
             }
         }
@@ -612,13 +654,13 @@ pub fn parse_lockfile(src: &str) -> Result<PackageLock, String> {
                 if !seen_mod_paths.insert(finished.path.to_ascii_lowercase()) {
                     return Err(format!(
                         "Duplicate or case-colliding module path '{}' in sn.lock.",
-                        finished.path
+                        crate::sanitize_err_token(&finished.path)
                     ));
                 }
                 if !seen_mod_names.insert(finished.name.clone()) {
                     return Err(format!(
                         "Duplicate module name '{}' in sn.lock.",
-                        finished.name
+                        crate::sanitize_err_token(&finished.name)
                     ));
                 }
                 if modules.len() >= MAX_LOCK_MODULES {
@@ -633,14 +675,18 @@ pub fn parse_lockfile(src: &str) -> Result<PackageLock, String> {
             continue;
         }
         let Some((k, v)) = line.split_once('=') else {
-            return Err(format!("Malformed sn.lock line {line_no}: '{line}'."));
+            return Err(format!(
+                "Malformed sn.lock line {line_no}: '{}'.",
+                crate::sanitize_err_token(line)
+            ));
         };
         let key = k.trim();
         let val = v.trim();
         if let Some(entry) = current.as_mut() {
             if !seen_mod_keys.insert(key.to_owned()) {
                 return Err(format!(
-                    "Duplicate key '{key}' in sn.lock [[module]] at line {line_no}."
+                    "Duplicate key '{}' in sn.lock [[module]] at line {line_no}.",
+                    crate::sanitize_err_token(key)
                 ));
             }
             match key {
@@ -657,14 +703,16 @@ pub fn parse_lockfile(src: &str) -> Result<PackageLock, String> {
                 }
                 other => {
                     return Err(format!(
-                        "Unknown key '{other}' in sn.lock [[module]] at line {line_no}."
+                        "Unknown key '{}' in sn.lock [[module]] at line {line_no}.",
+                        crate::sanitize_err_token(other)
                     ));
                 }
             }
         } else {
             if !seen_top.insert(key.to_owned()) {
                 return Err(format!(
-                    "Duplicate top-level key '{key}' in sn.lock at line {line_no}."
+                    "Duplicate top-level key '{}' in sn.lock at line {line_no}.",
+                    crate::sanitize_err_token(key)
                 ));
             }
             match key {
@@ -679,7 +727,8 @@ pub fn parse_lockfile(src: &str) -> Result<PackageLock, String> {
                 "manifest_sha256" => manifest_sha256 = Some(unquote_toml_str(val)?),
                 other => {
                     return Err(format!(
-                        "Unknown top-level key '{other}' in sn.lock at line {line_no}."
+                        "Unknown top-level key '{}' in sn.lock at line {line_no}.",
+                        crate::sanitize_err_token(other)
                     ));
                 }
             }
@@ -690,13 +739,13 @@ pub fn parse_lockfile(src: &str) -> Result<PackageLock, String> {
         if !seen_mod_paths.insert(finished.path.to_ascii_lowercase()) {
             return Err(format!(
                 "Duplicate or case-colliding module path '{}' in sn.lock.",
-                finished.path
+                crate::sanitize_err_token(&finished.path)
             ));
         }
         if !seen_mod_names.insert(finished.name.clone()) {
             return Err(format!(
                 "Duplicate module name '{}' in sn.lock.",
-                finished.name
+                crate::sanitize_err_token(&finished.name)
             ));
         }
         if modules.len() >= MAX_LOCK_MODULES {
@@ -715,20 +764,25 @@ pub fn parse_lockfile(src: &str) -> Result<PackageLock, String> {
     }
     let package_name = package_name.ok_or_else(|| "sn.lock missing package_name.".to_owned())?;
     if !is_valid_pkg_name(&package_name) {
-        return Err(format!("Invalid package_name '{package_name}' in sn.lock."));
+        return Err(format!(
+            "Invalid package_name '{}' in sn.lock.",
+            crate::sanitize_err_token(&package_name)
+        ));
     }
     let package_version =
         package_version.ok_or_else(|| "sn.lock missing package_version.".to_owned())?;
     if !is_valid_version(&package_version) {
         return Err(format!(
-            "Invalid package_version '{package_version}' in sn.lock."
+            "Invalid package_version '{}' in sn.lock.",
+            crate::sanitize_err_token(&package_version)
         ));
     }
     let manifest_sha256 =
         manifest_sha256.ok_or_else(|| "sn.lock missing manifest_sha256.".to_owned())?;
     if !is_valid_sha256_hex(&manifest_sha256) {
         return Err(format!(
-            "Invalid manifest_sha256 '{manifest_sha256}' in sn.lock."
+            "Invalid manifest_sha256 '{}' in sn.lock.",
+            crate::sanitize_err_token(&manifest_sha256)
         ));
     }
     Ok(PackageLock {
@@ -976,5 +1030,79 @@ mod tests {
             );
         }
         assert!(is_valid_pkg_name("my_pkg-1"));
+    }
+
+    #[test]
+    fn scrubs_and_bounds_untrusted_manifest_and_lockfile_error_tokens() {
+        for (input, forbidden) in [("\"\\\x1b\"", '\x1b'), ("\"\\\u{202E}\"", '\u{202E}')] {
+            let err = unquote_toml_str(input).err().unwrap_or_default();
+            assert!(!err.contains(forbidden), "leaked {forbidden:?} in {err:?}");
+        }
+
+        for (src, secret) in [
+            ("[Bearer tok_sec_1]\n", "tok_sec_1"),
+            ("[package]\nSRX-PQC-SK1:tok_key_2 = \"x\"\n", "tok_key_2"),
+            (
+                "[package]\nname = \"a\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\nallow_extern = Bearer tok_bool_3\n",
+                "tok_bool_3",
+            ),
+            (
+                "[package]\nname = \"a\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\nallowed_effects = [\"Bearer tok_eff_4\"]\n",
+                "tok_eff_4",
+            ),
+            (
+                "[package]\nname = \"a\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n[dependencies]\nd = \"C:/Bearer tok_dep_5\"\n",
+                "tok_dep_5",
+            ),
+            (
+                "[package]\nname = \"Bearer tok_pkg_6\"\nversion = \"0.1.0\"\nentry = \"src/lib.sn\"\n",
+                "tok_pkg_6",
+            ),
+        ] {
+            let err = parse_manifest(src).err().unwrap_or_default();
+            assert!(!err.contains(secret), "leaked {secret} in {err:?}");
+            assert!(
+                err.contains("[REDACTED:K-INV-12]"),
+                "missing redaction in {err:?}"
+            );
+        }
+
+        let big_sec = format!("[{}]\n", "s".repeat(400));
+        let big_sec_err = parse_manifest(&big_sec).err().unwrap_or_default();
+        assert!(
+            big_sec_err.len() < 300,
+            "unbounded section error: len={}",
+            big_sec_err.len()
+        );
+
+        let h = zero_hash();
+        for (src, secret) in [
+            ("Bearer tok_lock_line\n".to_owned(), "tok_lock_line"),
+            (
+                "schema_version = 1\npackage_name = \"a\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"Bearer tok_sha_7\"\n".to_owned(),
+                "tok_sha_7",
+            ),
+            (
+                format!(
+                    "schema_version = 1\npackage_name = \"a\"\npackage_version = \"0.1.0\"\nmanifest_sha256 = \"{h}\"\n[[module]]\nname = \"m1\"\npath = \"src/a.sn\"\nsha256 = \"SRX-PQC-SK1:tok_mod_8\"\n"
+                ),
+                "tok_mod_8",
+            ),
+        ] {
+            let err = parse_lockfile(&src).err().unwrap_or_default();
+            assert!(!err.contains(secret), "leaked {secret} in {err:?}");
+            assert!(
+                err.contains("[REDACTED:K-INV-12]"),
+                "missing redaction in {err:?}"
+            );
+        }
+
+        let big_line = format!("{}\n", "x".repeat(400));
+        let big_line_err = parse_lockfile(&big_line).err().unwrap_or_default();
+        assert!(
+            big_line_err.len() < 300,
+            "unbounded lockfile error: len={}",
+            big_line_err.len()
+        );
     }
 }
