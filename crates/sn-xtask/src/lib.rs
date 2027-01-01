@@ -187,7 +187,8 @@ fn strip_terminal_escapes_inner(input: &str, preserve_prefix_chars: bool) -> Str
                             break;
                         }
                     }
-                    if let Some(&next) = chars.peek()
+                    if !preserve_prefix_chars
+                        && let Some(&next) = chars.peek()
                         && ('0'..='~').contains(&next)
                     {
                         let _ = chars.next();
@@ -1583,5 +1584,28 @@ mod lib_hardening_tests {
                 "leaked {leak:?} in {out:?}"
             );
         }
+    }
+
+    #[test]
+    fn closes_nf_escape_final_byte_swallowing_bypasses() {
+        for sample in [
+            "\x1b(sk_\x1b[31mlive_nf_secret",
+            "\x1b(SRX-PQC-\x1b[31mSK1:nf_secret",
+            "gh\x1b)0p_nf_mid",
+        ] {
+            assert_eq!(
+                scrub_terminal_text(sample, 256, false),
+                "[REDACTED:K-INV-12]",
+                "mismatch for {sample:?}"
+            );
+        }
+        assert!(
+            !scrub_terminal_text("\x1b]0;\x1b(sk_\x1b[31mlive_osc_nf_secret\x07", 256, false)
+                .contains("nf_")
+        );
+        assert_eq!(
+            scrub_terminal_text("plain \x1b(Btext\x1b[0m", 256, false),
+            "plain text"
+        );
     }
 }
