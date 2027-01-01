@@ -1,7 +1,7 @@
 //! Sound `i128` interval, non-zero, difference-bound, and sum-upper-bound domain.
 
 use crate::emitted::{bit_not_ty, bit_ty};
-use srx_sn::frontend::{BinOp, Expr, UnOp};
+use srx_sn::frontend::{BinOp, Expr, Stmt, UnOp};
 use srx_sn::ir::{IrTy, ModuleIr};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -398,6 +398,18 @@ pub(crate) fn is_int_literal_expr(e: &Expr) -> bool {
                     | BinOp::Shr
             ) && is_int_literal_expr(lhs)
                 && is_int_literal_expr(rhs)
+        }
+        Expr::If {
+            then_body,
+            else_body,
+            ..
+        } => {
+            let tail_lit =
+                |b: &[Stmt]| matches!(b.last(), Some(Stmt::Expr(t)) if is_int_literal_expr(t));
+            tail_lit(then_body) && tail_lit(else_body)
+        }
+        Expr::Match { arms, .. } => {
+            !arms.is_empty() && arms.iter().all(|a| is_int_literal_expr(&a.expr))
         }
         _ => false,
     }
@@ -1440,6 +1452,29 @@ impl RelEnv {
                     IntBuiltin::Try(_) | IntBuiltin::AsFloat(_) => None,
                 }
             }
+            Expr::If {
+                then_body,
+                else_body,
+                ..
+            } if is_int_literal_expr(expr) => {
+                let tail_signed = |b: &[Stmt]| matches!(b.last(), Some(Stmt::Expr(t)) if self.expr_int_ty(t, consts).is_some_and(|ty| is_signed_int_ir_ty(&ty)));
+                if tail_signed(then_body) || tail_signed(else_body) {
+                    Some(IrTy::I64)
+                } else {
+                    Some(IrTy::U64)
+                }
+            }
+            Expr::Match { arms, .. } if is_int_literal_expr(expr) => {
+                let any_signed = arms.iter().any(|a| {
+                    self.expr_int_ty(&a.expr, consts)
+                        .is_some_and(|ty| is_signed_int_ir_ty(&ty))
+                });
+                if any_signed {
+                    Some(IrTy::I64)
+                } else {
+                    Some(IrTy::U64)
+                }
+            }
             _ => None,
         }
     }
@@ -1571,6 +1606,9 @@ impl RelEnv {
                     IntBuiltin::Try(_) | IntBuiltin::AsFloat(_) => None,
                 }
             }
+            Expr::If { .. } | Expr::Match { .. } if is_int_literal_expr(expr) => self
+                .expr_int_ty(expr, consts)
+                .map(|t| is_signed_int_ir_ty(&t)),
             _ => None,
         }
     }

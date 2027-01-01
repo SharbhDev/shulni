@@ -1279,3 +1279,52 @@ pub fn mut_in_trapping_match(o: Option<U8>, flag: Bool, x: U8) -> U8 ! {} requir
     }
     Ok(())
 }
+
+#[test]
+fn emit_smt2_index_assign_guards_and_if_lit_wrap_width() -> Result<(), String> {
+    let src = "\
+pub fn idx_assign_guards(a: &mut [U8; 4], i: U32, d: U8) -> U8 ! {} ensures (result & 1) == 1 {
+    a[i] /= d
+    1
+}
+
+pub fn if_lit_wrap_u8(c: Bool, x: U8) -> U64 ! {} requires x == 255 ensures result == 256 {
+    wrap_add(x, if c { 1 } else { 1 })
+}
+";
+    let report = emit_source_smt2("idx_assign_if_lit.sn", src, TargetProfile::default(), false)
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    let ens_obl = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "idx_assign_guards" && o.kind == ObligationKind::Ensures)
+        .ok_or("missing idx_assign_guards Ensures")?;
+    assert_valid_smt2(&ens_obl.script);
+    assert!(
+        ens_obl.script.contains("(bvult i (_ bv4 32))"),
+        "IndexAssign must emit bounds trap guard:\n{}",
+        ens_obl.script
+    );
+    assert!(
+        ens_obl.script.contains("(distinct d (_ bv0 8))"),
+        "IndexAssign /= must emit div-by-zero trap guard:\n{}",
+        ens_obl.script
+    );
+
+    let wrap_obl = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "if_lit_wrap_u8" && o.kind == ObligationKind::Ensures)
+        .ok_or("missing if_lit_wrap_u8 Ensures")?;
+    assert_valid_smt2(&wrap_obl.script);
+    assert!(
+        wrap_obl
+            .script
+            .contains("(bvadd x ((_ extract 7 0) (ite c (_ bv1 64) (_ bv1 64))))")
+            || wrap_obl.script.contains("(bvadd x (_ bv1 8))"),
+        "wrap_add with literal-only if must use 8-bit bvadd:\n{}",
+        wrap_obl.script
+    );
+    Ok(())
+}

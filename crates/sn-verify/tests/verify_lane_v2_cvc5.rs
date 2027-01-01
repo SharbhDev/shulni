@@ -4981,3 +4981,63 @@ pub fn buggy_mut_ref_u8_add_assign_div(x: &mut U8) -> U64 ! {} requires x < 10 {
     assert_eq!(buggy_mut.verdict, VerifyVerdict::Refuted, "{buggy_mut:#?}");
     Ok(())
 }
+
+#[test]
+fn v2_live_lit_if_and_index_assign_trap_guards() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let src = "\
+pub fn buggy_if_lit_wrap(c: Bool, x: U8) -> U64 ! {} requires x == 255 ensures result == 256 {
+    wrap_add(x, if c { 1 } else { 1 })
+}
+
+pub fn buggy_if_lit_u8_trap(c: Bool, x: U8) -> U64 ! {} requires x == 255 ensures result >= 256 {
+    x + (if c { 1 } else { 2 })
+}
+
+pub fn buggy_index_assign_bitwise_oob_trap(a: &mut [U8; 4], i: U32) -> U8 ! {} requires (i & 7) == 4 ensures (result & 1) == 1 {
+    a[i] = 1
+    1
+}
+
+pub fn buggy_index_assign_compound_div_zero_trap(a: &mut [U8; 4]) -> U8 ! {} ensures (result & 1) == 1 {
+    a[0] /= 0
+    1
+}
+";
+    let rep = verify_source("v2_lit_if_idxassign.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+
+    let wrap_if = rep
+        .find_fn("buggy_if_lit_wrap")
+        .ok_or("missing buggy_if_lit_wrap")?;
+    assert_eq!(wrap_if.verdict, VerifyVerdict::Refuted, "{wrap_if:#?}");
+
+    let trap_if = rep
+        .find_fn("buggy_if_lit_u8_trap")
+        .ok_or("missing buggy_if_lit_u8_trap")?;
+    assert_ne!(trap_if.verdict, VerifyVerdict::Proved, "{trap_if:#?}");
+
+    for name in [
+        "buggy_index_assign_bitwise_oob_trap",
+        "buggy_index_assign_compound_div_zero_trap",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        let ens = f
+            .obligations
+            .iter()
+            .find(|o| o.kind == sn_verify::ObligationKind::Ensures)
+            .ok_or_else(|| format!("{name} missing Ensures obligation: {f:#?}"))?;
+        assert_eq!(
+            ens.status,
+            sn_verify::ObligationStatus::Unknown,
+            "{name} Ensures must be Unknown in V2, got {f:#?}"
+        );
+    }
+    Ok(())
+}

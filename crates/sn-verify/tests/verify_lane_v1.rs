@@ -2283,8 +2283,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.51");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.48");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.52");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.49");
 
     let src = "\
 @trusted_extern
@@ -7139,6 +7139,82 @@ pub fn ok_mut_ref_u8_add_assign_safe(x: &mut U8) -> U64 ! {} requires x >= 1 && 
     for name in ["ok_caller_safe_wrap_arg", "ok_mut_ref_u8_add_assign_safe"] {
         let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
         assert_eq!(f.verdict, VerifyVerdict::Proved, "{name}: {f:#?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn v1_lit_if_match_width_and_index_assign_traps() -> Result<(), String> {
+    let src = "\
+pub fn buggy_if_lit_wrap(c: Bool, x: U8) -> U64 ! {} requires x == 255 ensures result == 256 {
+    wrap_add(x, if c { 1 } else { 1 })
+}
+
+pub fn buggy_if_lit_u8_trap(c: Bool, x: U8) -> U64 ! {} requires x == 255 ensures result >= 256 {
+    x + (if c { 1 } else { 2 })
+}
+
+pub fn buggy_match_lit_wrap(o: Option<U8>, x: U8) -> U64 ! {} requires x == 255 ensures result == 256 {
+    wrap_add(x, match o {
+        Some(_) => 1,
+        None => 1,
+    })
+}
+
+pub fn buggy_index_assign_oob_trap(a: &mut [U8; 4]) -> U8 ! {} ensures result == 1 {
+    a[4] = 1
+    1
+}
+
+pub fn buggy_index_assign_div_zero_trap(a: &mut [U8; 4]) -> U8 ! {} ensures result == 1 {
+    a[0] /= 0
+    1
+}
+
+pub fn buggy_index_assign_shift_oob_trap(a: &mut [U8; 4]) -> U8 ! {} ensures result == 1 {
+    a[0] <<= 8
+    1
+}
+
+pub fn buggy_index_expr_oob_trap(a: [U8; 4]) -> U8 ! {} ensures result == 1 {
+    let _v: U8 = a[4]
+    1
+}
+";
+    let rep = verify_source("v1_lit_if_idxassign.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    let wrap_if = rep
+        .find_fn("buggy_if_lit_wrap")
+        .ok_or("missing buggy_if_lit_wrap")?;
+    assert_eq!(wrap_if.verdict, VerifyVerdict::Refuted, "{wrap_if:#?}");
+
+    for name in ["buggy_if_lit_u8_trap", "buggy_match_lit_wrap"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "{name} must not be Proved, got {f:#?}"
+        );
+    }
+
+    for name in [
+        "buggy_index_assign_oob_trap",
+        "buggy_index_assign_div_zero_trap",
+        "buggy_index_assign_shift_oob_trap",
+        "buggy_index_expr_oob_trap",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        let ens = f
+            .obligations
+            .iter()
+            .find(|o| o.kind == sn_verify::ObligationKind::Ensures)
+            .ok_or_else(|| format!("{name} missing Ensures obligation: {f:#?}"))?;
+        assert_eq!(
+            ens.status,
+            sn_verify::ObligationStatus::Unknown,
+            "{name} Ensures must be Unknown, got {f:#?}"
+        );
     }
     Ok(())
 }

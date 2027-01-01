@@ -1587,10 +1587,19 @@ impl<'a> Analyzer<'a> {
                     value,
                     span,
                 } => {
-                    let _ = self.eval_expr(&mut env, index);
+                    let (idx_iv, _) = self.eval_expr(&mut env, index);
                     let len = self.resolve_path_array_len(name, fields);
                     self.record_bounds(&env, len, index, span.line, span.col);
-                    let _ = self.eval_expr(&mut env, value);
+                    if !env.unreachable
+                        && !self.expr_has_mutation(index)
+                        && let Some(n) = len
+                    {
+                        let n_i = i128::try_from(n).unwrap_or(i128::MAX / 4);
+                        if !idx_iv.is_empty() && (idx_iv.hi < 0 || idx_iv.lo >= n_i) {
+                            env.definite_trap = true;
+                        }
+                    }
+                    let (rhs_iv, _) = self.eval_expr(&mut env, value);
                     if let Some(bop) = op.to_bin_op() {
                         let arr_expr = build_path_expr(name, fields, *span);
                         let lhs_elem = Expr::Index {
@@ -1622,6 +1631,50 @@ impl<'a> Analyzer<'a> {
                                 );
                             }
                             _ => {}
+                        }
+                        if !env.unreachable
+                            && !self.expr_has_mutation(index)
+                            && !self.expr_has_mutation(value)
+                        {
+                            let elem_ty =
+                                self.resolve_path_ty(name, fields).and_then(
+                                    |t| match unwrap_ref_ty(&t) {
+                                        IrTy::Array(elem, _) => Some((**elem).clone()),
+                                        _ => None,
+                                    },
+                                );
+                            match bop {
+                                BinOp::Div | BinOp::Rem => {
+                                    if rhs_iv == Interval::singleton(0) {
+                                        env.definite_trap = true;
+                                    }
+                                }
+                                BinOp::Shl | BinOp::Shr => {
+                                    if let Some(ref et) = elem_ty
+                                        && !rhs_iv.is_empty()
+                                        && (rhs_iv.hi < 0 || rhs_iv.lo >= shift_bit_width(et))
+                                    {
+                                        env.definite_trap = true;
+                                    }
+                                }
+                                BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                                    if let Some(ty_iv) = elem_ty
+                                        .as_ref()
+                                        .and_then(|t| Interval::from_ir_ty(unwrap_ref_ty(t)))
+                                    {
+                                        let exact = match bop {
+                                            BinOp::Add => ty_iv.iv_add(rhs_iv),
+                                            BinOp::Sub => ty_iv.iv_sub(rhs_iv),
+                                            BinOp::Mul => ty_iv.iv_mul(rhs_iv),
+                                            _ => Interval::bottom(),
+                                        };
+                                        if !exact.is_empty() && exact.intersect(ty_iv).is_empty() {
+                                            env.definite_trap = true;
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
                         }
                     }
                     if let Some(targets) = self.mut_ref_env.aliases.get(name).cloned() {
@@ -1961,7 +2014,7 @@ impl<'a> Analyzer<'a> {
                 span,
             } => {
                 let _ = self.eval_expr(env, target);
-                let _ = self.eval_expr(env, index);
+                let (idx_iv, _) = self.eval_expr(env, index);
                 let len = self
                     .resolve_ty(target)
                     .or_else(|| self.infer_expr_ty(target))
@@ -1970,6 +2023,15 @@ impl<'a> Analyzer<'a> {
                         _ => None,
                     });
                 self.record_bounds(env, len, index, span.line, span.col);
+                if !env.unreachable
+                    && !self.expr_has_mutation(index)
+                    && let Some(n) = len
+                {
+                    let n_i = i128::try_from(n).unwrap_or(i128::MAX / 4);
+                    if !idx_iv.is_empty() && (idx_iv.hi < 0 || idx_iv.lo >= n_i) {
+                        env.definite_trap = true;
+                    }
+                }
                 (Interval::top(), None)
             }
             Expr::Bin { op, lhs, rhs, span } => {

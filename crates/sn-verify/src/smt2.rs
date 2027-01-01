@@ -2085,6 +2085,13 @@ impl<'a> SmtEmitter<'a> {
                     self.walk_expr(ctx, index);
                     let len = self.resolve_path_array_len(ctx, name, fields);
                     self.emit_bounds(ctx, len, index, span.line, span.col);
+                    if !self.expr_has_mutation(index)
+                        && let Some(n) = len
+                        && let Some(idx_t) = self.encode_expr(ctx, index)
+                        && let Some(guard) = bv_bounds_no_trap_guard(&idx_t, n)
+                    {
+                        ctx.push_trap_guard(guard);
+                    }
                     self.walk_expr(ctx, value);
                     if let Some(bop) = op.to_bin_op() {
                         let arr_expr = build_path_expr(name, fields, *span);
@@ -2108,6 +2115,25 @@ impl<'a> SmtEmitter<'a> {
                                 self.emit_shift(ctx, &lhs_elem, value, span.line, span.col);
                             }
                             _ => {}
+                        }
+                        if !self.expr_has_mutation(index) && !self.expr_has_mutation(value) {
+                            let elem_sort = self
+                                .resolve_expr_ty(ctx, &lhs_elem)
+                                .and_then(|t| SmtSort::from_ir_ty(unwrap_ref_ty(&t)));
+                            let compound = Expr::Bin {
+                                op: bop,
+                                lhs: Box::new(lhs_elem),
+                                rhs: Box::new(value.clone()),
+                                span: *span,
+                            };
+                            let enc = self.encode_expr(ctx, &compound);
+                            if matches!(bop, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div)
+                                && let Some(ref et) = enc
+                                && let Some(sort) = elem_sort
+                                && let Some(guard) = bv_fits_sort_guard(et, sort)
+                            {
+                                ctx.push_trap_guard(guard);
+                            }
                         }
                     }
                     if let Some(targets) = self.mut_ref_env.aliases.get(name).cloned() {

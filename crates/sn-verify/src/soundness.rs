@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BATCH_SIZE: usize = 500;
-const CASE_KIND_COUNT: usize = 169;
+const CASE_KIND_COUNT: usize = 171;
 
 const PRELUDE_FN_COUNT: usize = 31;
 const PRELUDE: &str = "\
@@ -561,6 +561,8 @@ enum CaseKind {
     BuggyWhileBreakCondTrapEnsures,
     BuggyCalleeReqIfArgTrapSummary,
     BuggyMutRefScalarAddAssignDiv,
+    BuggyIfLitWrap,
+    BuggyIndexAssignBitwiseOobTrap,
 }
 
 impl CaseKind {
@@ -718,6 +720,8 @@ impl CaseKind {
                 | Self::BuggyWhileBreakCondTrapEnsures
                 | Self::BuggyCalleeReqIfArgTrapSummary
                 | Self::BuggyMutRefScalarAddAssignDiv
+                | Self::BuggyIfLitWrap
+                | Self::BuggyIndexAssignBitwiseOobTrap
                 | Self::BuggyEnsuresOverflowAdd
                 | Self::BuggyEnsuresMultiClauseOverflowLeak
         )
@@ -1497,7 +1501,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::BuggyV2BitwiseVacuousRequiresDiv,
             ),
         },
-        _ => match (idx / 16) % 49 {
+        _ => match (idx / 16) % 51 {
             0 => (
                 format!(
                     "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i <= {arr_len} {{\n    let a: [U64; {arr_len}] = [0; {arr_len}]\n    a[i]\n}}\n"
@@ -1786,11 +1790,23 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggyCalleeReqIfArgTrapSummary,
             ),
-            _ => (
+            48 => (
                 format!(
                     "pub fn {fn_name}(x: &mut U8) -> U64 ! {{}} requires x < 10 {{\n    x += 1\n    100 / (x - 1)\n}}\n"
                 ),
                 CaseKind::BuggyMutRefScalarAddAssignDiv,
+            ),
+            49 => (
+                format!(
+                    "pub fn {fn_name}(c: Bool, x: U8) -> U64 ! {{}} requires x == 255 ensures result == 256 {{\n    wrap_add(x, if c {{ 1 }} else {{ 1 }})\n}}\n"
+                ),
+                CaseKind::BuggyIfLitWrap,
+            ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}(a: &mut [U8; 4], i: U32) -> U8 ! {{}} requires (i & 7) == 4 ensures (result & 1) == 1 {{\n    a[i] = 1\n    1\n}}\n"
+                ),
+                CaseKind::BuggyIndexAssignBitwiseOobTrap,
             ),
         },
     };
@@ -2267,7 +2283,7 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
     }
 
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    debug_assert_eq!(CASE_KIND_COUNT, 169);
+    debug_assert_eq!(CASE_KIND_COUNT, 171);
     Ok(SoundnessReport {
         total_programs: config.count,
         proved_programs: total_proved,
