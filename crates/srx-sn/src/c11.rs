@@ -6731,6 +6731,36 @@ mod tests {
     }
 
     #[test]
+    fn closes_nf_escape_final_byte_swallowing_bypasses() {
+        for sample in [
+            "\x1b(sk_\x1b[31mlive_nf_secret",
+            "\x1b(SRX-PQC-\x1b[31mSK1:nf_secret",
+            "\x1b]0;\x1b(sk_\x1b[31mlive_osc_nf_secret\x07",
+            "gh\x1b)0p_nf_mid",
+        ] {
+            assert!(
+                scrub_source_map_for_diagnostics(sample).is_err(),
+                "scrub_source_map_for_diagnostics missed {sample:?}"
+            );
+            let scrubbed = crate::inspect::scrub_secret_text(sample);
+            assert!(
+                scrubbed.contains("[REDACTED:K-INV-12]") && !scrubbed.contains("nf_"),
+                "scrub_secret_text leaked for {sample:?}: {scrubbed:?}"
+            );
+            let stripped = crate::inspect::scrub_and_strip_terminal_escapes(sample);
+            assert!(
+                !stripped.contains("nf_")
+                    && (sample.starts_with("\x1b]0;") || stripped.contains("[REDACTED:K-INV-12]")),
+                "scrub_and_strip_terminal_escapes leaked for {sample:?}: {stripped:?}"
+            );
+        }
+        assert_eq!(
+            crate::inspect::scrub_and_strip_terminal_escapes("plain \x1b(Btext\x1b[0m"),
+            "plain text"
+        );
+    }
+
+    #[test]
     fn redact_secret_spans_is_linear_for_many_secret_tokens() {
         // Given: a hover-style signature with 200 000 secret-like parameter names.
         #[cfg(miri)]

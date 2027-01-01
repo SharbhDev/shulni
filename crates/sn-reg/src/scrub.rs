@@ -454,7 +454,8 @@ fn strip_escapes_preserve_body_inner(raw: &str, preserve_prefix_chars: bool) -> 
                             break;
                         }
                     }
-                    if let Some(&c) = chars.peek()
+                    if !preserve_prefix_chars
+                        && let Some(&c) = chars.peek()
                         && ('0'..='~').contains(&c)
                     {
                         let _ = chars.next();
@@ -527,7 +528,8 @@ fn strip_terminal_escapes_inner(raw: &str, preserve_prefix_chars: bool) -> Strin
                             break;
                         }
                     }
-                    if let Some(&c) = chars.peek()
+                    if !preserve_prefix_chars
+                        && let Some(&c) = chars.peek()
                         && ('0'..='~').contains(&c)
                     {
                         let _ = chars.next();
@@ -964,5 +966,31 @@ mod tests {
                 "scrub_and_strip_terminal_escapes leaked {leak:?} in {s2:?}"
             );
         }
+    }
+
+    #[test]
+    fn closes_nf_escape_final_byte_swallowing_bypasses() {
+        for sample in [
+            "\x1b(sk_\x1b[31mlive_nf_secret",
+            "\x1b(SRX-PQC-\x1b[31mSK1:nf_secret",
+            "\x1b]0;\x1b(sk_\x1b[31mlive_osc_nf_secret\x07",
+            "gh\x1b)0p_nf_mid",
+        ] {
+            let s1 = scrub_secret_text(sample);
+            assert!(
+                s1.contains("[REDACTED:K-INV-12]") && !s1.contains("nf_"),
+                "scrub_secret_text leaked for {sample:?}: {s1:?}"
+            );
+            let s2 = scrub_and_strip_terminal_escapes(sample);
+            assert!(
+                !s2.contains("nf_")
+                    && (sample.starts_with("\x1b]0;") || s2.contains("[REDACTED:K-INV-12]")),
+                "scrub_and_strip_terminal_escapes leaked for {sample:?}: {s2:?}"
+            );
+        }
+        assert_eq!(
+            scrub_and_strip_terminal_escapes("plain \x1b(Btext\x1b[0m"),
+            "plain text"
+        );
     }
 }

@@ -161,8 +161,13 @@ fn skip_csi_sequence_inner(
             break;
         }
     }
+    let inter_range = if preserve_prefix_chars {
+        '!'..='/'
+    } else {
+        ' '..='/'
+    };
     while let Some(&c) = chars.peek() {
-        if (' '..='/').contains(&c) {
+        if inter_range.contains(&c) {
             had_params_or_interm = true;
             let _ = chars.next();
         } else {
@@ -210,16 +215,30 @@ fn strip_terminal_escapes_inner(raw: &str, preserve_prefix_chars: bool) -> Strin
                     let _ = chars.next();
                     skip_string_control_sequence(&mut chars, false);
                 }
-                Some(' '..='/') => {
+                Some(c)
+                    if (if preserve_prefix_chars {
+                        '!'..='/'
+                    } else {
+                        ' '..='/'
+                    })
+                    .contains(&c) =>
+                {
+                    let inter_range = if preserve_prefix_chars {
+                        '!'..='/'
+                    } else {
+                        ' '..='/'
+                    };
                     let _ = chars.next();
-                    while let Some(&c) = chars.peek() {
-                        if (' '..='/').contains(&c) {
+                    while let Some(&next) = chars.peek() {
+                        if inter_range.contains(&next) {
                             let _ = chars.next();
                         } else {
                             break;
                         }
                     }
-                    if chars.peek().is_some_and(|c| ('0'..='~').contains(c)) {
+                    if !preserve_prefix_chars
+                        && chars.peek().is_some_and(|next| ('0'..='~').contains(next))
+                    {
                         let _ = chars.next();
                     }
                 }
@@ -271,16 +290,30 @@ fn strip_escapes_preserve_body_inner(raw: &str, preserve_prefix_chars: bool) -> 
                 Some(']' | 'P' | 'X' | '^' | '_') => {
                     let _ = chars.next();
                 }
-                Some(' '..='/') => {
+                Some(c)
+                    if (if preserve_prefix_chars {
+                        '!'..='/'
+                    } else {
+                        ' '..='/'
+                    })
+                    .contains(&c) =>
+                {
+                    let inter_range = if preserve_prefix_chars {
+                        '!'..='/'
+                    } else {
+                        ' '..='/'
+                    };
                     let _ = chars.next();
-                    while let Some(&c) = chars.peek() {
-                        if (' '..='/').contains(&c) {
+                    while let Some(&next) = chars.peek() {
+                        if inter_range.contains(&next) {
                             let _ = chars.next();
                         } else {
                             break;
                         }
                     }
-                    if chars.peek().is_some_and(|c| ('0'..='~').contains(c)) {
+                    if !preserve_prefix_chars
+                        && chars.peek().is_some_and(|next| ('0'..='~').contains(next))
+                    {
                         let _ = chars.next();
                     }
                 }
@@ -1376,5 +1409,58 @@ mod tests {
                 "expected mixed-separator rejection for {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn closes_nf_escape_final_byte_and_space_eating_bypasses() {
+        for payload in [
+            "\x1b(sk_\x1b[31mlive_nf_secret",
+            "\x1b(SRX-PQC-\x1b[31mSK1:nf_secret",
+            "\x1b]0;\x1b(sk_\x1b[31mlive_osc_nf_secret\x07",
+            "gh\x1b)0p_nf_mid",
+            "\u{009B}31 sk_\x1b[31mlive_c1_space",
+            "\x1b sk_\x1b[31mlive_esc_space",
+        ] {
+            assert_eq!(
+                scan_k_inv_12(payload.as_bytes(), "blob.bin")
+                    .err()
+                    .map(|d| d.code),
+                Some(DiagCode::AssetSecretLeak),
+                "scan_k_inv_12 missed {payload:?}"
+            );
+            assert_eq!(
+                sanitize_stderr_text(payload),
+                "[REDACTED:K-INV-12]",
+                "sanitize_stderr_text missed {payload:?}"
+            );
+        }
+
+        for leaf in [
+            "\x1b(@crypto_\x1b[31mleaf",
+            "\u{009B}31 @crypto_\x1b[31mleaf",
+            "\x1b @crypto_\x1b[31mleaf",
+        ] {
+            assert_eq!(
+                scan_no_crypto_leaf(leaf, "out.sn").err().map(|d| d.code),
+                Some(DiagCode::AssetSecretLeak),
+                "scan_no_crypto_leaf missed {leaf:?}"
+            );
+        }
+
+        for token in [
+            "\x1b(Sec\x1b[31mret<U32>",
+            "\u{009B}31 Sec\x1b[31mret<U32>",
+            "\x1b Sec\x1b[31mret<U32>",
+        ] {
+            assert!(
+                contains_secret_type_token(token),
+                "contains_secret_type_token missed {token:?}"
+            );
+        }
+
+        assert_eq!(
+            sanitize_stderr_text("plain \x1b(Btext\x1b[2 q\x1b G ok\x1b[0m"),
+            "plain text ok"
+        );
     }
 }

@@ -289,7 +289,8 @@ pub(crate) fn strip_terminal_escapes_inner(raw: &str, preserve_prefix_chars: boo
                             break;
                         }
                     }
-                    if let Some(&c) = chars.peek()
+                    if !preserve_prefix_chars
+                        && let Some(&c) = chars.peek()
                         && ('0'..='~').contains(&c)
                     {
                         let _ = chars.next();
@@ -387,7 +388,8 @@ pub(crate) fn strip_escapes_preserve_body_inner(raw: &str, preserve_prefix_chars
                             break;
                         }
                     }
-                    if let Some(&c) = chars.peek()
+                    if !preserve_prefix_chars
+                        && let Some(&c) = chars.peek()
                         && ('0'..='~').contains(&c)
                     {
                         let _ = chars.next();
