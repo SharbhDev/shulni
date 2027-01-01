@@ -49,7 +49,7 @@ This directory stores standalone architecture, strategy, roadmap, landscape, wor
 | [assurance.md](./assurance.md) | Implemented | Preventive compiler and verifier assurance (`SN-ASSURE-01..06`): ingress guard, taint lattice, strict caps, signed SARIF, Wasm allowlist, and liveness. |
 | [rfc-shaders.md](./rfc-shaders.md) | Draft | Resolved EGM design for `Shulni-FX` (`crates/sn-shader`), direct `naga::Module` walk, hardened static cost verifier, and host-confined `--stdio` filter. |
 | [rfc-shaders-review.md](./rfc-shaders-review.md) | Resolved | Consolidated 5-stage review report for [rfc-shaders.md](./rfc-shaders.md) (`8` Blockers, `6` Majors, `4` Nits resolved). |
-| [graph.md](./graph.md) | Draft | `RFC-H4` post-`G10` Track B RFC: `BLAKE3` `content store` semantic graph with deterministic `.sn`/Git views, `ProofCertificateV1` artifacts, `Backend Tier 2` `WASI 0.3` Effect-to-WIT emission, and out-of-process `Sharbh` `Interop`. |
+| [graph.md](./graph.md) | Implemented | `RFC-H4` ([ADR-0013](../adr/0013-graph.md)): `BLAKE3` `content store` semantic graph with deterministic `.sn`/Git views, `ProofCertificateV1` artifacts, `Backend Tier 2` `WASI 0.3` Effect-to-WIT emission, and out-of-process `Sharbh` `Interop`. |
 
 ## Related Directories
 
@@ -60,4 +60,4 @@ This directory stores standalone architecture, strategy, roadmap, landscape, wor
 * [research/README.md](../research/README.md) — Verified `T1`–`T5` academic literature catalog.
 * [brand/DESIGN.md](../brand/DESIGN.md) — Dual-Register Brand Grammar and typography rules.
 * [specs/README.md](../specs/README.md) — Normative compiler, memory, ABI, and WASI specs.
-* [adr/README.md](../adr/README.md) — Architecture Decision Records (`ADR-0001` to `ADR-0012`).
+* [adr/README.md](../adr/README.md) — Architecture Decision Records (`ADR-0001` to `ADR-0013`).

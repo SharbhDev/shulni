@@ -265,7 +265,7 @@ Raw hashes never enter LLM-visible JSONL lines (prevents hash hallucination on `
 | `srx-sn stdlib-index [--max-tokens <n>]` | Prints the compact `sn-base`/`sn-sys` stdlib index and enforces the `<= 2,000`-token budget (`G15`). |
 | `srx-sn guide <topic>` | Prints a pull-only YAML guide card (`<= 400` tokens) with a runnable example; exits `3` with fuzzy hint on unknown topic. |
 | `srx-sn grammar-ebnf [--gbnf]` | Prints the `llguidance` Lark EBNF grammar (or `llama.cpp` GBNF with `--gbnf`) with zero forbidden keywords (`G2`). |
-| `srx-sn graph [--json] <path>` | Emits machine-readable types, effects, frames, and call edges. |
+| `srx-sn graph [--json] <path> \| index\|export\|import --check [--depot-dir <dir>] [--format sn\|git] [--out-dir <dir>]` | Emits call-graph JSON or manages the `.srx-depot/graph-v1.shard` `BLAKE3` semantic graph (`ADR-0013`). |
 | `srx-sn budget [--json] [--profile host\|rp2350] [--max-frame-bytes <n>] [--max-sram-bytes <n>] <path...>` | Emits advisory static SRAM and token estimates including `24 KiB` `CryptoArena`. |
 | `srx-sn fix-plan [--json] <path>` | Emits typed non-destructive repair plan JSON. |
 | `srx-sn repo-map [--json] [--seed <path>] [--max-tokens <n>] <path...>` | Builds a deterministic integer-ranked symbol map bounded by `--max-tokens`. |
@@ -423,3 +423,15 @@ Verified in [llguidance Dossier](https://github.com/SharbhDev/sharbh/blob/main/d
 
 The G2 benchmark reads [bench/llm/tasks.yaml](../bench/llm/tasks.yaml). This ledger holds the `30` protected benchmark tasks.
 The [release plan](../plan/README.md) counts development tasks separately. Its count does not apply to G2.
+
+---
+
+## 13. Content-Addressed Semantic Graph and Proof Certificates (`ADR-0013`)
+
+`RFC-H4` ([design/graph.md](../design/graph.md)) adds pure-Rust semantic graph storage and proof-carrying depot bundles with zero external crates:
+
+* **`GraphShardV1` (`.srx-depot/graph-v1.shard`):** Stores a flat sorted canonical shard with magic header `SRX-GRAPH-V1`, `schema_ver = 1`, `root_blake3`, and up to `16,384` `GraphNodeV1` records (`16 MiB` max). Reads and writes enforce `O_NOFOLLOW` and atomic mode `0600`.
+* **`GraphNodeV1`:** Holds `node_blake3`, `kind` (`Module | Fn | Type | Contract | Proof | Decision`), `name`, optional `source_path`, `ir_bytes`, `effect_row`, `contract_digests`, optional `proof_receipt_blake3`, and `parent_nodes`.
+* **Generated views (`srx-sn graph export|import --check`):** Projects byte-deterministic `.sn` and Git views. Git exports preserve each `Module` `source_path` layout and fall back to `<module>.sn`. Imports reject drift, BiDi controls, and Unicode Tag characters (`SN-ASSURE-01`).
+* **`ProofCertificateV1` (`.srx-depot/proofs/`):** Packages canonical TOML records (`schema_ver = 1`) holding `artifact_blake3_hex`, `graph_root_blake3_hex`, mandatory `check_tier0_passed = true`, `effect_row`, all six `SN-ASSURE-01..06` receipts, optional async `cvc5_witness_blake3_hex`, and scrubbed `summary`.
+* **Interop seams:** `worker.rs` exposes `graph_summary` inside `lsp_query`, `sn-lsp` exposes `sn-lsp.graphSummary`, and `sn-bridge` exports `PROOF_WIT_CONTRACT_V2` (`"sharbh:core@2.0.0"`) and `ProofBundleRef`.

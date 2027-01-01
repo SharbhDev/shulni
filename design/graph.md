@@ -2,7 +2,7 @@
 
 * **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Version:** `0.0.1`
-* **Status:** Draft (Post-`G10` Track B RFC)
+* **Status:** Implemented (`ADR-0013`, commits `73c329c1`, `141c8978`, `692e01a9`)
 * **Date:** `2027-01-01`
 * **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
 * **References:** [Design Index](./README.md) | [Shulni Architecture](./shulni.md) | [Roadmap](./roadmap.md) | [Assurance](./assurance.md) | [Contracts Verify](./rfc-contracts-verify.md) | [Seam Contracts](./rfc-seam-contracts.md) | [ADR-0002: Memory Model](../adr/0002-memory-model.md) | [ADR-0003: Effects](../adr/0003-effects-dispatch.md) | [ADR-0004: Wasm Backend](../adr/0004-wasm-backend.md) | [ADR-0005: Authority](../adr/0005-trinity-authority.md) | [ADR-0006: Air-Gap](../adr/0006-airgap-proximity.md) | [Language Spec](../specs/sn.md) | [Wasm Spec](../specs/wasm.md) | [Memory Spec](../specs/memory.md) | [ABI Spec](../specs/abi.md) | [Core Principles](../principles/README.md) | [Workspace Rules](../AGENTS.md) | [Sharbh HAVO Umbrella](https://github.com/Tantrh/sharbh/blob/main/design/havo.md)
@@ -66,11 +66,19 @@ Text files and unverified binaries create three long-term limits for agentic eng
 * Compiling `@crypto_leaf`, `subtle`, `zeroize`, `HostOsSlab`, or `McuStaticVault` code through `Backend Tier 1` ISO C11.
 * Adding reverse Cargo edges from `Tantrh/sharbh` into `Tantrh/shulni`.
 
-## Open Questions
+## Open Questions (Resolved in `ADR-0013`)
 
-* **`OQ-H4-1` (Graph storage backend):** Should the standalone `content store` index use a flat sorted binary shard inside `.srx-depot/` or an optional sidecar manifest?
-* **`OQ-H4-2` (WIT stability):** Which `sharbh:core@2.0.0` minor version freezes the `wasi:io` and `wasi:clocks` import signatures after `Gate G10`?
-* **`OQ-H4-3` (Git view granularity):** Should `srx-sn graph export --format git` emit one file per module node or preserve existing directory layouts verbatim?
+* **`OQ-H4-1` (Resolved — Graph storage backend):** Store the standalone index as a flat sorted canonical shard at `.srx-depot/graph-v1.shard` (`SRX-GRAPH-V1`, `O_NOFOLLOW`, atomic `0600` write, zero external database).
+* **`OQ-H4-2` (Resolved — WIT stability):** Freeze `SHARBH_CORE_WIT_CONTRACT = "sharbh:core@2.0.0"` (`PROOF_WIT_CONTRACT_V2` in `sn-bridge`) with scoped `@0.3.0` WIT bindings.
+* **`OQ-H4-3` (Resolved — Git view granularity):** Preserve each `Module` node `source_path` directory layout on `srx-sn graph export --format git`, falling back to `<module>.sn`.
+
+### Delivery Status
+
+All three Track B capabilities landed on `Tantrh/shulni` `main` under [ADR-0013](../adr/0013-graph.md):
+
+* **`73c329c1`:** Pure-Rust `blake3.rs`, `graph.rs` (`GraphNodeV1`, `GraphShardV1`, `SRX-GRAPH-V1`), deterministic `.sn`/Git views, `SN-ASSURE-01` Unicode guard, and `srx-sn graph index|export|import --check`.
+* **`141c8978`:** `ProofCertificateV1` canonical TOML bundles in `.srx-depot/proofs/` (`O_NOFOLLOW`, `0600`) and `sn-verify` proof summaries.
+* **`692e01a9`:** `SHARBH_CORE_WIT_CONTRACT`, `effect_to_wit_bindings`, `E_SN_SECRET_WIT_EXPORT` (`SN-INV-01`), `worker.rs` `graph_summary`, `sn-lsp.graphSummary`, and `sn-bridge` `ProofBundleRef`.
 
 ---
 
