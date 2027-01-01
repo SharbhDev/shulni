@@ -30,15 +30,20 @@ pub const SECRET_CANARY_PREFIXES: &[&str] = &[
 
 /// Returns `true` for invisible, BiDi, variation-selector, filler, or tag scalars.
 #[must_use]
-pub fn is_disallowed_invisible(ch: char) -> bool {
+pub const fn is_disallowed_invisible(ch: char) -> bool {
     matches!(
         ch,
         '\u{00AD}'
             | '\u{034F}'
+            | '\u{0600}'..='\u{0605}'
             | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
             | '\u{115F}'..='\u{1160}'
             | '\u{17B4}'..='\u{17B5}'
-            | '\u{180E}'
+            | '\u{180B}'..='\u{180E}'
             | '\u{200B}'..='\u{200F}'
             | '\u{2028}'..='\u{202F}'
             | '\u{2060}'..='\u{206F}'
@@ -47,6 +52,8 @@ pub fn is_disallowed_invisible(ch: char) -> bool {
             | '\u{FEFF}'
             | '\u{FFA0}'
             | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
             | '\u{E0000}'..='\u{E01EF}'
     )
 }

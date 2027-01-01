@@ -290,23 +290,8 @@ const fn is_disallowed_control(ch: char, in_line_comment: bool) -> bool {
     if matches!(ch, '\u{000B}' | '\u{000C}') {
         return !in_line_comment;
     }
-    matches!(
-        ch,
-        '\u{0000}'..='\u{0008}'
-            | '\u{000E}'..='\u{001F}'
-            | '\u{007F}'..='\u{009F}'
-            | '\u{00AD}'
-            | '\u{034F}'
-            | '\u{061C}'
-            | '\u{180E}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{2028}'..='\u{202F}'
-            | '\u{2060}'..='\u{206F}'
-            | '\u{FE00}'..='\u{FE0F}'
-            | '\u{FEFF}'
-            | '\u{E0000}'..='\u{E007F}'
-            | '\u{E0100}'..='\u{E01EF}'
-    )
+    matches!(ch, '\u{0000}'..='\u{0008}' | '\u{000E}'..='\u{001F}' | '\u{007F}'..='\u{009F}')
+        || crate::scrub::is_disallowed_invisible(ch)
 }
 
 fn parse_wgsl(file: &str, source: &str) -> Result<Module, ShaderError> {

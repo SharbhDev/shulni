@@ -940,3 +940,22 @@ fn cli_hardening_rejects_non_utf8_duplicates_signed_timeout_and_scrubs_stderr() 
         "leaked secret in JSON diagnostic: {parse_err:?}"
     );
 }
+
+#[test]
+fn canonical_invisible_scalars_fail_with_bidi_code() {
+    for ch in ['\u{3164}', '\u{0600}', '\u{180B}', '\u{1BCA0}'] {
+        assert!(
+            sn_shader::scrub::is_disallowed_invisible(ch),
+            "expected disallowed invisible scalar U+{:04X}",
+            ch as u32
+        );
+        let src = format!(
+            "@fragment fn fs_main() -> @location(0) vec4<f32> {{ // {ch}\n return vec4<f32>(0.0); }}"
+        );
+        let err =
+            sn_shader::verify::verify_source("invisible.wgsl", &src, ProfileTier::Layer0BgV1, 250)
+                .err()
+                .unwrap_or_else(|| panic!("expected E_FX_BIDI for U+{:04X}", ch as u32));
+        assert_eq!(err.diagnostic.code, DiagnosticCode::Bidi);
+    }
+}

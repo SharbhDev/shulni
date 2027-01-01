@@ -38,10 +38,10 @@ impl NagaEmitter {
     ) -> Result<Vec<u8>, ShaderError> {
         check_deadline(file, deadline, timeout_ms)?;
         let bytes = match target {
-            ShaderTarget::Wgsl => emit_wgsl(module, info)?,
-            ShaderTarget::Msl => emit_msl(module, info)?,
-            ShaderTarget::HlslSm5 => emit_hlsl(module, info)?,
-            ShaderTarget::Spirv => emit_spirv(module, info)?,
+            ShaderTarget::Wgsl => emit_wgsl(file, module, info)?,
+            ShaderTarget::Msl => emit_msl(file, module, info)?,
+            ShaderTarget::HlslSm5 => emit_hlsl(file, module, info)?,
+            ShaderTarget::Spirv => emit_spirv(file, module, info)?,
         };
         check_deadline(file, deadline, timeout_ms)?;
         enforce_payload_cap(file, &bytes)?;
@@ -91,15 +91,20 @@ fn enforce_payload_cap(file: &str, bytes: &[u8]) -> Result<(), ShaderError> {
 }
 
 fn emit_wgsl(
+    file: &str,
     module: &naga::Module,
     info: &naga::valid::ModuleInfo,
 ) -> Result<Vec<u8>, ShaderError> {
     let text = naga::back::wgsl::write_string(module, info, naga::back::wgsl::WriterFlags::empty())
-        .map_err(|err| ShaderError::emit("<module>", format!("wgsl emit failed: {err}")))?;
+        .map_err(|err| ShaderError::emit(file, format!("wgsl emit failed: {err}")))?;
     Ok(text.into_bytes())
 }
 
-fn emit_msl(module: &naga::Module, info: &naga::valid::ModuleInfo) -> Result<Vec<u8>, ShaderError> {
+fn emit_msl(
+    file: &str,
+    module: &naga::Module,
+    info: &naga::valid::ModuleInfo,
+) -> Result<Vec<u8>, ShaderError> {
     let mut binding_map = naga::back::msl::BindingMap::new();
     let mut next_buf: u8 = 0;
     let mut next_tex: u8 = 0;
@@ -114,7 +119,7 @@ fn emit_msl(module: &naga::Module, info: &naga::valid::ModuleInfo) -> Result<Vec
                 let slot = next_buf;
                 next_buf = next_buf
                     .checked_add(1)
-                    .ok_or_else(|| ShaderError::emit("<module>", "msl buffer slot overflow"))?;
+                    .ok_or_else(|| ShaderError::emit(file, "msl buffer slot overflow"))?;
                 naga::back::msl::BindTarget {
                     buffer: Some(slot),
                     ..Default::default()
@@ -123,9 +128,9 @@ fn emit_msl(module: &naga::Module, info: &naga::valid::ModuleInfo) -> Result<Vec
             naga::AddressSpace::Handle => match module.types[gv.ty].inner {
                 naga::TypeInner::Image { .. } => {
                     let slot = next_tex;
-                    next_tex = next_tex.checked_add(1).ok_or_else(|| {
-                        ShaderError::emit("<module>", "msl texture slot overflow")
-                    })?;
+                    next_tex = next_tex
+                        .checked_add(1)
+                        .ok_or_else(|| ShaderError::emit(file, "msl texture slot overflow"))?;
                     naga::back::msl::BindTarget {
                         texture: Some(slot),
                         ..Default::default()
@@ -133,9 +138,9 @@ fn emit_msl(module: &naga::Module, info: &naga::valid::ModuleInfo) -> Result<Vec
                 }
                 naga::TypeInner::Sampler { .. } => {
                     let slot = next_samp;
-                    next_samp = next_samp.checked_add(1).ok_or_else(|| {
-                        ShaderError::emit("<module>", "msl sampler slot overflow")
-                    })?;
+                    next_samp = next_samp
+                        .checked_add(1)
+                        .ok_or_else(|| ShaderError::emit(file, "msl sampler slot overflow"))?;
                     naga::back::msl::BindTarget {
                         sampler: Some(naga::back::msl::BindSamplerTarget::Resource(slot)),
                         ..Default::default()
@@ -170,11 +175,12 @@ fn emit_msl(module: &naga::Module, info: &naga::valid::ModuleInfo) -> Result<Vec
     let pipeline_options = naga::back::msl::PipelineOptions::default();
     let (text, _translation_info) =
         naga::back::msl::write_string(module, info, &options, &pipeline_options)
-            .map_err(|err| ShaderError::emit("<module>", format!("msl emit failed: {err}")))?;
+            .map_err(|err| ShaderError::emit(file, format!("msl emit failed: {err}")))?;
     Ok(text.into_bytes())
 }
 
 fn emit_hlsl(
+    file: &str,
     module: &naga::Module,
     info: &naga::valid::ModuleInfo,
 ) -> Result<Vec<u8>, ShaderError> {
@@ -184,7 +190,7 @@ fn emit_hlsl(
             continue;
         };
         let space = u8::try_from(rb.group)
-            .map_err(|_| ShaderError::emit("<module>", "hlsl register space overflow"))?;
+            .map_err(|_| ShaderError::emit(file, "hlsl register space overflow"))?;
         binding_map.insert(
             rb,
             naga::back::hlsl::BindTarget {
@@ -211,11 +217,12 @@ fn emit_hlsl(
     let mut writer = naga::back::hlsl::Writer::new(&mut text, &options, &pipeline_options);
     writer
         .write(module, info, None)
-        .map_err(|err| ShaderError::emit("<module>", format!("hlsl emit failed: {err}")))?;
+        .map_err(|err| ShaderError::emit(file, format!("hlsl emit failed: {err}")))?;
     Ok(text.into_bytes())
 }
 
 fn emit_spirv(
+    file: &str,
     module: &naga::Module,
     info: &naga::valid::ModuleInfo,
 ) -> Result<Vec<u8>, ShaderError> {
@@ -247,7 +254,7 @@ fn emit_spirv(
         ..Default::default()
     };
     let words = naga::back::spv::write_vec(module, info, &options, None)
-        .map_err(|err| ShaderError::emit("<module>", format!("spirv emit failed: {err}")))?;
+        .map_err(|err| ShaderError::emit(file, format!("spirv emit failed: {err}")))?;
     let mut bytes = Vec::with_capacity(words.len().saturating_mul(4));
     for word in words {
         bytes.extend_from_slice(&word.to_le_bytes());
