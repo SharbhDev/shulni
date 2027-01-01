@@ -186,20 +186,33 @@ fn validate_path_flag(flag: &str, val: &str) -> Result<PathBuf, String> {
     Ok(PathBuf::from(val))
 }
 
+fn sanitize_err_token(raw: &str) -> String {
+    crate::scrub_terminal_text(raw, 64, false)
+        .chars()
+        .map(|c| if matches!(c, '\n' | '\t') { ' ' } else { c })
+        .collect()
+}
+
 fn parse_unsigned_usize(flag: &str, val: &str) -> Result<usize, String> {
     if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!("Invalid {flag} value '{val}'."));
+        return Err(format!(
+            "Invalid {flag} value '{}'.",
+            sanitize_err_token(val)
+        ));
     }
     val.parse::<usize>()
-        .map_err(|_| format!("Invalid {flag} value '{val}'."))
+        .map_err(|_| format!("Invalid {flag} value '{}'.", sanitize_err_token(val)))
 }
 
 fn parse_unsigned_u64(flag: &str, val: &str) -> Result<u64, String> {
     if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!("Invalid {flag} value '{val}'."));
+        return Err(format!(
+            "Invalid {flag} value '{}'.",
+            sanitize_err_token(val)
+        ));
     }
     val.parse::<u64>()
-        .map_err(|_| format!("Invalid {flag} value '{val}'."))
+        .map_err(|_| format!("Invalid {flag} value '{}'.", sanitize_err_token(val)))
 }
 
 pub fn parse_args(args: &[String]) -> Result<VerifyArgs, String> {
@@ -1609,6 +1622,24 @@ mod tests {
         let long_bin = format!("/{}", "b".repeat(MAX_VERIFY_PATH_BYTES));
         assert!(validate_env_bin_path(OsStr::new(&long_bin), "SRX_SN_BIN").is_err());
         assert!(validate_env_bin_path(OsStr::new("-bad"), "SRX_SN_BIN").is_err());
+        let usize_err = super::parse_unsigned_usize("--count", "\x1b[31mSRX-SECRET:u123")
+            .err()
+            .unwrap_or_default();
+        assert!(
+            usize_err.contains("[REDACTED:K-INV-12]")
+                && !usize_err.contains("u123")
+                && !usize_err.contains('\x1b'),
+            "parse_unsigned_usize leaked secret: {usize_err:?}"
+        );
+        let u64_err = super::parse_unsigned_u64("--rlimit", "\x1b[31mghp_u456")
+            .err()
+            .unwrap_or_default();
+        assert!(
+            u64_err.contains("[REDACTED:K-INV-12]")
+                && !u64_err.contains("u456")
+                && !u64_err.contains('\x1b'),
+            "parse_unsigned_u64 leaked secret: {u64_err:?}"
+        );
 
         #[cfg(unix)]
         {

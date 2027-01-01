@@ -231,6 +231,13 @@ fn validate_path_arg(raw: &str, flag: &str) -> Result<PathBuf, String> {
     resolve_abs(Path::new(raw))
 }
 
+fn sanitize_err_token(raw: &str) -> String {
+    crate::scrub_terminal_text(raw, 64, false)
+        .chars()
+        .map(|c| if matches!(c, '\n' | '\t') { ' ' } else { c })
+        .collect()
+}
+
 fn validate_version(version: &str) -> Result<(), String> {
     if version.is_empty()
         || version.len() > 64
@@ -240,7 +247,10 @@ fn validate_version(version: &str) -> Result<(), String> {
             .chars()
             .any(|c| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+')))
     {
-        return Err(format!("Invalid release version '{version}'."));
+        return Err(format!(
+            "Invalid release version '{}'.",
+            sanitize_err_token(version)
+        ));
     }
     Ok(())
 }
@@ -254,7 +264,10 @@ fn validate_triple(triple: &str) -> Result<(), String> {
             .chars()
             .any(|c| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
     {
-        return Err(format!("Invalid target triple '{triple}'."));
+        return Err(format!(
+            "Invalid target triple '{}'.",
+            sanitize_err_token(triple)
+        ));
     }
     Ok(())
 }
@@ -1949,6 +1962,24 @@ mod tests {
         for bad in ["-flag.tar.gz", "a\u{202E}b.zip", "nul.tar.gz", "CON"] {
             assert!(!is_safe_artifact_filename(bad), "name={bad:?}");
         }
+        let ver_err = validate_version("\x1b[31mSRX-SECRET:verleak999")
+            .err()
+            .unwrap_or_default();
+        assert!(
+            ver_err.contains("[REDACTED:K-INV-12]")
+                && !ver_err.contains("verleak999")
+                && !ver_err.contains('\x1b'),
+            "validate_version leaked secret: {ver_err:?}"
+        );
+        let triple_err = validate_triple("\x1b[31mghp_tripleleak888")
+            .err()
+            .unwrap_or_default();
+        assert!(
+            triple_err.contains("[REDACTED:K-INV-12]")
+                && !triple_err.contains("tripleleak888")
+                && !triple_err.contains('\x1b'),
+            "validate_triple leaked secret: {triple_err:?}"
+        );
 
         let sbom = render_cyclonedx_1_6_sbom("0.1.0\"bad\n", &BTreeMap::new());
         assert!(!sbom.contains("0.1.0\"bad"));

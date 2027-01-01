@@ -44,6 +44,13 @@ fn sanitize_terminal_text(raw: &str) -> String {
 }
 
 fn sanitize_err_token(raw: &str) -> String {
+    let scrubbed = sn_xtask::scrub_terminal_text(raw, 64, false);
+    if scrubbed.contains("[REDACTED:K-INV-12]") {
+        return scrubbed
+            .chars()
+            .map(|c| if matches!(c, '\n' | '\t') { ' ' } else { c })
+            .collect();
+    }
     const MAX_CHARS: usize = 64;
     let mut out = String::new();
     for (count, ch) in raw.chars().enumerate() {
@@ -789,5 +796,32 @@ mod tests {
         let trunc = super::sanitize_terminal_text(&long_utf8);
         assert!(trunc.ends_with(" ... [truncated]"));
         assert!(trunc.len() <= super::MAX_STDERR_SANITIZE_BYTES + " ... [truncated]".len());
+    }
+
+    #[test]
+    fn parse_cli_args_scrubs_secrets_and_escapes_in_error_tokens() {
+        let cmd_err = parse_cli_args(&s(&["unknown-\x1b[31mSRX-SECRET:leak999"]))
+            .err()
+            .unwrap_or_default();
+        assert!(
+            cmd_err.contains("[REDACTED:K-INV-12]")
+                && !cmd_err.contains("leak999")
+                && !cmd_err.contains('\x1b'),
+            "unknown command leaked secret or escape: {cmd_err:?}"
+        );
+
+        let min_os_err = parse_cli_args(&s(&[
+            "gates",
+            "check-bootstrap-receipts",
+            "target/receipts",
+            "--min-os",
+            "ghp_secret123",
+        ]))
+        .err()
+        .unwrap_or_default();
+        assert!(
+            min_os_err.contains("[REDACTED:K-INV-12]") && !min_os_err.contains("ghp_secret123"),
+            "--min-os error leaked secret: {min_os_err:?}"
+        );
     }
 }
