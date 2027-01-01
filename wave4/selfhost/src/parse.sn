@@ -935,6 +935,28 @@ fn err_of(r: Result<U32, U32>) -> U32 {
     }
 }
 
+fn commit_struct_lit(t: &TokBuf, a: &mut AstBuf, node: U32, base: U32, cnt: U32, sl_ftok: &[U32; 256], sl_fex: &[U32; 256]) -> U32 {
+    if a.si_count + cnt > INIT_CAP {
+        return ERR_PARSE_CAP
+    }
+    let st = a.si_count
+    let j: U32 = 0
+    while j < cnt {
+        let slot: U32 = base + j & 255
+        let fp: U32 = sl_ftok[slot] % TOK_CAP
+        let dst: U32 = (st + j) % INIT_CAP
+        a.si_name_st[dst] = t.starts[fp]
+        a.si_name_ln[dst] = t.lens[fp]
+        a.si_name_h[dst] = t.hashes[fp]
+        a.si_expr[dst] = sl_fex[slot]
+        j += 1
+    }
+    a.si_count = st + cnt
+    a.ex_lhs[node % EXPR_CAP] = st
+    a.ex_argc[node % EXPR_CAP] = cnt
+    0
+}
+
 fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
     let val_stk: [U32; 32] = [0; 32]
     let vsp: U32 = 0
@@ -945,12 +967,13 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
     let call_args: [U32; 96] = [0; 96]
     let csp: U32 = 0
     let slsp: U32 = 0
-    let sl_node: U32 = 0
-    let sl_st: U32 = 0
-    let sl_cnt: U32 = 0
-    let sl_cur_st: U32 = 0
-    let sl_cur_ln: U32 = 0
-    let sl_cur_h: U64 = 0
+    let sl_node: [U32; 4] = [0; 4]
+    let sl_base: [U32; 4] = [0; 4]
+    let sl_cnt: [U32; 4] = [0; 4]
+    let sl_cur_tok: [U32; 4] = [0; 4]
+    let sl_ftok: [U32; 256] = [0; 256]
+    let sl_fex: [U32; 256] = [0; 256]
+    let sl_fsp: U32 = 0
     let asp: U32 = 0
     let arr_cnt: [U32; 4] = [0; 4]
     let arr_elems: [U32; 256] = [0; 256]
@@ -1209,23 +1232,22 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                     continue
                 }
                 if peek(t, a) == TK_LBRACE && peek_at(t, a.pos + 1) == TK_IDENT && peek_at(t, a.pos + 2) == TK_COLON {
-                    if slsp >= 1 || osp >= 32 {
+                    if slsp >= 4 || osp >= 32 {
                         return Err(ERR_PARSE_CAP)
                     }
                     let sr = push_expr(a, EX_STRUCT_LIT, 0, a.si_count, 0, nst, nln, nh, 0, 0)
                     if is_err_u32(sr) {
                         return sr
                     }
-                    sl_node = unwrap_u32(sr)
-                    sl_st = a.si_count
-                    sl_cnt = 0
+                    let sidx: U32 = slsp & 3
+                    sl_node[sidx] = unwrap_u32(sr)
+                    sl_base[sidx] = sl_fsp
+                    sl_cnt[sidx] = 0
                     a.pos += 1
                     let fp = a.pos
-                    sl_cur_st = t.starts[fp]
-                    sl_cur_ln = t.lens[fp]
-                    sl_cur_h = t.hashes[fp]
+                    sl_cur_tok[sidx] = fp
                     a.pos = fp + 2
-                    slsp = 1
+                    slsp += 1
                     op_stk[osp] = OP_STRUCT
                     osp += 1
                     expect_primary = true
@@ -2172,29 +2194,33 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                 continue
             }
             if op_stk[osp - 1] == OP_STRUCT {
-                if slsp == 0 || a.si_count >= INIT_CAP {
+                if slsp == 0 || sl_fsp >= 256 {
                     return Err(ERR_PARSE_CAP)
                 }
+                let sidx: U32 = slsp - 1 & 3
                 let ev = val_stk[vsp - 1]
                 vsp -= 1
-                let ii = a.si_count
-                a.si_name_st[ii] = sl_cur_st
-                a.si_name_ln[ii] = sl_cur_ln
-                a.si_name_h[ii] = sl_cur_h
-                a.si_expr[ii] = ev
-                a.si_count = ii + 1
-                sl_cnt += 1
+                sl_ftok[sl_fsp & 255] = sl_cur_tok[sidx]
+                sl_fex[sl_fsp & 255] = ev
+                sl_fsp += 1
+                sl_cnt[sidx] += 1
                 a.pos += 1
                 if peek(t, a) == TK_RBRACE {
                     a.pos += 1
                     osp -= 1
-                    slsp = 0
-                    a.ex_lhs[sl_node] = sl_st
-                    a.ex_argc[sl_node] = sl_cnt
+                    slsp -= 1
+                    let fnode: U32 = sl_node[sidx]
+                    let fbase: U32 = sl_base[sidx]
+                    let fcnt: U32 = sl_cnt[sidx]
+                    let cerr: U32 = commit_struct_lit(t, a, fnode, fbase, fcnt, &sl_ftok, &sl_fex)
+                    sl_fsp = fbase
+                    if cerr != 0 {
+                        return Err(cerr)
+                    }
                     if vsp >= 32 {
                         return Err(ERR_PARSE_CAP)
                     }
-                    val_stk[vsp] = sl_node
+                    val_stk[vsp] = fnode
                     vsp += 1
                     expect_primary = false
                     continue
@@ -2203,9 +2229,7 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                     return Err(ERR_PARSE_SYNTAX)
                 }
                 let fp = a.pos
-                sl_cur_st = t.starts[fp]
-                sl_cur_ln = t.lens[fp]
-                sl_cur_h = t.hashes[fp]
+                sl_cur_tok[sidx] = fp
                 a.pos = fp + 2
                 expect_primary = true
                 continue
@@ -2426,27 +2450,31 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
             if op_stk[osp - 1] != OP_STRUCT {
                 return Err(ERR_PARSE_SYNTAX)
             }
-            if a.si_count >= INIT_CAP {
+            if slsp == 0 || sl_fsp >= 256 {
                 return Err(ERR_PARSE_CAP)
             }
+            let sidx: U32 = slsp - 1 & 3
             osp -= 1
             a.pos += 1
             let ev = val_stk[vsp - 1]
             vsp -= 1
-            let ii = a.si_count
-            a.si_name_st[ii] = sl_cur_st
-            a.si_name_ln[ii] = sl_cur_ln
-            a.si_name_h[ii] = sl_cur_h
-            a.si_expr[ii] = ev
-            a.si_count = ii + 1
-            sl_cnt += 1
-            slsp = 0
-            a.ex_lhs[sl_node] = sl_st
-            a.ex_argc[sl_node] = sl_cnt
+            sl_ftok[sl_fsp & 255] = sl_cur_tok[sidx]
+            sl_fex[sl_fsp & 255] = ev
+            sl_fsp += 1
+            sl_cnt[sidx] += 1
+            slsp -= 1
+            let fnode: U32 = sl_node[sidx]
+            let fbase: U32 = sl_base[sidx]
+            let fcnt: U32 = sl_cnt[sidx]
+            let cerr: U32 = commit_struct_lit(t, a, fnode, fbase, fcnt, &sl_ftok, &sl_fex)
+            sl_fsp = fbase
+            if cerr != 0 {
+                return Err(cerr)
+            }
             if vsp >= 32 {
                 return Err(ERR_PARSE_CAP)
             }
-            val_stk[vsp] = sl_node
+            val_stk[vsp] = fnode
             vsp += 1
             expect_primary = false
             continue

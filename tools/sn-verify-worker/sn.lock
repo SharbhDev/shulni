@@ -60,5 +60,5 @@ imports = []
 [[module]]
 name = "stage2_core::parse"
 path = "stage2_core/src/parse.sn"
-sha256 = "444cdd5fbb39a25aac237978bf73b25a074b86c523c330aff5876e34d6afbaa2"
+sha256 = "6de4ca8fef0d53a483565d476539db22fd26f4eacf3f56a9739689f00b9c3f38"
 imports = ["stage2_core::lex"]

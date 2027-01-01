@@ -4310,7 +4310,7 @@ fn selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1() -> Resu
             ("p_gn", "U32", "0"),
         ],
         64,
-        1024,
+        2048,
     )?;
     scale_ast_group(
         &mut host_parse,
@@ -8789,26 +8789,20 @@ pub struct Node {
     next: Handle<Node>,
 }
 pub fn run_topo() -> U32 ! {} {
-    let c = Cell { v: 10 }
-    let p = Pair { a: 3, b: 4 }
-    let s0 = Slot::Cell(c)
-    let s1 = Slot::Pair(p)
-    let h = Holder { slot: s0, slots: [s0, s1], tail: 7 }
+    let s0 = Slot::Cell(Cell { v: 10 })
+    let s1 = Slot::Pair(Pair { a: 3, b: 4 })
+    let h = Holder { slot: Slot::Cell(Cell { v: 10 }), slots: [Slot::Cell(Cell { v: 10 }), Slot::Pair(Pair { a: 3, b: 4 })], tail: 7 }
     h.slot.set(42)
     let g1: U32 = h.slot.get()
     h.slots[1].set(25)
     let gs: U32 = h.slots[1].get()
     let h2 = Holder { slot: s1, slots: [s1, s0], tail: 9 }
     let g2: U32 = h2.slot.get()
-    let inner = Inner { x: 1, y: 2, z: 3 }
-    let inner2 = Inner { x: 4, y: 5, z: 6 }
-    let outer = Outer { inner: inner, arr: [inner, inner2], tag: 11 }
+    let outer = Outer { inner: Inner { x: 1, y: 2, z: 3 }, arr: [Inner { x: 1, y: 2, z: 3 }, Inner { x: 4, y: 5, z: 6 }], tag: 11 }
     let idx: U32 = 1
     let el = outer.arr[1]
     let o_sum: U32 = outer.inner.x + outer.arr[1].z + outer.arr[idx].x + el.y + outer.tag
-    let pm_big = PrivMsg::Big(inner)
-    let pm_sm = PrivMsg::Small(19)
-    let env = Envelope { msg: pm_big, msgs: [pm_big, pm_sm], tail: 5 }
+    let env = Envelope { msg: PrivMsg::Big(Inner { x: 1, y: 2, z: 3 }), msgs: [PrivMsg::Big(Inner { x: 1, y: 2, z: 3 }), PrivMsg::Small(19)], tail: 5 }
     let e_sum: U32 = match env.msg {
         PrivMsg::Small(v) => v,
         PrivMsg::Big(b) => b.x + b.y + b.z,
@@ -8907,6 +8901,53 @@ int main(void) {
             !neg_r.status.success() && neg_err.contains("rc=28 ovf=0"),
             "expected `rc=28 ovf=0` for neg_arr_field_no_idx, got status={:?} stderr={neg_err}",
             neg_r.status.code()
+        );
+        let n4_sn = out_dir.join("nested4_struct_lit.sn");
+        let n4_c = out_dir.join("nested4_struct_lit.c");
+        let n4_harness = out_dir.join("nested4_struct_lit_harness.c");
+        let n4_bin = out_dir.join(if is_msvc {
+            "nested4_struct_lit_bin.exe"
+        } else {
+            "nested4_struct_lit_bin"
+        });
+        fs::write(
+            &n4_sn,
+            "struct D { v: U32, }\nstruct C { d: D, }\nstruct B { c: C, }\nstruct A { b: B, }\npub fn nested4() -> U32 ! {} { let a = A { b: B { c: C { d: D { v: 42 } } } }\na.b.c.d.v }\n",
+        )
+        .map_err(|e| e.to_string())?;
+        let n4_r = Command::new(&host_bin)
+            .arg(&n4_sn)
+            .arg(&n4_c)
+            .output()
+            .map_err(|e| format!("run host stage2 on nested4_struct_lit: {e}"))?;
+        assert!(
+            n4_r.status.success(),
+            "self-compile nested4_struct_lit failed ({:?}): {}",
+            n4_r.status.code(),
+            String::from_utf8_lossy(&n4_r.stderr)
+        );
+        fs::write(
+            &n4_harness,
+            "#include <stdint.h>\nuint32_t sn_nested4(void);\nint main(void) { return sn_nested4() == 42U ? 0 : 1; }\n",
+        )
+        .map_err(|e| e.to_string())?;
+        compile_c11(
+            &cc,
+            is_msvc,
+            &out_dir,
+            &out_dir,
+            &["nested4_struct_lit.c", "nested4_struct_lit_harness.c"],
+            &n4_bin,
+            true,
+        )?;
+        let n4_run = Command::new(&n4_bin)
+            .output()
+            .map_err(|e| format!("run nested4_struct_lit: {e}"))?;
+        assert!(
+            n4_run.status.success(),
+            "nested4_struct_lit runtime failed ({:?}): {}",
+            n4_run.status.code(),
+            String::from_utf8_lossy(&n4_run.stderr)
         );
     }
 
