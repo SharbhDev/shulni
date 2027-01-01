@@ -71,3 +71,30 @@ fn pure_module_emits_zero_imports_and_secret_export_fails_sn_inv_01() -> Result<
     );
     Ok(())
 }
+
+#[test]
+fn multi_effect_extern_emits_all_declared_wit_imports() -> Result<(), String> {
+    let src = concat!(
+        "extern fn io_tick(fd: U32) -> U64 ! {Io, Timer}\n",
+        "pub fn step(fd: U32) -> U64 ! {Io, Timer} { io_tick(fd) }\n",
+    );
+    let ir = check_source("multi_effect.sn", src).map_err(|e| format!("{e:?}"))?;
+    let art = emit_wasm(&ir, "multi_effect").map_err(|e| format!("{e:?}"))?;
+    assert!(
+        art.wit_source.contains("import wasi:io/streams@0.3.0;"),
+        "expected wasi:io/streams@0.3.0 import, got:\n{}",
+        art.wit_source
+    );
+    assert!(
+        art.wit_source
+            .contains("import wasi:clocks/monotonic-clock@0.3.0;"),
+        "expected wasi:clocks/monotonic-clock@0.3.0 import, got:\n{}",
+        art.wit_source
+    );
+
+    let pure_src = "pub fn pure_add(a: U64, b: U64) -> U64 ! {} { a + b }\n";
+    let pure_ir = check_source("pure_multi.sn", pure_src).map_err(|e| format!("{e:?}"))?;
+    let pure_art = emit_wasm(&pure_ir, "pure_multi").map_err(|e| format!("{e:?}"))?;
+    assert!(!pure_art.wit_source.contains("import "));
+    Ok(())
+}

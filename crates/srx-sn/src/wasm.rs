@@ -2089,10 +2089,22 @@ fn render_wit(
 
     let mut grouped_imports: BTreeMap<&'static str, Vec<&ExternIr>> = BTreeMap::new();
     for ex in &module.externs {
-        grouped_imports
-            .entry(wit_namespace_for_effects(ex.effects))
-            .or_default()
-            .push(ex);
+        let mut emitted = false;
+        for binding in effect_to_wit_bindings(ex.effects) {
+            if let Some(ns) = binding.wit_interface {
+                let entry = grouped_imports.entry(ns).or_default();
+                if !entry.iter().any(|e| e.name == ex.name) {
+                    entry.push(ex);
+                }
+                emitted = true;
+            }
+        }
+        if !emitted {
+            let entry = grouped_imports.entry("srx:env/host@0.3.0").or_default();
+            if !entry.iter().any(|e| e.name == ex.name) {
+                entry.push(ex);
+            }
+        }
     }
 
     let _ = writeln!(out, "world {pkg} {{");

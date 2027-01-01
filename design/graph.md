@@ -4,8 +4,8 @@
 * **Version:** `0.0.1`
 * **Status:** Implemented (`ADR-0013`, commits `73c329c1`, `141c8978`, `692e01a9`)
 * **Date:** `2027-01-01`
-* **Standard:** ASD-STE100 Issue 9 (Simplified Technical English)
-* **References:** [Design Index](./README.md) | [Shulni Architecture](./shulni.md) | [Roadmap](./roadmap.md) | [Assurance](./assurance.md) | [Contracts Verify](./rfc-contracts-verify.md) | [Seam Contracts](./rfc-seam-contracts.md) | [ADR-0002: Memory Model](../adr/0002-memory-model.md) | [ADR-0003: Effects](../adr/0003-effects-dispatch.md) | [ADR-0004: Wasm Backend](../adr/0004-wasm-backend.md) | [ADR-0005: Authority](../adr/0005-trinity-authority.md) | [ADR-0006: Air-Gap](../adr/0006-airgap-proximity.md) | [Language Spec](../specs/sn.md) | [Wasm Spec](../specs/wasm.md) | [Memory Spec](../specs/memory.md) | [ABI Spec](../specs/abi.md) | [Core Principles](../principles/README.md) | [Workspace Rules](../AGENTS.md) | [Sharbh HAVO Umbrella](https://github.com/Tantrh/sharbh/blob/main/design/havo.md)
+* **Standard:** ASD-STE100 Issue 9
+* **References:** [Design Index](./README.md) | [Shulni Architecture](./shulni.md) | [Roadmap](./roadmap.md) | [Assurance](./assurance.md) | [Contracts Verify](./rfc-contracts-verify.md) | [Seam Contracts](./rfc-seam-contracts.md) | [ADR-0002: Memory Model](../adr/0002-memory-model.md) | [ADR-0003: Effects](../adr/0003-effects-dispatch.md) | [ADR-0004: Wasm Backend](../adr/0004-wasm-backend.md) | [ADR-0005: Authority](../adr/0005-trinity-authority.md) | [ADR-0006: Air-Gap](../adr/0006-airgap-proximity.md) | [ADR-0013: Semantic Graph](../adr/0013-graph.md) | [Language Spec](../specs/sn.md) | [Wasm Spec](../specs/wasm.md) | [Memory Spec](../specs/memory.md) | [ABI Spec](../specs/abi.md) | [Core Principles](../principles/README.md) | [Workspace Rules](../AGENTS.md) | [Sharbh HAVO Umbrella](https://github.com/Tantrh/sharbh/blob/main/design/havo.md)
 
 ---
 
@@ -14,63 +14,66 @@
 | Term | Definition |
 | :--- | :--- |
 | `Backend Tier 2` | Pure-Rust, zero-dependency `wasm32` and `WASI 0.3` emitter inside [wasm.rs](../crates/srx-sn/src/wasm.rs) (`sn-emit-wasm`). |
-| `content store` | Immutable `BLAKE3`-addressed store holding typed semantic graph nodes, proofs, and `.srx-depot/` bundles. |
-| `edit-CAS` | Compare-And-Swap function patching sidecar in [cas.rs](../crates/srx-sn/src/cas.rs) using locked `K <= 4` byte spans. |
-| `Effect-to-WIT Mapping` | Deterministic table converting Shulni single-shot effect rows into capability-scoped `WASI 0.3` WIT imports. |
-| `Gate G10` | Adoption gate requiring `10,000` differential fuzz programs, `G2` parity, and `WASI 0.3` escape tests. |
-| `Generated View` | Byte-deterministic `.sn` source file or Git diff projected from canonical `content store` graph nodes. |
-| `Proof-Carrying Artifact` | Compiled `.sn` or `.wasm` bundle paired with `Check Tier 0` checks, optional `cvc5` witnesses, and `SN-ASSURE-01..06` receipts. |
-| `Semantic Graph Node` | Typed content-addressed node holding canonical IR, effect row, contract digests, and proof links. |
+| `content store` | Immutable `BLAKE3`-addressed store that holds semantic graph nodes, proofs, and `.srx-depot/` bundles. |
+| `edit-CAS` | Compare-And-Swap sidecar in [cas.rs](../crates/srx-sn/src/cas.rs) that patches up to `K <= 4` coupled functions (`MAX_BATCH_FUNCTIONS = 4`). |
+| `Effect-to-WIT Mapping` | Deterministic table that converts single-shot effect rows into capability-scoped `WASI 0.3` WIT imports. |
+| `Gate G10` | Adoption gate that checks `10,000` differential fuzz programs between `Backend Tier 1` C11 and `Backend Tier 2` Wasm. |
+| `Generated View` | Byte-deterministic `.sn` source file or Git diff projected from canonical `content store` nodes. |
+| `Proof-Carrying Artifact` | Compiled `.sn` or `.wasm` bundle with `Check Tier 0` checks, optional `cvc5` witnesses, and `SN-ASSURE-01..06` receipts. |
+| `Semantic Graph Node` | Typed content-addressed node that holds canonical IR, effect row, contract digests, and proof links. |
 
 ---
 
 ## Overview
 
-`RFC-H4` specifies three post-`G10` Track B capabilities owned by `Tantrh/shulni` inside the **Sharbh Vyuha** roadmap ([Sharbh HAVO Umbrella](https://github.com/Tantrh/sharbh/blob/main/design/havo.md)):
+`RFC-H4` specifies three post-`G10` Track B capabilities that `Tantrh/shulni` owns inside the **Sharbh Vyuha** roadmap ([Sharbh HAVO Umbrella](https://github.com/Tantrh/sharbh/blob/main/design/havo.md)):
 
-1. **Primary content-addressed semantic graph (`#9`):** Store code, contracts, proofs, and decisions as immutable `BLAKE3` nodes inside the `content store`, while generating deterministic `.sn` and Git views for existing tools.
-2. **Proof-carrying `.sn` artifacts (`#10`):** Ship deterministic `Check Tier 0` checks, optional async `cvc5` witnesses, and `SN-ASSURE-01..06` receipts alongside compiled outputs so reviewers inspect intent and invariants.
-3. **`Backend Tier 2` `WASI 0.3` emission (`#6`):** Compile pure and effect-typed Shulni modules into capability-sealed `WASI 0.3` components (`sharbh:core@2.0.0`) with zero ambient host imports.
+1. **Content-addressed semantic graph (`#9`):** Store code, contracts, proofs, and decisions as immutable `BLAKE3` nodes in `.srx-depot/graph-v1.shard`. Generate deterministic `.sn` and Git views for current tools.
+2. **Proof-carrying `.sn` artifacts (`#10`):** Ship deterministic `Check Tier 0` checks, optional asynchronous `cvc5` witnesses, and `SN-ASSURE-01..06` receipts beside compiled outputs. Reviewers inspect intent and invariants first.
+3. **`Backend Tier 2` `WASI 0.3` emission (`#6`):** Compile pure and effect-typed Shulni modules to capability-scoped `WASI 0.3` WIT contracts (`sharbh:core@2.0.0`). Pure modules emit zero host imports.
 
-All three capabilities remain gated behind **`Gate G10`** (`10,000` differential fuzz programs + `G2` parity + `WASI 0.3` escape suite) and `Sharbh` `ADR-0007`, `ADR-0009`, and `ADR-0040`. `Tantrh/sharbh` keeps zero Cargo dependencies on `shulni` and invokes Shulni strictly out-of-process.
+Track A enablement in `Tantrh/sharbh` remains behind **`Gate G10`**, [Sharbh ADR-0007](https://github.com/Tantrh/sharbh/blob/main/adr/0007-sandbox.md), [Sharbh ADR-0009](https://github.com/Tantrh/sharbh/blob/main/adr/0009-shulini.md), and [Sharbh ADR-0040](https://github.com/Tantrh/sharbh/blob/main/adr/0040-convergence.md). `Tantrh/sharbh` keeps zero Cargo dependencies on `shulni` and invokes Shulni out-of-process.
 
 ---
 
 ## The Problem
 
-Text files and unverified binaries create three long-term limits for agentic engineering:
+Text files and unverified binaries create three limits for agentic engineering:
 
-1. **Text-first fragility:** Agents mutate whitespace and formatting instead of typed semantic meaning, causing noisy diffs and accidental conflicts.
+1. **Text-first fragility:** Agents mutate whitespace and format tokens instead of typed semantic meaning. That causes noisy diffs and avoidable conflicts.
 2. **Manual diff review:** Reviewers read raw implementation lines because artifacts lack machine-checkable proof certificates.
-3. **Ambient host authority:** Traditional sandboxes hope a runtime policy stops leaks instead of sealing permissions directly inside component imports.
+3. **Ambient host authority:** Runtime-policy sandboxes check permissions during execution instead of declaring them in component imports.
 
-`RFC-H4` solves these limits while keeping full compatibility with `.sn` files, Git workflows, `edit-CAS` patching, and `Backend Tier 1` / `Backend Tier 2` safety invariants.
+`RFC-H4` addresses these limits and is designed to preserve compatibility with `.sn` files, Git workflows, `edit-CAS`, and `Backend Tier 1` / `Backend Tier 2` invariants.
 
 ---
 
 ## Goals
 
 * Represent modules, functions, contracts, and proof receipts as canonical `BLAKE3` nodes inside the `content store`.
-* Project byte-deterministic `.sn` and Git views via `srx-sn graph export` and verify round-trip identity with `srx-sn graph import --check`.
+* Project byte-deterministic `.sn` and Git views with `srx-sn graph export`.
+* Verify round-trip identity with `srx-sn graph import --check`.
 * Preserve compatibility with `edit-CAS` ([cas.rs](../crates/srx-sn/src/cas.rs)) and zero-float `srx-sn repo-map` ([repomap.rs](../crates/srx-sn/src/repomap.rs)).
-* Emit `ProofCertificateV1` bundles combining `Check Tier 0` deterministic checks (`SN-P05`), optional async `cvc5` witnesses, and `SN-ASSURE-01..06` receipts inside `.srx-depot/`.
-* Map Shulni single-shot effect rows directly to `WASI 0.3` WIT imports inside pure-Rust `Backend Tier 2` ([wasm.rs](../crates/srx-sn/src/wasm.rs)) with zero external crates and zero `WasmGC`.
-* Keep `3-Stratum Memory Model`, zero effect recursion (`G11`), zero locks across yield (`G12`), zero proc-macros, affine `Secret<T>` opacity (`SN-INV-01`), and `@crypto_leaf` C11 exclusion intact.
+* Emit `ProofCertificateV1` bundles inside `.srx-depot/proofs/` that combine `Check Tier 0` (`SN-P05`), optional `cvc5` witnesses, and `SN-ASSURE-01..06` receipts.
+* Map single-shot effect rows to `WASI 0.3` WIT imports in `Backend Tier 2` ([wasm.rs](../crates/srx-sn/src/wasm.rs)) with zero external crates and zero `WasmGC`.
+* Emit every declared interface in `render_wit` for multi-effect `extern fn` declarations such as `! {Io, Timer}`.
+* Keep the `3-Stratum Memory Model`, `G11` zero recursion, `G12` zero locks across yield, `SN-INV-01`, and `@crypto_leaf` exclusion intact.
 
 ## Non-Goals
 
-* Enabling `WASI 0.3` inside `Tantrh/sharbh` Track A before `Gate G10` passes.
-* Removing `.sn` files or Git interoperability for human editors and external tools.
-* Adding `WasmGC`, `LLVM`, or floating-point arithmetic (`SN-P04`) inside `Backend Tier 2` or `repomap.rs`.
-* Running `cvc5` SMT solving on the synchronous `Check Tier 0` hot path.
-* Compiling `@crypto_leaf`, `subtle`, `zeroize`, `HostOsSlab`, or `McuStaticVault` code through `Backend Tier 1` ISO C11.
-* Adding reverse Cargo edges from `Tantrh/sharbh` into `Tantrh/shulni`.
+* Do not enable `WASI 0.3` inside `Tantrh/sharbh` Track A before `Gate G10` passes.
+* Do not remove `.sn` files or Git interoperability for human editors and external tools.
+* Do not add `WasmGC` or `LLVM` inside `Backend Tier 2`.
+* Do not add floating-point arithmetic (`SN-P04`) inside `repomap.rs` or compiler determinism paths. Guest `f32`/`f64` values remain valid in `Backend Tier 2`.
+* Do not run `cvc5` SMT queries on the synchronous `Check Tier 0` hot path.
+* Do not compile `@crypto_leaf`, `subtle`, `zeroize`, `HostOsSlab`, or `McuStaticVault` code through `Backend Tier 1` ISO C11 or `Backend Tier 2` (`DIAG_WASM_NO_CRYPTO`).
+* Do not add reverse Cargo edges from `Tantrh/sharbh` into `Tantrh/shulni`.
 
 ## Open Questions (Resolved in `ADR-0013`)
 
-* **`OQ-H4-1` (Resolved — Graph storage backend):** Store the standalone index as a flat sorted canonical shard at `.srx-depot/graph-v1.shard` (`SRX-GRAPH-V1`, `O_NOFOLLOW`, atomic `0600` write, zero external database).
+* **`OQ-H4-1` (Resolved — Graph storage backend):** Store the index as a flat sorted shard at `.srx-depot/graph-v1.shard` (`SRX-GRAPH-V1`, `O_NOFOLLOW`, atomic `0600` write, zero external database).
 * **`OQ-H4-2` (Resolved — WIT stability):** Freeze `SHARBH_CORE_WIT_CONTRACT = "sharbh:core@2.0.0"` (`PROOF_WIT_CONTRACT_V2` in `sn-bridge`) with scoped `@0.3.0` WIT bindings.
-* **`OQ-H4-3` (Resolved — Git view granularity):** Preserve each `Module` node `source_path` directory layout on `srx-sn graph export --format git`, falling back to `<module>.sn`.
+* **`OQ-H4-3` (Resolved — Git view granularity):** Preserve each `Module` node `source_path` layout on `srx-sn graph export --format git`. Fall back to `<module>.sn`.
 
 ### Delivery Status
 
@@ -86,27 +89,27 @@ All three Track B capabilities landed on `Tantrh/shulni` `main` under [ADR-0013]
 
 ### CUJ 1: Semantic Graph Mutation With Deterministic Views
 
-* **Given:** A Shulni project indexed inside the `BLAKE3` `content store`.
+* **Given:** A Shulni project indexed inside `.srx-depot/graph-v1.shard`.
 * **When:** An agent submits a typed node edit and runs `srx-sn graph export --format sn|git`.
-* **Then:** Sharbh writes byte-deterministic `.sn` files and Git diffs matching `srx-sn graph import --check`, while `edit-CAS` sidecars (`K <= 4` byte spans) and integer-ranked `srx-sn repo-map` stay valid.
+* **Then:** `srx-sn` writes byte-deterministic `.sn` files and Git diffs that match `srx-sn graph import --check`. Both `edit-CAS` sidecars (`K <= 4` coupled functions) and integer-ranked `srx-sn repo-map` stay valid.
 
 ### CUJ 2: Intent Review via Proof-Carrying Artifacts
 
-* **Given:** A Shulni module carrying contracts and effect annotations.
-* **When:** `srx-sn` and `sn-verify` build a `.srx-depot/` bundle.
-* **Then:** The bundle carries a `ProofCertificateV1` pairing `Check Tier 0` deterministic checks (`SN-P05`), optional async `cvc5` witnesses, and `SN-ASSURE-01..06` receipts so reviewers check intent and invariants before reading diffs.
+* **Given:** A Shulni module with contracts and effect annotations.
+* **When:** `srx-sn` and `sn-verify` build a `.srx-depot/proofs/` bundle.
+* **Then:** The bundle carries a `ProofCertificateV1` with `Check Tier 0` checks (`SN-P05`), optional `cvc5` witnesses, and `SN-ASSURE-01..06` receipts. Reviewers check intent and invariants before they read diffs.
 
 ### CUJ 3: Capability-Sealed `WASI 0.3` Component Emission
 
-* **Given:** `Gate G10` is green (`10,000` differential fuzz programs passed).
+* **Given:** `Gate G10` passes (`10,000` differential fuzz programs pass).
 * **When:** `Backend Tier 2` compiles a pure `! {}` module or an effect-typed `! {Io, Timer}` module.
-* **Then:** Pure modules emit zero host imports, effect-typed modules emit only declared WIT capability imports, and any `Secret<T>` leak across an untrusted export fails compilation (`SN-INV-01`).
+* **Then:** Pure modules emit zero host imports. Multi-effect `extern fn` declarations emit every declared WIT capability import. Any `Secret<T>` leak across an untrusted export fails compilation with `E_SN_SECRET_WIT_EXPORT` (`SN-INV-01`).
 
 ### CUJ 4: Out-of-Process `Tantrh/sharbh` `Interop`
 
 * **Given:** `Tantrh/sharbh` queries a Shulni project or loads a compiled `.wasm` artifact.
-* **When:** Sharbh invokes `srx-sn --stdio`, `sn-lsp`, or its isolated `srx-wasm` worker.
-* **Then:** All exchanges use `K-INV-12`-scrubbed JSONL, `LSP 3.18`, or verified `.wasm` bytes with zero `Cargo.toml` dependency between repositories.
+* **When:** Sharbh invokes `srx-sn worker --stdio`, `sn-lsp`, `sn-bridge`, or its isolated `srx-wasm` worker.
+* **Then:** Exchanges use framed JSONL with `K-INV-12` error scrubbing, `LSP 3.17` (`sn-lsp.graphSummary`), or verified `.wasm` bytes with zero `Cargo.toml` edge between repositories.
 
 ---
 
@@ -114,64 +117,76 @@ All three Track B capabilities landed on `Tantrh/shulni` `main` under [ADR-0013]
 
 ```mermaid
 flowchart LR
-    subgraph SH["Tantrh/shulni (Track B, Post-G10)"]
+    subgraph SH["Tantrh/shulni (Track B, ADR-0013)"]
         IR["srx-sn::ir (Typed SSA + Effects)"]
+        GR["srx-sn::graph (SRX-GRAPH-V1 + blake3.rs)"]
         ECAS["srx-sn::cas (edit-CAS Sidecars)"]
         MAP["srx-sn::repomap (Zero-Float Index)"]
-        DEP["srx-sn::depot (.srx-depot Content Store)"]
+        DEP["srx-sn::depot (.srx-depot content store)"]
         WSM["srx-sn::wasm (Backend Tier 2, WASI 0.3)"]
-        VER["sn-verify (Check Tier 0 + Async cvc5)"]
-        LSP["sn-lsp and sn-bridge (Interop)"]
+        VER["sn-verify (Attested SARIF + Async cvc5)"]
+        WRK["srx-sn worker --stdio"]
+        LSP["sn-lsp (LSP 3.17)"]
+        BRG["sn-bridge (ProofBundleRef)"]
     end
     VIEW["Generated Views (.sn Files + Git Diffs)"]
     SRX["Tantrh/sharbh (Out-of-Process Interop, Zero Cargo Edge)"]
-    IR --> DEP
+    IR --> GR
+    GR --> DEP
+    IR --> ECAS
+    IR --> MAP
     IR --> VER
     VER --> DEP
     IR --> WSM
-    ECAS --> DEP
-    MAP --> DEP
     DEP --> VIEW
+    VIEW -. "srx-sn graph import --check" .-> GR
+    DEP --> WRK
     DEP --> LSP
-    WSM -. "Sealed .wasm Component" .-> SRX
-    LSP -. "stdio JSONL / LSP 3.18" .-> SRX
+    DEP --> BRG
+    WSM -. "MVP .wasm + .wit" .-> SRX
+    WRK -. "stdio JSONL (graph_summary)" .-> SRX
+    LSP -. "LSP 3.17 (sn-lsp.graphSummary)" .-> SRX
+    BRG -. "SRX_ABI_VERSION" .-> SRX
 ```
 
 ### 1. Content-Addressed Semantic Graph and Generated Views
 
-Reuse `crates/srx-sn/src/ir.rs`, `cas.rs`, `repomap.rs`, and `depot.rs` (`ADR-0006`). Store immutable nodes inside the `BLAKE3` `content store`:
+Reuse `crates/srx-sn/src/ir.rs`, `cas.rs`, `repomap.rs`, `depot.rs` (`ADR-0006`), `blake3.rs`, and `graph.rs`. Store immutable nodes inside `.srx-depot/graph-v1.shard`:
 
 * **`GraphNodeV1` fields:** `node_blake3`, `kind` (`Module | Fn | Type | Contract | Proof | Decision`), `ir_bytes`, `effect_row`, `contract_digests`, `proof_receipt_blake3`, and `parent_nodes`.
-* **Round-trip projection:** `srx-sn graph export --format sn|git` renders byte-deterministic `.sn` source files and Git diffs from canonical nodes. `srx-sn graph import --check` rejects any manual drift or invisible Unicode control characters (`SN-ASSURE-01`).
-* **Zero-float ranking:** Keep `repomap.rs` integer-only (`SN-P04`) and preserve `edit-CAS` `K <= 4` byte-span patching (`cas.rs`).
+* **Round-trip projection:** `srx-sn graph export --format sn|git` writes byte-deterministic `.sn` files and Git diffs from canonical nodes. `srx-sn graph import --check` rejects manual drift and invisible Unicode control characters (`SN-ASSURE-01`).
+* **Zero-float ranking:** Keep `repomap.rs` integer-only (`SN-P04`). Keep `edit-CAS` at `K <= 4` coupled functions (`MAX_BATCH_FUNCTIONS = 4` in `cas.rs`).
 
 ### 2. Proof-Carrying `.sn` Artifacts
 
-Extend `crates/sn-verify` and `crates/srx-sn/src/depot.rs` to package `ProofCertificateV1` alongside every compiled artifact:
+Use `crates/sn-verify` and `crates/srx-sn/src/depot.rs` to package `ProofCertificateV1` canonical TOML bundles inside `.srx-depot/proofs/` (`O_NOFOLLOW`, `0600`):
 
-* **`Check Tier 0` (mandatory, synchronous, zero SMT):** Type checking, 3-Stratum ownership checks (`ADR-0002`), single-shot effect-row closure (`ADR-0003`), `G11` zero recursion, `G12` zero locks across yield, and bounds checks (`SN-P05`).
-* **Optional async `cvc5` witness:** Attached out-of-band per [rfc-contracts-verify.md](./rfc-contracts-verify.md) without delaying `Check Tier 0`.
-* **Assurance receipts:** Bundle `SN-ASSURE-01..06` verification digests inside `.srx-depot/` with `K-INV-12` secret scrubbing.
+* **`Check Tier 0` (mandatory, synchronous, zero SMT in `srx-sn check`):** Type checks, 3-Stratum ownership checks (`ADR-0002`), single-shot effect-row closure (`ADR-0003`), `G11` zero recursion, `G12` zero locks across yield, and bounds checks (`SN-P05`).
+* **Optional asynchronous `cvc5` witness:** Attached out-of-band by `crates/sn-verify/src/cvc5.rs` (`DEFAULT_RLIMIT`, `DEFAULT_TIMEOUT_MS`) so `Check Tier 0` does not wait.
+* **Assurance receipts:** `SN-ASSURE-01..06` verification digests live in `.srx-depot/proofs/` alongside `AttestedSarifBundle` (`SHARBH_SARIF_PREDICATE_V1`).
+* **`K-INV-12` boundary:** `inspect::scrub_secret_text` scrubs secrets and host paths in diagnostic stderr text and `--stdio` error fields. Structured `GraphNodeV1` and `ProofCertificateV1` digest fields remain intact.
 
-### 3. `Backend Tier 2` `WASI 0.3` Component Emission (`ADR-0004`)
+### 3. `Backend Tier 2` `WASI 0.3` Emission (`ADR-0004`, `ADR-0013`)
 
-Extend `crates/srx-sn/src/wasm.rs` strictly after `Gate G10` passes. Keep `#![forbid(unsafe_code)]`, zero external crates, and zero `WasmGC`. Coexist cleanly alongside linear-memory `srx_eval_v1` MVP modules.
+`crates/srx-sn/src/wasm.rs` preserves `#![forbid(unsafe_code)]`, zero external crates, and zero `WasmGC`. It emits linear-memory core MVP `.wasm` modules and sidecar `.wit` files stamped with `// sharbh-core: sharbh:core@2.0.0`. `render_wit` iterates `effect_to_wit_bindings(ex.effects)` and emits every declared WIT interface for multi-effect `extern fn` rows. Core MVP `.wasm` binary `(module, field)` imports retain `wit_namespace_for_effects` for compatibility with `wasm_g10.rs` and `wasm_blood_wit.rs`.
 
 | Shulni Effect Row | `WASI 0.3` / WIT Import Surface | Security Rule |
 | :--- | :--- | :--- |
 | `! {}` (pure) | Zero host or WASI imports | Safe for sealed deterministic evaluation (`srx_eval_v1` parity). |
-| `! {Io}` | `wasi:io` / `sharbh:core@2.0.0` scoped handle | Zero ambient filesystem or network authority. |
-| `! {Timer}` | `wasi:clocks` scoped monotonic/wall handle | Deterministic replay stubbing allowed. |
-| `! {Task}` | Explicit single-shot cooperative yield frame | Zero effect recursion (`G11`), zero locks across yield (`G12`). |
-| `! {Alloc}` | Bounded arena/linear-memory allocator | Zero hidden GC, zero `WasmGC`. |
-| `! {BlockFfi}` | Host-explicit capability import | Requires signed host capability grant. |
-| `! {PqcKem, PqcSign, Entropy}` | Routed capability host handle only | Excluded from `Backend Tier 1` ISO C11; affine `Secret<T>` cannot cross untrusted export (`SN-INV-01`). |
+| `! {Alloc}` | None (bounded linear-memory arena) | Zero hidden GC, zero `WasmGC`. |
+| `! {Io}` | `wasi:io/streams@0.3.0` | Zero ambient filesystem or network authority. |
+| `! {Timer}` | `wasi:clocks/monotonic-clock@0.3.0` | Deterministic replay stubs are permitted. |
+| `! {Task}` | `wasi:cli/environment@0.3.0` | Single-shot cooperative yield frame; `G11` zero recursion, `G12` zero locks across yield. |
+| `! {BlockFfi}` | `srx:block-ffi/host@0.3.0` | Signed host capability grant required. |
+| `! {PqcKem}` | `srx:pqc-kem/ops@0.3.0` | Routed PQC KEM handle; excluded from `Backend Tier 1` C11 and `Backend Tier 2` crypto leaves (`SN-INV-01`). |
+| `! {PqcSign}` | `srx:pqc-sign/ops@0.3.0` | Routed PQC Sign handle; excluded from `Backend Tier 1` C11 and `Backend Tier 2` crypto leaves (`SN-INV-01`). |
+| `! {Entropy}` | `wasi:random/random@0.3.0` | Scoped host entropy handle. |
 
 ### 4. Out-of-Process `Tantrh/sharbh` `Interop` Contract
 
-* Maintain strict `ADR-0009` isolation: zero `Cargo.toml` path or git edges from `Tantrh/sharbh` to `Tantrh/shulni`.
-* Expose graph queries, proof inspection, and `edit-CAS` diffs through `srx-sn --stdio` (`K-INV-12` scrubbed JSONL) and `crates/sn-lsp` (`LSP 3.18`).
-* Route `FoundationBridge` ABI calls through `crates/sn-bridge` pinned to `SRX_ABI_VERSION`.
+* Maintain strict [Sharbh ADR-0009](https://github.com/Tantrh/sharbh/blob/main/adr/0009-shulini.md) isolation (distinct from Shulni `ADR-0009: Oracle Retirement`): zero `Cargo.toml` path or git edges from `Tantrh/sharbh` to `Tantrh/shulni`.
+* Expose graph summaries and proof inspection through `srx-sn worker --stdio` (`graph_summary`, `K-INV-12` scrubbed error fields) and `crates/sn-lsp` (`LSP 3.17`, `sn-lsp.graphSummary`).
+* Route `FoundationBridge` ABI calls and `ProofBundleRef` through `crates/sn-bridge` that pins to `SRX_ABI_VERSION` and `PROOF_WIT_CONTRACT_V2`.
 
 ---
 
@@ -179,27 +194,27 @@ Extend `crates/srx-sn/src/wasm.rs` strictly after `Gate G10` passes. Keep `#![fo
 
 ### Alternative A: Drop `.sn` Files and Git Support Immediately
 
-* **Pros:** Pure single-representation semantic database.
-* **Cons:** Breaks standard editors, code-review tools, CI pipelines, and contributor onboarding.
-* **Reason for Rejection:** Rejected by author: keep `.sn` files and Git diffs as byte-deterministic generated views with round-trip checks.
+* **Pros:** Single-representation semantic database.
+* **Cons:** Breaks standard editors, code-review tools, CI pipelines, and contributor setup.
+* **Decision (`ADR-0013`):** Keep `.sn` files and Git diffs as byte-deterministic generated views with round-trip verification (`srx-sn graph import --check`).
 
-### Alternative B: Enable `WASI 0.3` Before `Gate G10` or Link `shulni` Into `sharbh` Track A
+### Alternative B: Link `shulni` Directly Into `sharbh` Track A
 
-* **Pros:** Faster access to WIT components inside Sharbh.
-* **Cons:** Violates `Sharbh` `ADR-0007`, `ADR-0009`, and `ADR-0040`, and couples Track A stability to an unproven backend.
-* **Reason for Rejection:** Rejected by author: wait for `Gate G10` and keep strictly out-of-process `Interop`.
+* **Pros:** In-process access to Shulni graph and WIT types inside Sharbh.
+* **Cons:** Violates [Sharbh ADR-0007](https://github.com/Tantrh/sharbh/blob/main/adr/0007-sandbox.md), [Sharbh ADR-0009](https://github.com/Tantrh/sharbh/blob/main/adr/0009-shulini.md), and [Sharbh ADR-0040](https://github.com/Tantrh/sharbh/blob/main/adr/0040-convergence.md).
+* **Decision (`ADR-0009` / `ADR-0013`):** Keep Track A and Track B strictly out-of-process over `srx-sn worker --stdio`, `LSP 3.17`, `sn-bridge`, and `.wasm` artifacts.
 
 ### Alternative C: Adopt `WasmGC` or Embed `LLVM` in `Backend Tier 2`
 
 * **Pros:** Reuses external optimizer passes and garbage-collected layouts.
-* **Cons:** Violates zero-GC 3-Stratum memory guarantees (`ADR-0002`), bloats compiler footprint, and drops zero-dependency purity.
-* **Reason for Rejection:** Rejected by author: stay pure-Rust linear-memory and WIT emission with zero external crates.
+* **Cons:** Violates zero-GC 3-Stratum memory guarantees (`ADR-0002`), increases binary size and memory use, and drops zero external crate dependencies.
+* **Decision (`ADR-0004`):** Retain pure-Rust linear-memory `.wasm` and sidecar `.wit` emission with zero external crates.
 
 ### Alternative D: Run `cvc5` SMT Checks Synchronously on `Check Tier 0`
 
 * **Pros:** Full SMT proof on every edit.
-* **Cons:** Introduces unpredictable solver timeouts on the hot edit loop (`SN-P05`).
-* **Reason for Rejection:** Rejected by author: keep `Check Tier 0` deterministic and zero-SMT; attach `cvc5` witnesses asynchronously.
+* **Cons:** Introduces unpredictable solver timeouts on the synchronous edit path (`SN-P05`).
+* **Decision (`ADR-0013`):** Keep `Check Tier 0` deterministic and zero-SMT; attach `cvc5` witnesses asynchronously via `sn-verify`.
 
 ---
 
@@ -207,26 +222,26 @@ Extend `crates/srx-sn/src/wasm.rs` strictly after `Gate G10` passes. Keep `#![fo
 
 ### 1. SWOT Analysis
 
-* **Strengths:** Existing `cas.rs`, `repomap.rs`, `wasm.rs`, `depot.rs`, and `SN-ASSURE-01..06` supply strong building blocks with zero external crates.
-* **Weaknesses:** Requires `Gate G10` (`10,000` differential fuzz tests) and `G2` parity before activating `WASI 0.3`.
-* **Opportunities:** Unifies semantic editing, proof-carrying review, and capability-sealed execution under one algebraic effect system.
-* **Threats:** Round-trip drift between generated `.sn` views and `content store` nodes, or subtle `WASI 0.3` ABI churn.
+* **Strengths:** Implemented `cas.rs`, `repomap.rs`, `wasm.rs`, `depot.rs`, `blake3.rs`, `graph.rs`, and `SN-ASSURE-01..06` use zero external crates.
+* **Weaknesses:** Track A activation in `Tantrh/sharbh` still requires `Gate G10` sign-off and `Gate G2` parity evidence.
+* **Opportunities:** Unifies semantic editing, proof-carrying review, and capability-scoped execution under one algebraic effect system.
+* **Threats:** Round-trip drift between generated `.sn` views and `content store` nodes, or breaking `WASI 0.3` ABI churn.
 
 ### 2. STRIDE Threat Model
 
 | Threat | Surface | Mitigation |
 | :--- | :--- | :--- |
 | **Spoofing** | Forged graph node or proof bundle in `.srx-depot/`. | `BLAKE3` content addressing plus signed receipts. |
-| **Tampering** | BiDi or hidden edit alters generated `.sn` view. | `SN-ASSURE-01` reject plus `graph import --check`. |
+| **Tampering** | BiDi or hidden edit alters generated `.sn` view. | `SN-ASSURE-01` reject plus `srx-sn graph import --check`. |
 | **Repudiation** | Unrecorded proof downgrade or effect widening. | Immutable `ProofCertificateV1` and `parent_nodes` chain. |
-| **Disclosure** | `Secret<T>` leaks across WIT export or JSONL log. | Affine `SN-INV-01` compile block plus `K-INV-12` scrub. |
+| **Disclosure** | `Secret<T>` leaks across WIT export or JSONL log. | `E_SN_SECRET_WIT_EXPORT` (`SN-INV-01`) plus `K-INV-12` error scrub. |
 | **DoS** | SMT hang or unbounded effect recursion. | Zero-SMT `Check Tier 0`, `G11` zero recursion, bounded `edit-CAS`. |
 | **EoP** | Pure module acquires ambient I/O or crypto access. | Effect-to-WIT table grants zero imports to `! {}`. |
 
 ### 3. Competitive Positioning and TCO
 
-* **Differentiation:** Most systems rely on runtime sandboxes over untyped files. Shulni compiles declared single-shot effects directly into sealed WIT imports and `ProofCertificateV1` artifacts.
-* **TCO impact:** Zero `LLVM` dependency and zero-SMT `Check Tier 0` keep CI build times and host RAM small.
+* **Differentiation:** Runtime-policy sandboxes check untyped files during execution. Shulni compiles declared single-shot effects into scoped WIT imports and `ProofCertificateV1` artifacts.
+* **TCO impact:** Zero `LLVM` dependency and zero-SMT `Check Tier 0` remove LLVM build overhead and synchronous SMT latency.
 
 ### 4. Jobs-to-be-Done, Personas, and Switching Costs
 
@@ -238,13 +253,14 @@ Extend `crates/srx-sn/src/wasm.rs` strictly after `Gate G10` passes. Keep `#![fo
 
 | Failure Mode | Severity | Mitigation |
 | :--- | :--- | :--- |
-| Non-deterministic `.sn` view export | High | Canonical sorted traversal + `graph import --check` round-trip test. |
-| `WASI 0.3` emitter diverges from `Backend Tier 1` C11 | Critical | `Gate G10` requires `10,000` differential fuzz programs before enablement. |
-| `Secret<T>` crosses WIT boundary | Critical | Compile-time `SN-INV-01` affine opacity check plus negative escape test. |
+| Non-deterministic `.sn` view export | High | Canonical sorted traversal plus `srx-sn graph import --check` round-trip test. |
+| Multi-effect `extern fn` drops secondary WIT import | High | `render_wit` iterates `effect_to_wit_bindings` plus `multi_effect_extern_emits_all_declared_wit_imports` test. |
+| `WASI 0.3` emitter diverges from `Backend Tier 1` C11 | Critical | `Gate G10` checks `10,000` differential fuzz programs (`wasm_g10.rs`). |
+| `Secret<T>` crosses WIT boundary | Critical | Compile-time `E_SN_SECRET_WIT_EXPORT` (`SN-INV-01`) plus negative escape test. |
 
 ### 6. Go-to-Market (GTM) Strategy
 
-* Keep `RFC-H4` behind `Gate G10` as a Track B milestone (`Shulni v0.3.0+` / `Sharbh v0.4.0+`). Ship out-of-process `.wasm` and proof-bundle consumption into `Sharbh` after `G10`, `G2`, and `WASI 0.3` escape tests pass.
+* `RFC-H4` is implemented on Track B (`Tantrh/shulni`, `ADR-0013`). Track A out-of-process `.wasm` and proof-bundle consumption in `Tantrh/sharbh` unlocks after `Gate G10` and `Gate G2` pass (`Shulni v0.3.0+` / `Sharbh v0.4.0+`).
 
 ---
 
@@ -252,31 +268,32 @@ Extend `crates/srx-sn/src/wasm.rs` strictly after `Gate G10` passes. Keep `#![fo
 
 | Paper | Relation | Grounding in This RFC |
 | :--- | :--- | :--- |
-| [`2111.00169v2`](https://arxiv.org/abs/2111.00169v2) | `threat` | *Trojan Source* grounds invisible BiDi and Tag rejection during `graph import --check`. |
-| [`2510.19207v2`](https://arxiv.org/abs/2510.19207v2) | `adopt` | *DataFilter* supports strict isolation of untrusted inputs and `Secret<T>` WIT boundaries. |
-| [`10.1145/3649835`](https://doi.org/10.1145/3649835) | `adopt` | *Cedar* informs default-deny capability checks on host-facing WIT imports. |
-| [`2612.24169v1`](https://arxiv.org/abs/2612.24169v1) | `validate` | `PL-Bench` backs zero-SMT `Check Tier 0` verification with optional async `cvc5`. |
-| [`2612.22547v1`](https://arxiv.org/abs/2612.22547v1) | `threat` | Unsandboxed plugin risks motivate host-confined `--stdio` and sealed `WASI 0.3` imports. |
+| [`2111.00169v2`](https://arxiv.org/abs/2111.00169v2) | `threat` | *Trojan Source* grounds invisible BiDi and Unicode Tag rejection during `srx-sn graph import --check`. |
+| [`2510.19207v2`](https://arxiv.org/abs/2510.19207v2) | `adopt` | *DataFilter* supports isolation of untrusted inputs and `Secret<T>` WIT boundaries. |
+| [`10.1145/3649835`](https://doi.org/10.1145/3649835) | `adopt` | *Cedar* informs default-deny capability checks on host WIT imports. |
+| [`2612.24169v1`](https://arxiv.org/abs/2612.24169v1) | `validate` | `PL-Bench` backs zero-SMT `Check Tier 0` verification with optional asynchronous `cvc5`. |
+| [`2612.22547v1`](https://arxiv.org/abs/2612.22547v1) | `threat` | Unsandboxed plugin risks motivate host-confined `srx-sn worker --stdio` and scoped `WASI 0.3` imports. |
 | [`10.1145/351240.351266`](https://doi.org/10.1145/351240.351266) | `adopt` | Property-based testing grounds `Gate G10` differential fuzz parity between C11 and Wasm. |
 | [`10.1145/3453483.3454032`](https://doi.org/10.1145/3453483.3454032) | `adopt` | Effect-handler foundations back single-shot algebraic effect lowering (`ADR-0003`). |
-| [`10.4204/EPTCS.153.8`](https://doi.org/10.4204/EPTCS.153.8) | `validate` | Algebraic effect semantics support clean separation of pure `! {}` from host I/O rows. |
+| [`10.4204/EPTCS.153.8`](https://doi.org/10.4204/EPTCS.153.8) | `validate` | Algebraic effect semantics support separation of pure `! {}` from host I/O rows. |
 
 ---
 
 ## Detailed Implementation Plan
 
-### Target Files to Create or Modify (`Tantrh/shulni` Only)
+### Implemented Files (`Tantrh/shulni` `ADR-0013`)
 
-1. `crates/srx-sn/src/graph.rs` (`Create`), `ir.rs` (`Modify`), `main.rs` (`Modify`): `GraphNodeV1`, `content store` indexing, `srx-sn graph export --format sn|git`, and `srx-sn graph import --check`.
-2. `crates/srx-sn/src/cas.rs` (`Modify`) and `repomap.rs` (`Modify`): Preserve `K <= 4` `edit-CAS` patching and integer-only `repo-map` references over exported nodes.
-3. `crates/srx-sn/src/depot.rs` (`Modify`) and `crates/sn-verify/src/` (`Modify`): Package `ProofCertificateV1` (`Check Tier 0` + optional async `cvc5` + `SN-ASSURE-01..06`).
-4. `crates/srx-sn/src/wasm.rs` (`Modify`): Post-`G10` `Backend Tier 2` `WASI 0.3` component emission and Effect-to-WIT table with `Secret<T>` export deny.
-5. `crates/sn-lsp/src/` and `crates/sn-bridge/src/` (`Modify`): Out-of-process `LSP 3.18`, `--stdio` JSONL (`K-INV-12`), and `SRX_ABI_VERSION` proof-bundle inspection.
-6. `specs/wasm.md` and `specs/sn.md` (`Modify`): Record normative `GraphNodeV1`, `ProofCertificateV1`, and `sharbh:core@2.0.0` WIT signatures after `Gate G10`.
+1. `crates/srx-sn/src/blake3.rs`, `crates/srx-sn/src/graph.rs`, `crates/srx-sn/src/lib.rs`, `crates/srx-sn/src/main.rs`, and `crates/srx-sn/src/catalog.rs` (`73c329c1`): Implemented `GraphNodeV1`, `GraphShardV1` (`SRX-GRAPH-V1`), deterministic `.sn`/Git views, `SN-ASSURE-01` guards, and `srx-sn graph index|export|import --check`.
+2. `crates/srx-sn/src/depot.rs`, `crates/sn-verify/src/lib.rs`, and `crates/sn-verify/src/report.rs` (`141c8978`): Packaged `ProofCertificateV1` TOML bundles in `.srx-depot/proofs/` (`O_NOFOLLOW`, `0600`) with `Check Tier 0` and asynchronous `cvc5` receipts.
+3. `crates/srx-sn/src/wasm.rs` (`692e01a9` + multi-effect `render_wit` fix): Implemented `SHARBH_CORE_WIT_CONTRACT`, `effect_to_wit_bindings`, `E_SN_SECRET_WIT_EXPORT` (`SN-INV-01`), and multi-effect `.wit` import emission.
+4. `crates/srx-sn/src/worker.rs`, `crates/sn-lsp/src/server.rs`, and `crates/sn-bridge/src/schema.rs` (`692e01a9`): Added `worker --stdio` `graph_summary`, `LSP 3.17` `sn-lsp.graphSummary`, and `ProofBundleRef` (`PROOF_WIT_CONTRACT_V2`).
+5. `specs/wasm.md`, `specs/sn.md`, `adr/0013-graph.md`, and `adr/README.md` (`66a7b83a`): Recorded normative `SRX-GRAPH-V1`, `ProofCertificateV1`, and `sharbh:core@2.0.0` contracts.
 
 ### Verification Plan
 
-* Pass `Gate G10` (`10,000` differential fuzz programs comparing `Backend Tier 1` C11 and `Backend Tier 2` Wasm) and `G2` parity.
-* Add round-trip tests verifying `graph export --format sn|git` -> `graph import --check` yields byte-identical nodes and rejects invisible Unicode controls.
-* Add negative compile tests verifying `! {}` emits zero imports and `Secret<T>` cannot cross untrusted WIT exports.
-* Run `cargo xtask docs check`, `cargo xtask gates check`, `cargo xtask plan check`, and verify zero reverse Cargo edges in `Tantrh/sharbh`.
+* Run `cargo test --manifest-path crates/srx-sn/Cargo.toml --test graph_roundtrip --test proof_certificate --test wasm_wasi03_effects --test wasm_g10`.
+* Run `cargo test --manifest-path crates/sn-verify/Cargo.toml --test proof_certificate`.
+* Run `cargo xtask docs check`.
+* Run `cargo xtask gates check`.
+* Run `cargo xtask plan check`.
+* Confirm zero `shulni` entries in `Tantrh/sharbh/Cargo.toml`.
