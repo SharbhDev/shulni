@@ -4302,7 +4302,7 @@ fn selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1() -> Resu
             ("fn_impl_ty_h", "U64", "0"),
         ],
         32,
-        256,
+        512,
     )?;
     scale_ast_group(
         &mut host_parse,
@@ -9379,6 +9379,172 @@ int main(void) {
             !nm5_r.status.success() && nm5_err.contains("rc=11 ovf=0"),
             "expected `rc=11 ovf=0` for neg_nested5_match, got status={:?} stderr={nm5_err}",
             nm5_r.status.code()
+        );
+        let mrt_sn = out_dir.join("match_result_ty.sn");
+        let mrt_c1 = out_dir.join("match_result_ty_1.c");
+        let mrt_c2 = out_dir.join("match_result_ty_2.c");
+        let mrt_harness = out_dir.join("match_result_ty_harness.c");
+        let mrt_bin = out_dir.join(if is_msvc {
+            "match_result_ty_bin.exe"
+        } else {
+            "match_result_ty_bin"
+        });
+        fs::write(
+            &mrt_sn,
+            r#"pub struct Inner {
+    x: U32,
+    y: U32,
+    z: U32,
+}
+pub struct Outer {
+    arr: [Inner; 2],
+}
+enum OuterBox {
+    Hold(Outer),
+    Empty,
+}
+enum PrivMsg {
+    Small(U32),
+    Big(Inner),
+}
+enum OuterMsg {
+    Wrap(PrivMsg),
+    Empty,
+}
+struct Envelope {
+    msg: PrivMsg,
+}
+pub struct Cell {
+    v: U32,
+}
+pub interface Slot {
+    fn get(self: &Self) -> U32 ! {}
+}
+impl Slot for Cell {
+    fn get(self: &Cell) -> U32 ! {} {
+        self.v
+    }
+}
+enum OuterSlot {
+    Hold(Slot),
+    Nil,
+}
+pub fn run_mrt(flag: Bool) -> U32 ! {} {
+    let env = Envelope { msg: PrivMsg::Big(Inner { x: 1, y: 2, z: 3 }) }
+    let inn = match env.msg {
+        PrivMsg::Big(b) => b,
+        PrivMsg::Small(_) => Inner { x: 9, y: 8, z: 7 },
+    }
+    let s1: U32 = inn.x + inn.y + inn.z
+    let s2: U32 = (match env.msg {
+        PrivMsg::Big(b) => b,
+        PrivMsg::Small(_) => Inner { x: 9, y: 8, z: 7 },
+    }).z
+    let outer = Outer { arr: [Inner { x: 1, y: 2, z: 3 }, Inner { x: 4, y: 5, z: 6 }] }
+    let outer2 = Outer { arr: [Inner { x: 7, y: 8, z: 9 }, Inner { x: 10, y: 11, z: 12 }] }
+    let s3: U32 = (match flag {
+        true => outer,
+        false => outer2,
+    }).arr[1].z
+    let om = OuterMsg::Wrap(PrivMsg::Big(Inner { x: 2, y: 3, z: 4 }))
+    let pm = match om {
+        OuterMsg::Wrap(p) => p,
+        OuterMsg::Empty => PrivMsg::Small(0),
+    }
+    let s4: U32 = match pm {
+        PrivMsg::Small(v) => v,
+        PrivMsg::Big(b) => b.x + b.y + b.z,
+    }
+    let s5: U32 = match (match flag {
+        true => PrivMsg::Small(7),
+        false => PrivMsg::Big(Inner { x: 1, y: 2, z: 3 }),
+    }) {
+        PrivMsg::Small(v) => v,
+        PrivMsg::Big(b) => b.x + b.y + b.z,
+    }
+    let os = OuterSlot::Hold(Slot::Cell(Cell { v: 19 }))
+    let sl = match os {
+        OuterSlot::Hold(s) => s,
+        OuterSlot::Nil => Slot::Cell(Cell { v: 0 }),
+    }
+    let s6: U32 = sl.get()
+    let obox = OuterBox::Hold(outer)
+    let s7: U32 = match obox {
+        OuterBox::Hold(o) => o.arr[1].y,
+        OuterBox::Empty => 0,
+    }
+    s1 + s2 + s3 + s4 + s5 + s6 + s7
+}
+"#,
+        )
+        .map_err(|e| e.to_string())?;
+        for out_c in [&mrt_c1, &mrt_c2] {
+            let r = Command::new(&host_bin)
+                .arg(&mrt_sn)
+                .arg(out_c)
+                .output()
+                .map_err(|e| format!("run host stage2 on match_result_ty: {e}"))?;
+            assert!(
+                r.status.success(),
+                "self-compile match_result_ty failed ({:?}): {}",
+                r.status.code(),
+                String::from_utf8_lossy(&r.stderr)
+            );
+        }
+        let mb1 = fs::read(&mrt_c1).map_err(|e| e.to_string())?;
+        let mb2 = fs::read(&mrt_c2).map_err(|e| e.to_string())?;
+        assert_eq!(
+            srx_sn::sha256::sha256_hex(&mb1),
+            srx_sn::sha256::sha256_hex(&mb2),
+            "non-deterministic SHA-256 on match_result_ty"
+        );
+        fs::write(
+            &mrt_harness,
+            r#"
+#include <stdbool.h>
+#include <stdint.h>
+uint32_t sn_run_mrt(bool flag);
+int main(void) {
+    return (sn_run_mrt(true) == 55U && sn_run_mrt(false) == 60U) ? 0 : 1;
+}
+"#,
+        )
+        .map_err(|e| e.to_string())?;
+        compile_c11(
+            &cc,
+            is_msvc,
+            &out_dir,
+            &out_dir,
+            &["match_result_ty_1.c", "match_result_ty_harness.c"],
+            &mrt_bin,
+            true,
+        )?;
+        let mrt_run = Command::new(&mrt_bin)
+            .output()
+            .map_err(|e| format!("run match_result_ty: {e}"))?;
+        let mrt_err = String::from_utf8_lossy(&mrt_run.stderr);
+        assert!(
+            mrt_run.status.success() && !mrt_err.contains("runtime error:"),
+            "match_result_ty runtime failed ({:?}): {mrt_err}",
+            mrt_run.status.code()
+        );
+        let mneg_sn = out_dir.join("neg_match_on_match_non_exhaustive.sn");
+        let mneg_c = out_dir.join("neg_match_on_match_non_exhaustive.c");
+        fs::write(
+            &mneg_sn,
+            "enum PrivMsg { Small(U32), Big(U32) }\npub fn bad(flag: Bool) -> U32 ! {} { match (match flag { true => PrivMsg::Small(1), false => PrivMsg::Small(2) }) { PrivMsg::Small(v) => v } }\n",
+        )
+        .map_err(|e| e.to_string())?;
+        let mneg_r = Command::new(&host_bin)
+            .arg(&mneg_sn)
+            .arg(&mneg_c)
+            .output()
+            .map_err(|e| format!("run host stage2 on neg_match_on_match_non_exhaustive: {e}"))?;
+        let mneg_err = String::from_utf8_lossy(&mneg_r.stderr);
+        assert!(
+            !mneg_r.status.success() && mneg_err.contains("rc=31 ovf=0"),
+            "expected `rc=31 ovf=0` for neg_match_on_match_non_exhaustive, got status={:?} stderr={mneg_err}",
+            mneg_r.status.code()
         );
     }
 

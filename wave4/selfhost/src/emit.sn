@@ -965,19 +965,50 @@ fn emit_find_struct_field(a: &AstBuf, si: U32, ln: U32, h: U64) -> U32 {
     255
 }
 
-fn emit_expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vsty: &[U32; 64], vety: &[U32; 64], vcnt: U32) -> U32 {
+fn emit_replay_struct_chain(a: &AstBuf, init_bsi: U32, fchain: &[U32; 8], init_fsp: U32) -> U32 {
+    let bsi: U32 = init_bsi
+    let fsp: U32 = init_fsp
+    let in_arr: Bool = false
+    while fsp > 0 && bsi != 255 {
+        fsp -= 1
+        let fnid: U32 = fchain[fsp & 7] % EXPR_CAP
+        if fnid >= EXPR_CAP {
+            return 255
+        }
+        if a.ex_kind[fnid] == EX_INDEX {
+            if !in_arr {
+                return 255
+            }
+            in_arr = false
+        } else {
+            if in_arr {
+                return 255
+            }
+            let sfi = emit_find_struct_field(a, bsi, a.ex_name_ln[fnid], a.ex_name_h[fnid])
+            if sfi == 255 {
+                return 255
+            }
+            let gfi: U32 = (a.sd_f_st[bsi % STRUCT_CAP] + sfi) % FIELD_CAP
+            if gfi >= FIELD_CAP {
+                return 255
+            }
+            in_arr = a.sf_arr_len[gfi] > 0
+            bsi = find_struct_idx(a, a.sd_mod[bsi % STRUCT_CAP], a.sf_ty_ln[gfi], a.sf_ty_h[gfi])
+        }
+    }
+    if in_arr {
+        return 255
+    }
+    bsi
+}
+
+fn emit_env_struct_ty(a: &AstBuf, m: U32, ex: U32, env_ln: &[U32; 64], env_h: &[U64; 64], env_sc: &[U32; 64], env_prev: &[U32; 64], cur_env: U32) -> U32 {
+    if cur_env == 0 {
+        return 255
+    }
     let fchain: [U32; 8] = [0; 8]
     let fsp: U32 = 0
     let cur = ex
-    let hops: U32 = 0
-    while hops < 4 {
-        let hi_i: U32 = cur % EXPR_CAP
-        if a.ex_kind[hi_i] != EX_IF {
-            break
-        }
-        cur = a.ex_rhs[hi_i]
-        hops += 1
-    }
     while fsp < 8 {
         let step_i: U32 = cur % EXPR_CAP
         let sk = a.ex_kind[step_i]
@@ -989,11 +1020,79 @@ fn emit_expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 
         cur = a.ex_lhs[step_i]
     }
     let ci: U32 = cur % EXPR_CAP
-    if a.ex_kind[ci] == EX_FIELD || a.ex_kind[ci] == EX_INDEX {
+    if a.ex_kind[ci] != EX_VAR {
+        return 255
+    }
+    let fe: U32 = emit_env_find(env_ln, env_h, env_prev, cur_env, a.ex_name_ln[ci], a.ex_name_h[ci])
+    if fe == 0 || env_sc[fe - 1 & 63] < 65536 {
+        return 255
+    }
+    let bsi: U32 = emit_match_bind_struct_ty(a, m, env_sc[fe - 1 & 63])
+    emit_replay_struct_chain(a, bsi, &fchain, fsp)
+}
+
+fn emit_expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vsty: &[U32; 64], vety: &[U32; 64], vcnt: U32) -> U32 {
+    let fchain: [U32; 8] = [0; 8]
+    let fsp: U32 = 0
+    let cur = ex
+    let bsi: U32 = 255
+    let hops: U32 = 0
+    while hops < 12 {
+        let step_i: U32 = cur % EXPR_CAP
+        let sk = a.ex_kind[step_i]
+        if sk == EX_FIELD || sk == EX_INDEX {
+            if fsp >= 8 {
+                return 255
+            }
+            fchain[fsp & 7] = cur
+            fsp += 1
+            cur = a.ex_lhs[step_i]
+            hops += 1
+            continue
+        }
+        if sk == EX_IF {
+            cur = a.ex_rhs[step_i]
+            hops += 1
+            continue
+        }
+        if sk == EX_MATCH && a.ex_argc[step_i] > 0 {
+            let ai0: U32 = a.ex_rhs[step_i] % MATCH_ARM_CAP
+            let pk0 = a.ma_pat_kind[ai0]
+            let ae0: U32 = a.ma_expr[ai0] % EXPR_CAP
+            if (pk0 == PAT_OK || pk0 == PAT_SOME) && a.ex_kind[ae0] == EX_VAR && a.ma_va_ln[ai0] > 0 && a.ex_name_ln[ae0] == a.ma_va_ln[ai0] && a.ex_name_h[ae0] == a.ma_pat_val[ai0] {
+                let sc: U32 = a.ex_lhs[step_i] % EXPR_CAP
+                if sc < EXPR_CAP {
+                    if a.ex_kind[sc] == EX_VAR {
+                        bsi = emit_var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[sc], a.ex_name_h[sc])
+                    } else {
+                        if a.ex_kind[sc] == EX_CALL {
+                            let cal: U32 = emit_callee_idx(a, m, sc)
+                            if cal != FN_NONE && a.fn_ret_wrap[cal % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[cal % FN_CAP] > 0 {
+                                bsi = emit_fn_ret_struct(a, cal)
+                            }
+                        }
+                    }
+                }
+                break
+            }
+            if pk0 == PAT_ENUM && a.ex_kind[ae0] == EX_VAR && a.ma_bind_ln[ai0] > 0 && a.ex_name_ln[ae0] == a.ma_bind_ln[ai0] && a.ex_name_h[ae0] == a.ma_bind_h[ai0] {
+                bsi = emit_match_bind_struct_ty(a, m, (ai0 + 1) * 65536)
+                break
+            }
+            cur = ae0
+            hops += 1
+            continue
+        }
+        break
+    }
+    let ci: U32 = cur % EXPR_CAP
+    if bsi == 255 && (a.ex_kind[ci] == EX_FIELD || a.ex_kind[ci] == EX_INDEX) {
         return 255
     }
     let k = a.ex_kind[ci]
-    let bsi: U32 = 255
+    if bsi != 255 {
+        k = 255
+    }
     if k == EX_STRUCT_LIT {
         bsi = find_struct_idx(a, m, a.ex_name_ln[ci], a.ex_name_h[ci])
     } else {
@@ -1081,78 +1180,11 @@ fn emit_expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 
                             bsi = emit_fn_ret_struct(a, callee)
                         }
                     }
-                } else {
-                    if k == EX_MATCH && a.ex_argc[ci] > 0 {
-                        let ai0: U32 = a.ex_rhs[ci] % MATCH_ARM_CAP
-                        if ai0 < MATCH_ARM_CAP {
-                            let pk0 = a.ma_pat_kind[ai0]
-                            let ae0: U32 = a.ma_expr[ai0] % EXPR_CAP
-                            if ae0 < EXPR_CAP {
-                                if (pk0 == PAT_OK || pk0 == PAT_SOME) && a.ex_kind[ae0] == EX_VAR && a.ma_va_ln[ai0] > 0 && a.ex_name_ln[ae0] == a.ma_va_ln[ai0] && a.ex_name_h[ae0] == a.ma_pat_val[ai0] {
-                                    let sc: U32 = a.ex_lhs[ci] % EXPR_CAP
-                                    if sc < EXPR_CAP {
-                                        if a.ex_kind[sc] == EX_VAR {
-                                            bsi = emit_var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[sc], a.ex_name_h[sc])
-                                        } else {
-                                            if a.ex_kind[sc] == EX_CALL {
-                                                let cal: U32 = emit_callee_idx(a, m, sc)
-                                                if cal != FN_NONE && a.fn_ret_wrap[cal % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[cal % FN_CAP] > 0 {
-                                                    bsi = emit_fn_ret_struct(a, cal)
-                                                }
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    if a.ex_kind[ae0] == EX_STRUCT_LIT {
-                                        bsi = find_struct_idx(a, m, a.ex_name_ln[ae0], a.ex_name_h[ae0])
-                                    } else {
-                                        if a.ex_kind[ae0] == EX_CALL {
-                                            let cal: U32 = emit_callee_idx(a, m, ae0)
-                                            if cal != FN_NONE && a.fn_ret_wrap[cal % FN_CAP] == WRAP_NONE && a.fn_ret_ty_ln[cal % FN_CAP] > 0 {
-                                                bsi = emit_fn_ret_struct(a, cal)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }
     }
-    let in_arr: Bool = false
-    while fsp > 0 && bsi != 255 {
-        fsp -= 1
-        let fnid: U32 = fchain[fsp & 7] % EXPR_CAP
-        if fnid >= EXPR_CAP {
-            return 255
-        }
-        if a.ex_kind[fnid] == EX_INDEX {
-            if !in_arr {
-                return 255
-            }
-            in_arr = false
-        } else {
-            if in_arr {
-                return 255
-            }
-            let sfi = emit_find_struct_field(a, bsi, a.ex_name_ln[fnid], a.ex_name_h[fnid])
-            if sfi == 255 {
-                return 255
-            }
-            let gfi: U32 = (a.sd_f_st[bsi % STRUCT_CAP] + sfi) % FIELD_CAP
-            if gfi >= FIELD_CAP {
-                return 255
-            }
-            in_arr = a.sf_arr_len[gfi] > 0
-            bsi = find_struct_idx(a, a.sd_mod[bsi % STRUCT_CAP], a.sf_ty_ln[gfi], a.sf_ty_h[gfi])
-        }
-    }
-    if in_arr {
-        return 255
-    }
-    bsi
+    emit_replay_struct_chain(a, bsi, &fchain, fsp)
 }
 
 fn put_struct_ty_name(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, si: U32) -> Unit {
@@ -1276,13 +1308,25 @@ fn emit_find_unqualified_variant_enum(a: &AstBuf, m: U32, ln: U32, h: U64) -> U3
 fn emit_expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vsty: &[U32; 64], vety: &[U32; 64], vcnt: U32) -> U32 {
     let cur = ex
     let hops: U32 = 0
-    while hops < 4 {
+    while hops < 8 {
         let hi_i: U32 = cur % EXPR_CAP
-        if a.ex_kind[hi_i] != EX_IF {
-            break
+        let hk = a.ex_kind[hi_i]
+        if hk == EX_IF {
+            cur = a.ex_rhs[hi_i]
+            hops += 1
+            continue
         }
-        cur = a.ex_rhs[hi_i]
-        hops += 1
+        if hk == EX_MATCH && a.ex_argc[hi_i] > 0 {
+            let ai0: U32 = a.ex_rhs[hi_i] % MATCH_ARM_CAP
+            let ae0: U32 = a.ma_expr[ai0] % EXPR_CAP
+            if a.ma_pat_kind[ai0] == PAT_ENUM && a.ex_kind[ae0] == EX_VAR && a.ma_bind_ln[ai0] > 0 && a.ex_name_ln[ae0] == a.ma_bind_ln[ai0] && a.ex_name_h[ae0] == a.ma_bind_h[ai0] {
+                return emit_match_bind_enum_ty(a, m, (ai0 + 1) * 65536)
+            }
+            cur = ae0
+            hops += 1
+            continue
+        }
+        break
     }
     let ei: U32 = cur % EXPR_CAP
     let k = a.ex_kind[ei]
@@ -3899,10 +3943,9 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                     if fe == 0 && a.ex_kind[fbi] == EX_VAR && fn_param_ref_kind(a, fi, a.ex_name_ln[fbi], a.ex_name_h[fbi]) != 0 {
                         ftag = 11
                     }
-                    let fsi_e: U32 = if fe != 0 && env_sc[fe - 1 & 63] >= 65536 {
-                        emit_match_bind_struct_ty(a, a.fn_mod[fi], env_sc[fe - 1 & 63])
-                    } else {
-                        emit_expr_struct_ty(a, a.fn_mod[fi], fbase, lvln, lvh, lvsty, lvety, lvcnt)
+                    let fsi_e: U32 = emit_env_struct_ty(a, a.fn_mod[fi], fbase, &env_ln, &env_h, &env_sc, &env_prev, cur_env)
+                    if fsi_e == 255 {
+                        fsi_e = emit_expr_struct_ty(a, a.fn_mod[fi], fbase, lvln, lvh, lvsty, lvety, lvcnt)
                     }
                     tags[sp] = ftag
                     vals[sp] = val
