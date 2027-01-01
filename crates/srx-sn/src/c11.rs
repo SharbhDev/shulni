@@ -5674,7 +5674,10 @@ fn find_ascii_case_insensitive(haystack: &str, needle: &str) -> Option<usize> {
 }
 
 fn find_prefix_match(haystack: &str, prefix: &str) -> Option<usize> {
-    if prefix == "-----BEGIN " {
+    if matches!(
+        prefix,
+        "-----BEGIN " | "SRX-PQC-SK1:" | "SRX-PQC-WRAP1:" | "SRX-SECRET:"
+    ) {
         find_ascii_case_insensitive(haystack, prefix)
     } else {
         haystack.find(prefix)
@@ -6696,6 +6699,35 @@ mod tests {
             crate::inspect::scrub_and_strip_terminal_escapes("err: ghp_abc\x1b[0m ok"),
             "err: [REDACTED:K-INV-12] ok"
         );
+    }
+
+    #[test]
+    fn closes_case_insensitive_srx_prefix_bypasses() {
+        for sample in [
+            "srx-pqc-sk1:lower_sk_canary",
+            "SrX-pQc-WrAp1:mixed_wrap_canary",
+            "srx-secret:lower_sec_canary",
+            "srx-pqc-\x1b[31;1msk1:csi_semi_canary",
+            "SrX-\u{009B}31;1mpQc-WrAp1:c1_mixed_wrap_canary",
+            "srx-\x1bsecret:esc_lower_sec_canary",
+        ] {
+            assert!(
+                scrub_source_map_for_diagnostics(sample).is_err(),
+                "scrub_source_map_for_diagnostics missed {sample:?}"
+            );
+            let scrubbed = crate::inspect::scrub_secret_text(sample);
+            let upper = scrubbed.to_ascii_uppercase();
+            assert!(
+                scrubbed.contains("[REDACTED:K-INV-12]") && !upper.contains("CANARY"),
+                "scrub_secret_text leaked for {sample:?}: {scrubbed:?}"
+            );
+            let stripped = crate::inspect::scrub_and_strip_terminal_escapes(sample);
+            let stripped_upper = stripped.to_ascii_uppercase();
+            assert!(
+                stripped.contains("[REDACTED:K-INV-12]") && !stripped_upper.contains("CANARY"),
+                "scrub_and_strip_terminal_escapes leaked for {sample:?}: {stripped:?}"
+            );
+        }
     }
 
     #[test]
