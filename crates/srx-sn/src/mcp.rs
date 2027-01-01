@@ -1893,25 +1893,33 @@ fn handle_request(req: &Json, default_cache_dir: &Path) -> Option<Json> {
     Some(resp)
 }
 
-fn cap_outgoing_mcp_message(id: Option<&Json>, outgoing: String) -> Option<String> {
-    if outgoing.len() <= MAX_MCP_MESSAGE_BYTES {
+fn cap_outgoing_mcp_message_with_limit(
+    id: Option<&Json>,
+    outgoing: String,
+    max_bytes: usize,
+) -> Option<String> {
+    if outgoing.len() <= max_bytes {
         return Some(outgoing);
     }
     let msg = format!(
         "Response of {} bytes exceeds the {} byte MCP message limit.",
         outgoing.len(),
-        MAX_MCP_MESSAGE_BYTES
+        max_bytes
     );
     let err = to_json_string(&jsonrpc_err(
         id.cloned().unwrap_or(Json::Null),
         -32603,
         &msg,
     ));
-    if err.len() <= MAX_MCP_MESSAGE_BYTES {
+    if err.len() <= max_bytes {
         return Some(err);
     }
     let null_err = to_json_string(&jsonrpc_err(Json::Null, -32603, &msg));
-    (null_err.len() <= MAX_MCP_MESSAGE_BYTES).then_some(null_err)
+    (null_err.len() <= max_bytes).then_some(null_err)
+}
+
+fn cap_outgoing_mcp_message(id: Option<&Json>, outgoing: String) -> Option<String> {
+    cap_outgoing_mcp_message_with_limit(id, outgoing, MAX_MCP_MESSAGE_BYTES)
 }
 
 /// Runs the pure-Rust MCP JSON-RPC 2.0 server loop over `reader` and `writer`.
@@ -2066,16 +2074,19 @@ mod tests {
         assert!(parse_json("-00").is_err());
         assert!(parse_json("0").is_ok());
 
-        let mut huge = String::with_capacity((MAX_JSON_NODES + 2) * 2);
-        huge.push('[');
-        for i in 0..=MAX_JSON_NODES {
-            if i > 0 {
-                huge.push(',');
+        #[cfg(not(miri))]
+        {
+            let mut huge = String::with_capacity((MAX_JSON_NODES + 2) * 2);
+            huge.push('[');
+            for i in 0..=MAX_JSON_NODES {
+                if i > 0 {
+                    huge.push(',');
+                }
+                huge.push('0');
             }
-            huge.push('0');
+            huge.push(']');
+            assert!(parse_json(&huge).is_err());
         }
-        huge.push(']');
-        assert!(parse_json(&huge).is_err());
     }
 
     #[test]
@@ -2796,17 +2807,30 @@ mod tests {
         assert!(validate_mcp_path("file", &over_path).is_err());
 
         // Outgoing message cap converts oversized response (and oversized id) to bounded -32603.
-        let big = "x".repeat(MAX_MCP_MESSAGE_BYTES + 1);
+        #[cfg(miri)]
+        let cap_limit = 1_024usize;
+        #[cfg(not(miri))]
+        let cap_limit = MAX_MCP_MESSAGE_BYTES;
+        let big = "x".repeat(cap_limit + 1);
+        #[cfg(miri)]
+        let capped =
+            cap_outgoing_mcp_message_with_limit(Some(&Json::Number(7)), big.clone(), cap_limit)
+                .ok_or("expected bounded error response")?;
+        #[cfg(not(miri))]
         let capped = cap_outgoing_mcp_message(Some(&Json::Number(7)), big.clone())
             .ok_or("expected bounded error response")?;
-        assert!(capped.len() <= MAX_MCP_MESSAGE_BYTES);
+        assert!(capped.len() <= cap_limit);
         assert!(capped.contains("-32603"), "got: {capped}");
         assert!(capped.contains("\"id\":7"), "got: {capped}");
 
-        let huge_id = Json::s("i".repeat(MAX_MCP_MESSAGE_BYTES));
+        let huge_id = Json::s("i".repeat(cap_limit));
+        #[cfg(miri)]
+        let capped_null = cap_outgoing_mcp_message_with_limit(Some(&huge_id), big, cap_limit)
+            .ok_or("expected null-id bounded error response")?;
+        #[cfg(not(miri))]
         let capped_null = cap_outgoing_mcp_message(Some(&huge_id), big)
             .ok_or("expected null-id bounded error response")?;
-        assert!(capped_null.len() <= MAX_MCP_MESSAGE_BYTES);
+        assert!(capped_null.len() <= cap_limit);
         assert!(capped_null.contains("-32603"), "got: {capped_null}");
         assert!(capped_null.contains("\"id\":null"), "got: {capped_null}");
 

@@ -1523,16 +1523,20 @@ fn serialize_json(val: &Json) -> String {
     out
 }
 
-fn cap_outgoing_worker_message(id: u64, outgoing: String) -> String {
-    if outgoing.len() <= mcp::MAX_MCP_MESSAGE_BYTES {
+fn cap_outgoing_worker_message_with_limit(id: u64, outgoing: String, max_bytes: usize) -> String {
+    if outgoing.len() <= max_bytes {
         return outgoing;
     }
     let msg = format!(
         "Worker response of {} bytes exceeds the {} byte message limit.",
         outgoing.len(),
-        mcp::MAX_MCP_MESSAGE_BYTES
+        max_bytes
     );
     serialize_json(&err_envelope(id, &msg))
+}
+
+fn cap_outgoing_worker_message(id: u64, outgoing: String) -> String {
+    cap_outgoing_worker_message_with_limit(id, outgoing, mcp::MAX_MCP_MESSAGE_BYTES)
 }
 
 /// Runs the bounded 3-op framed stdio worker loop until EOF.
@@ -1900,9 +1904,16 @@ mod tests {
     #[test]
     fn cap_outgoing_worker_message_converts_oversized_payload_to_error_envelope()
     -> Result<(), String> {
-        let big = "x".repeat(mcp::MAX_MCP_MESSAGE_BYTES + 1);
+        #[cfg(miri)]
+        let cap_limit = 1_024usize;
+        #[cfg(not(miri))]
+        let cap_limit = mcp::MAX_MCP_MESSAGE_BYTES;
+        let big = "x".repeat(cap_limit + 1);
+        #[cfg(miri)]
+        let capped = cap_outgoing_worker_message_with_limit(42, big, cap_limit);
+        #[cfg(not(miri))]
         let capped = cap_outgoing_worker_message(42, big);
-        assert!(capped.len() <= mcp::MAX_MCP_MESSAGE_BYTES);
+        assert!(capped.len() <= cap_limit);
         let parsed = mcp::parse_json(&capped)?;
         assert_eq!(parsed.get("id").and_then(Json::as_i64), Some(42));
         assert_eq!(parsed.get("ok").and_then(Json::as_bool), Some(false));
