@@ -2157,7 +2157,7 @@ pub fn validate_delivery_tombstone_contract(
     Ok(())
 }
 
-fn is_windows_reserved_stem(id: &str) -> bool {
+pub(crate) fn is_windows_reserved_stem(id: &str) -> bool {
     let stem = id.split('.').next().unwrap_or(id).trim_end_matches(' ');
     let lower = stem.to_ascii_lowercase();
     matches!(

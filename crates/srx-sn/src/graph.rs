@@ -36,6 +36,21 @@ pub enum GraphNodeKind {
     Decision,
 }
 
+fn scrub_graph_err_token(raw: &str) -> String {
+    const MAX_ERR_TOKEN_BYTES: usize = 64;
+    let scrubbed = crate::inspect::scrub_and_strip_terminal_escapes(raw).replace(['\n', '\t'], " ");
+    if scrubbed.len() <= MAX_ERR_TOKEN_BYTES {
+        return scrubbed;
+    }
+    let mut end = MAX_ERR_TOKEN_BYTES;
+    while !scrubbed.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = scrubbed[..end].to_owned();
+    out.push_str("...");
+    out
+}
+
 impl GraphNodeKind {
     /// Returns the canonical serialized kind string.
     pub const fn as_str(self) -> &'static str {
@@ -58,7 +73,10 @@ impl GraphNodeKind {
             "Contract" => Ok(Self::Contract),
             "Proof" => Ok(Self::Proof),
             "Decision" => Ok(Self::Decision),
-            other => Err(format!("invalid GraphNodeKind '{other}'")),
+            other => Err(format!(
+                "invalid GraphNodeKind '{}'",
+                scrub_graph_err_token(other)
+            )),
         }
     }
 }
@@ -77,7 +95,8 @@ impl GraphExportFormat {
             "sn" => Ok(Self::Sn),
             "git" => Ok(Self::Git),
             other => Err(format!(
-                "invalid graph export format '{other}'; expected sn or git"
+                "invalid graph export format '{}'; expected sn or git",
+                scrub_graph_err_token(other)
             )),
         }
     }
@@ -116,16 +135,8 @@ pub struct GraphShardV1 {
 /// NUL, or forbidden non-whitespace ASCII control characters (`SN-ASSURE-01`).
 pub fn has_forbidden_invisible_or_bidi(text: &str) -> bool {
     text.chars().any(|ch| {
-        matches!(
-            ch,
-            '\0'
-                | '\u{061C}'
-                | '\u{200E}'
-                | '\u{200F}'
-                | '\u{202A}'..='\u{202E}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{E0000}'..='\u{E007F}'
-        ) || (ch.is_ascii_control() && !matches!(ch, '\n' | '\r' | '\t'))
+        crate::backend_common::is_bidi_or_invisible(ch)
+            || (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
     })
 }
 
@@ -155,7 +166,10 @@ fn normalize_rel_source_path(raw: &str) -> Result<String, String> {
     }
     let normalized = raw.replace('\\', "/");
     if normalized.starts_with('/') || normalized.contains(':') {
-        return Err(format!("source path '{raw}' must be relative"));
+        return Err(format!(
+            "source path '{}' must be relative",
+            scrub_graph_err_token(raw)
+        ));
     }
     let path = Path::new(&normalized);
     let mut parts = Vec::new();
@@ -165,21 +179,33 @@ fn normalize_rel_source_path(raw: &str) -> Result<String, String> {
                 let s = seg
                     .to_str()
                     .ok_or_else(|| "source path segment is not valid UTF-8".to_owned())?;
-                if s.is_empty() || s.trim() != s {
-                    return Err(format!("invalid source path segment '{s}'"));
+                if s.is_empty()
+                    || s.trim() != s
+                    || s.ends_with('.')
+                    || s.ends_with(' ')
+                    || crate::depot::is_windows_reserved_stem(s)
+                {
+                    return Err(format!(
+                        "invalid source path segment '{}'",
+                        scrub_graph_err_token(s)
+                    ));
                 }
                 parts.push(s);
             }
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
                 return Err(format!(
-                    "source path '{raw}' contains forbidden traversal or root component"
+                    "source path '{}' contains forbidden traversal or root component",
+                    scrub_graph_err_token(raw)
                 ));
             }
         }
     }
     if parts.is_empty() {
-        return Err(format!("source path '{raw}' has no file segment"));
+        return Err(format!(
+            "source path '{}' has no file segment",
+            scrub_graph_err_token(raw)
+        ));
     }
     Ok(parts.join("/"))
 }
@@ -590,7 +616,12 @@ fn unescape_pipe_field(raw: &str) -> Result<String, String> {
                 "7C" => out.push('|'),
                 "0A" => out.push('\n'),
                 "0D" => out.push('\r'),
-                other => return Err(format!("invalid escape '%{other}'")),
+                other => {
+                    return Err(format!(
+                        "invalid escape '%{}'",
+                        scrub_graph_err_token(other)
+                    ));
+                }
             }
         } else {
             out.push(ch);
@@ -652,6 +683,9 @@ impl GraphShardV1 {
                 if schema_ver.is_some() {
                     return Err("duplicate schema_ver".to_owned());
                 }
+                if !rest.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err("invalid schema_ver".to_owned());
+                }
                 let v = rest
                     .parse::<u32>()
                     .map_err(|_| "invalid schema_ver".to_owned())?;
@@ -671,6 +705,9 @@ impl GraphShardV1 {
                 if node_count.is_some() {
                     return Err("duplicate node_count".to_owned());
                 }
+                if !rest.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err("invalid node_count".to_owned());
+                }
                 let c = rest
                     .parse::<usize>()
                     .map_err(|_| "invalid node_count".to_owned())?;
@@ -679,6 +716,9 @@ impl GraphShardV1 {
                 }
                 node_count = Some(c);
             } else if let Some(rest) = line.strip_prefix("node|") {
+                if nodes.len() >= MAX_GRAPH_NODES {
+                    return Err(format!("node count exceeds {MAX_GRAPH_NODES}"));
+                }
                 let parts: Vec<&str> = rest.split('|').collect();
                 if parts.len() != 9 {
                     return Err(format!("expected 9 node fields, got {}", parts.len()));
@@ -727,7 +767,10 @@ impl GraphShardV1 {
                     &parent_nodes,
                 );
                 if expected != hash {
-                    return Err(format!("node digest mismatch for '{name}'"));
+                    return Err(format!(
+                        "node digest mismatch for '{}'",
+                        scrub_graph_err_token(&name)
+                    ));
                 }
                 nodes.push(GraphNodeV1 {
                     node_blake3: hash.to_owned(),
@@ -741,7 +784,10 @@ impl GraphShardV1 {
                     parent_nodes,
                 });
             } else {
-                return Err(format!("unknown graph shard directive '{line}'"));
+                return Err(format!(
+                    "unknown graph shard directive '{}'",
+                    scrub_graph_err_token(line)
+                ));
             }
         }
         let schema_ver = schema_ver.ok_or_else(|| "missing schema_ver".to_owned())?;
@@ -783,6 +829,14 @@ fn ensure_safe_depot_dir(depot_dir: &Path) -> Result<(), String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             fs::create_dir_all(depot_dir)
                 .map_err(|err| format!("failed creating depot '{}': {err}", depot_dir.display()))?;
+            let post = fs::symlink_metadata(depot_dir)
+                .map_err(|err| format!("failed stating depot '{}': {err}", depot_dir.display()))?;
+            if crate::backend_common::is_symlink_or_reparse(&post) || !post.file_type().is_dir() {
+                return Err(format!(
+                    "refusing symlink or non-directory depot '{}'",
+                    depot_dir.display()
+                ));
+            }
         }
         Err(e) => {
             return Err(format!(
@@ -867,6 +921,28 @@ pub fn read_graph_shard(depot_dir: &Path) -> Result<GraphShardV1, String> {
     let file = opts
         .open(&target)
         .map_err(|e| format!("failed opening graph shard: {e}"))?;
+    let fmeta = file
+        .metadata()
+        .map_err(|e| format!("failed stating opened graph shard: {e}"))?;
+    if crate::backend_common::is_symlink_or_reparse(&fmeta) || !fmeta.file_type().is_file() {
+        return Err(format!(
+            "refusing symlink or non-regular opened shard '{}'",
+            target.display()
+        ));
+    }
+    if fmeta.len() > MAX_GRAPH_SHARD_BYTES as u64 {
+        return Err("graph shard exceeds 16 MiB cap".to_owned());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if (meta.dev(), meta.ino()) != (fmeta.dev(), fmeta.ino()) {
+            return Err(format!(
+                "graph shard '{}' changed while opening",
+                target.display()
+            ));
+        }
+    }
     let mut buf = Vec::new();
     file.take((MAX_GRAPH_SHARD_BYTES as u64).saturating_add(1))
         .read_to_end(&mut buf)
@@ -903,5 +979,85 @@ mod tests {
         let tampered = encoded.replace("add", "sub");
         assert!(GraphShardV1::decode_shard(&tampered).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn hardens_invisibles_reserved_paths_signed_counts_and_error_scrubbing() {
+        for ch in [
+            '\u{0085}', '\u{3164}', '\u{FE0F}', '\u{FEFF}', '\u{000B}', '\u{000C}',
+        ] {
+            let s = format!("pub fn bad{ch}() {{}}");
+            assert!(
+                has_forbidden_invisible_or_bidi(&s),
+                "expected rejection for U+{:04X}",
+                ch as u32
+            );
+        }
+
+        let src = "pub fn ok() -> U64 ! {} { 0 }\n";
+        for bad_path in [
+            "src/CON.sn",
+            "src/NUL",
+            "src/LPT0.sn",
+            "src/CONIN$",
+            "src/foo.",
+        ] {
+            assert!(
+                index_source_to_graph(bad_path, src).is_err(),
+                "expected rejection for {bad_path:?}"
+            );
+        }
+
+        let bad_schema = format!("{GRAPH_SHARD_MAGIC}\nschema_ver=+1\n");
+        assert!(GraphShardV1::decode_shard(&bad_schema).is_err());
+        let bad_count = format!("{GRAPH_SHARD_MAGIC}\nschema_ver=1\nnode_count=+1\n");
+        assert!(GraphShardV1::decode_shard(&bad_count).is_err());
+
+        let mut excess = format!(
+            "{GRAPH_SHARD_MAGIC}\nschema_ver=1\nroot_blake3={}\nnode_count=0\n",
+            "0".repeat(64)
+        );
+        for i in 0..MAX_GRAPH_NODES {
+            let n = build_node(
+                GraphNodeKind::Fn,
+                format!("f{i}"),
+                None,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                None,
+                Vec::new(),
+            );
+            let _ = writeln!(excess, "node|{}|Fn|{}||||||", n.node_blake3, n.name);
+        }
+        excess.push_str("node|x\n");
+        let excess_err = GraphShardV1::decode_shard(&excess)
+            .err()
+            .unwrap_or_default();
+        assert!(
+            excess_err.contains("node count exceeds"),
+            "unexpected excess error: {excess_err}"
+        );
+
+        let kind_err = GraphNodeKind::parse("\x1b[31m\u{202E}sk_live_kind_canary")
+            .err()
+            .unwrap_or_default();
+        assert!(kind_err.contains("[REDACTED:K-INV-12]"), "{kind_err}");
+        assert!(!kind_err.contains("kind_canary"), "{kind_err}");
+        assert!(!kind_err.contains('\x1b') && !kind_err.contains('\u{202E}'));
+
+        let fmt_err = GraphExportFormat::parse("\x1b[31m\u{202E}SRX-PQC-SK1:fmt_canary")
+            .err()
+            .unwrap_or_default();
+        assert!(fmt_err.contains("[REDACTED:K-INV-12]"), "{fmt_err}");
+        assert!(!fmt_err.contains("fmt_canary"), "{fmt_err}");
+        assert!(!fmt_err.contains('\x1b') && !fmt_err.contains('\u{202E}'));
+
+        let dir_err =
+            GraphShardV1::decode_shard(&format!("{GRAPH_SHARD_MAGIC}\nsk_live_directive_canary\n"))
+                .err()
+                .unwrap_or_default();
+        assert!(dir_err.contains("[REDACTED:K-INV-12]"), "{dir_err}");
+        assert!(!dir_err.contains("directive_canary"), "{dir_err}");
     }
 }

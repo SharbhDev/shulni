@@ -140,3 +140,125 @@ fn cli_graph_index_export_and_import_check() -> Result<(), String> {
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn cli_graph_rejects_duplicates_symlink_out_dir_and_scrubs_errors() -> Result<(), String> {
+    let dir = temp_dir("cli-hardening");
+    let depot = dir.join(".srx-depot");
+    let src = "pub fn answer() -> U64 ! {} { 42 }\n";
+    let shard = index_source_to_graph("sub/sample.sn", src)?;
+    let _path = write_graph_shard(&depot, &shard)?;
+    let bin = env!("CARGO_BIN_EXE_srx-sn");
+
+    let dup_cases: Vec<Vec<String>> = vec![
+        vec![
+            "graph".to_owned(),
+            "export".to_owned(),
+            "--depot-dir".to_owned(),
+            depot.display().to_string(),
+            "--depot-dir".to_owned(),
+            depot.display().to_string(),
+        ],
+        vec![
+            "graph".to_owned(),
+            "export".to_owned(),
+            "--out-dir".to_owned(),
+            dir.join("a").display().to_string(),
+            "--out-dir".to_owned(),
+            dir.join("b").display().to_string(),
+        ],
+        vec![
+            "graph".to_owned(),
+            "export".to_owned(),
+            "--format".to_owned(),
+            "sn".to_owned(),
+            "--format".to_owned(),
+            "git".to_owned(),
+        ],
+        vec![
+            "graph".to_owned(),
+            "import".to_owned(),
+            "--depot-dir".to_owned(),
+            depot.display().to_string(),
+            "--depot-dir".to_owned(),
+            depot.display().to_string(),
+        ],
+        vec![
+            "graph".to_owned(),
+            "import".to_owned(),
+            "--check".to_owned(),
+            "--check".to_owned(),
+        ],
+    ];
+    for args in dup_cases {
+        let out = Command::new(bin)
+            .args(&args)
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert!(!out.status.success(), "expected failure for {args:?}");
+    }
+
+    let dirty = "--\x1b[31m\u{202E}sk_live_graph_cli_canary";
+    for sub in ["index", "export", "import"] {
+        let out = Command::new(bin)
+            .args(["graph", sub, dirty])
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert!(!out.status.success(), "expected failure for graph {sub}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("[REDACTED:K-INV-12]"),
+            "graph {sub}: expected redaction in {stderr:?}"
+        );
+        assert!(
+            !stderr.contains("graph_cli_canary"),
+            "graph {sub}: leaked canary in {stderr:?}"
+        );
+        assert!(
+            !stderr.contains('\x1b') && !stderr.contains('\u{202E}'),
+            "graph {sub}: leaked escape in {stderr:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let real_out = dir.join("real_out");
+        fs::create_dir_all(&real_out).map_err(|e| e.to_string())?;
+        let sym_out = dir.join("sym_out");
+        symlink(&real_out, &sym_out).map_err(|e| e.to_string())?;
+        let exp_sym = Command::new(bin)
+            .args(["graph", "export", "--depot-dir"])
+            .arg(&depot)
+            .args(["--format", "sn", "--out-dir"])
+            .arg(&sym_out)
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert!(
+            !exp_sym.status.success(),
+            "expected symlink --out-dir rejection"
+        );
+        assert!(!real_out.join("sub/sample.sn").exists());
+
+        let nested_out = dir.join("nested_out");
+        let real_sub = dir.join("real_sub");
+        fs::create_dir_all(&nested_out).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&real_sub).map_err(|e| e.to_string())?;
+        symlink(&real_sub, nested_out.join("sub")).map_err(|e| e.to_string())?;
+        let exp_sub = Command::new(bin)
+            .args(["graph", "export", "--depot-dir"])
+            .arg(&depot)
+            .args(["--format", "sn", "--out-dir"])
+            .arg(&nested_out)
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert!(
+            !exp_sub.status.success(),
+            "expected symlink subdir rejection"
+        );
+        assert!(!real_sub.join("sample.sn").exists());
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}

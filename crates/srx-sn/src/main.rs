@@ -3856,7 +3856,9 @@ fn cmd_graph_index(args: &[String]) -> Result<(), (u8, String)> {
                 )?);
             }
             other if other.starts_with('-') => {
-                return Err((3, format!("Unknown graph index argument '{other}'.")));
+                let safe =
+                    inspect::scrub_and_strip_terminal_escapes(other).replace(['\n', '\t'], " ");
+                return Err((3, format!("Unknown graph index argument '{safe}'.")));
             }
             p => {
                 if target.is_some() {
@@ -3900,10 +3902,14 @@ fn cmd_graph_export(args: &[String]) -> Result<(), (u8, String)> {
     let mut depot_dir: Option<PathBuf> = None;
     let mut out_dir: Option<PathBuf> = None;
     let mut format = graph::GraphExportFormat::Sn;
+    let mut format_set = false;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
             "--depot-dir" => {
+                if depot_dir.is_some() {
+                    return Err((3, "Duplicate graph export --depot-dir flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((3, "graph export --depot-dir requires a path.".to_owned()));
@@ -3916,6 +3922,9 @@ fn cmd_graph_export(args: &[String]) -> Result<(), (u8, String)> {
                 )?);
             }
             "--out-dir" => {
+                if out_dir.is_some() {
+                    return Err((3, "Duplicate graph export --out-dir flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((3, "graph export --out-dir requires a path.".to_owned()));
@@ -3923,15 +3932,21 @@ fn cmd_graph_export(args: &[String]) -> Result<(), (u8, String)> {
                 out_dir = Some(validate_cli_path_arg("graph --out-dir", val, true, false)?);
             }
             "--format" => {
+                if format_set {
+                    return Err((3, "Duplicate graph export --format flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((3, "graph export --format requires sn or git.".to_owned()));
                 };
                 format = graph::GraphExportFormat::parse(val)
                     .map_err(|e| (3, inspect::scrub_secret_text(&e)))?;
+                format_set = true;
             }
             other => {
-                return Err((3, format!("Unknown graph export argument '{other}'.")));
+                let safe =
+                    inspect::scrub_and_strip_terminal_escapes(other).replace(['\n', '\t'], " ");
+                return Err((3, format!("Unknown graph export argument '{safe}'.")));
             }
         }
         i += 1;
@@ -3941,15 +3956,23 @@ fn cmd_graph_export(args: &[String]) -> Result<(), (u8, String)> {
     let views = graph::export_graph_views(&shard, format)
         .map_err(|e| (1, inspect::scrub_secret_text(&e)))?;
     if let Some(dir) = out_dir {
+        check_safe_dir_or_missing_nofollow(&dir)?;
         fs::create_dir_all(&dir).map_err(|e| {
             (
                 3,
                 inspect::scrub_secret_text(&format!("Failed creating '{}': {e}", dir.display())),
             )
         })?;
+        verify_parent_dir_nofollow(&dir).map_err(|e| {
+            (
+                3,
+                inspect::scrub_secret_text(&format!("Unsafe output dir '{}': {e}", dir.display())),
+            )
+        })?;
         for view in &views {
             let dest = dir.join(&view.rel_path);
             if let Some(parent) = dest.parent() {
+                check_safe_dir_or_missing_nofollow(parent)?;
                 fs::create_dir_all(parent).map_err(|e| {
                     (
                         3,
@@ -3986,6 +4009,9 @@ fn cmd_graph_import(args: &[String]) -> Result<(), (u8, String)> {
     while i < args.len() {
         match args[i].as_str() {
             "--depot-dir" => {
+                if depot_dir.is_some() {
+                    return Err((3, "Duplicate graph import --depot-dir flag.".to_owned()));
+                }
                 i += 1;
                 let Some(val) = args.get(i) else {
                     return Err((3, "graph import --depot-dir requires a path.".to_owned()));
@@ -3998,10 +4024,15 @@ fn cmd_graph_import(args: &[String]) -> Result<(), (u8, String)> {
                 )?);
             }
             "--check" => {
+                if check {
+                    return Err((3, "Duplicate graph import --check flag.".to_owned()));
+                }
                 check = true;
             }
             other if other.starts_with('-') => {
-                return Err((3, format!("Unknown graph import argument '{other}'.")));
+                let safe =
+                    inspect::scrub_and_strip_terminal_escapes(other).replace(['\n', '\t'], " ");
+                return Err((3, format!("Unknown graph import argument '{safe}'.")));
             }
             p => {
                 paths.push(validate_cli_input_path_arg("graph import path", p, false)?);
