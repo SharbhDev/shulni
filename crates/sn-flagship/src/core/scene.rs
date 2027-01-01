@@ -623,7 +623,7 @@ impl HudSnapshot {
 
     pub fn to_json(&self) -> String {
         let esc = |s: &str| {
-            let mut out = String::with_capacity(s.len());
+            let mut out = String::with_capacity(s.len().min(4_096));
             for ch in s.chars() {
                 match ch {
                     '"' => out.push_str("\\\""),
