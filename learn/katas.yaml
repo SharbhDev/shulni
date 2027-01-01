@@ -88,3 +88,5 @@ kata: 43-silo-fuel-refill|developer|beginner|rustc_test|main.rs|caps_fuel_silo_r
 hint: 43-silo-fuel-refill|Use fuel.saturating_add(gain).min(cap).
 kata: 44-parry-window-boost|developer|beginner|rustc_test|main.rs|boosts_parry_speed_inside_window_fail_closed|Boost Parry Counter Speed|Return None if window_ms == 0 or delta_ms > window_ms, else return 1.5x base_speed capped at max_speed.
 hint: 44-parry-window-boost|Use base_speed.saturating_mul(3) / 2 and clamp with .min(max_speed).
+kata: 45-pepper-charge-use|developer|beginner|rustc_test|main.rs|spends_pepper_charge_and_stuns_within_range|Spend Pepper Cloud Charge|Return (0, false) if charges == 0, else return (charges - 1, dist <= reach).
+hint: 45-pepper-charge-use|Guard charges == 0 early before subtracting 1 and checking dist <= reach.

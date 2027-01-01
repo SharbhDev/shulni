@@ -65,7 +65,7 @@ macro_rules! rec {
     };
 }
 
-pub const EXPECTED_FLAGSHIP_COUNT: usize = 44;
+pub const EXPECTED_FLAGSHIP_COUNT: usize = 45;
 pub const EXPECTED_ARCADE_COUNT: usize = 6;
 
 pub const GAME_NARRATIVES: &[GameNarrativeRecord] = &[
@@ -1220,6 +1220,29 @@ pub const GAME_NARRATIVES: &[GameNarrativeRecord] = &[
         "/learn/studio/",
         "Check kata 44 in Compiler Studio",
         "cargo xtask learn start 44-parry-window-boost"
+    ),
+    rec!(
+        "slagchef",
+        Flagship,
+        "Pepper Charge Kitchen Cascade",
+        "Memory and Bounds",
+        "Models multi-floor slab cascades and non-underflowing pepper cloud charges.",
+        "SN-P08",
+        "principles/regions.md",
+        "specs/memory.md",
+        "adr/0002-memory-model.md",
+        "crates/sn-base/src/lib.rs",
+        "memory",
+        "https://doi.org/10.1006/inco.1996.2613",
+        "Tofte & Talpin (1997)",
+        [
+            ("Pepper charge", "Guard zero before decrementing"),
+            ("Slab cascade", "Drop lower layers on contact"),
+            ("Slag Drop", "Thermal cascade from top layer")
+        ],
+        "/learn/studio/",
+        "Check kata 45 in Compiler Studio",
+        "cargo xtask learn start 45-pepper-charge-use"
     ),
 ];
 

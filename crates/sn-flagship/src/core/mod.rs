@@ -5,6 +5,7 @@ pub mod bomber;
 pub mod bowl;
 pub mod breaker;
 pub mod burst;
+pub mod chef;
 pub mod climb;
 pub mod cross;
 pub mod cycle;

@@ -1,14 +1,14 @@
 //! Shulni-specific `WorldPack` (`forge` foundry runner + `crucible` 8x8 Match-3).
 
 use crate::core::sim::{
-    BlitzMutator, BomberMutator, BowlMutator, BreakerMutator, BurstMutator, ClimbMutator,
-    CrossMutator, CycleMutator, DashMutator, DefendMutator, DigMutator, DiscMutator, DiveMutator,
-    DomeMutator, DriftMutator, FortMutator, GolfMutator, HeliMutator, HockeyMutator, HopMutator,
-    InvadeMutator, JoustMutator, LanderMutator, LiftMutator, LodeMutator, Match3Mutator,
-    MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PoolMutator, RaidMutator,
-    RollMutator, RoverMutator, RunnerMutator, SliceMutator, SlideMutator, StackMutator,
-    StarMutator, TankMutator, TowerMutator, VialMutator, ViperMutator, VortexMutator, WorldOptics,
-    WorldPack,
+    BlitzMutator, BomberMutator, BowlMutator, BreakerMutator, BurstMutator, ChefMutator,
+    ClimbMutator, CrossMutator, CycleMutator, DashMutator, DefendMutator, DigMutator, DiscMutator,
+    DiveMutator, DomeMutator, DriftMutator, FortMutator, GolfMutator, HeliMutator, HockeyMutator,
+    HopMutator, InvadeMutator, JoustMutator, LanderMutator, LiftMutator, LodeMutator,
+    Match3Mutator, MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PoolMutator,
+    RaidMutator, RollMutator, RoverMutator, RunnerMutator, SliceMutator, SlideMutator,
+    StackMutator, StarMutator, TankMutator, TowerMutator, VialMutator, ViperMutator, VortexMutator,
+    WorldOptics, WorldPack,
 };
 
 /// Clean-room Shulni biome definitions for `forge` and `crucible`.
@@ -192,6 +192,10 @@ impl WorldPack for ShulniWorld {
         "FORGE DISC"
     }
 
+    fn chef_title(self) -> &'static str {
+        "FORGE CHEF"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
@@ -366,6 +370,10 @@ impl WorldPack for ShulniWorld {
 
     fn disc_mutator(self) -> DiscMutator {
         DiscMutator::SlagSplit
+    }
+
+    fn chef_mutator(self) -> ChefMutator {
+        ChefMutator::SlagDrop
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -612,6 +620,10 @@ impl WorldPack for ShulniWorld {
 
     fn disc_caption_start(self) -> &'static str {
         "A/D move deck, Space throws disc, S parries, B triggers Slag Split."
+    }
+
+    fn chef_caption_start(self) -> &'static str {
+        "A/D walk, W/S ladders, E pepper cloud, B triggers Slag Drop."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

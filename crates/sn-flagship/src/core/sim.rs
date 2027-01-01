@@ -487,6 +487,17 @@ pub enum DiscMutator {
     PrismDeflect,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Chef slab-cascade platformer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChefMutator {
+    /// Sharbh `chef`: `B` stuns all drones and drops touched slab (4.0s).
+    CedarPepper,
+    /// Shulni `slagchef`: `B` triggers thermal cascade on highest unseated slab (4.0s).
+    SlagDrop,
+    /// Prangri `prismchef`: `B` adds +1 pepper charge and stuns all drones (4.0s).
+    PrismSpice,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -533,6 +544,7 @@ pub trait WorldPack: Copy {
     fn dome_title(self) -> &'static str;
     fn fort_title(self) -> &'static str;
     fn disc_title(self) -> &'static str;
+    fn chef_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -577,6 +589,7 @@ pub trait WorldPack: Copy {
     fn dome_mutator(self) -> DomeMutator;
     fn fort_mutator(self) -> FortMutator;
     fn disc_mutator(self) -> DiscMutator;
+    fn chef_mutator(self) -> ChefMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -634,6 +647,7 @@ pub trait WorldPack: Copy {
     fn dome_caption_start(self) -> &'static str;
     fn fort_caption_start(self) -> &'static str;
     fn disc_caption_start(self) -> &'static str;
+    fn chef_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 
     /// Per-world cinema optics palette (`Sharbh` Legacy cyan, `Shulni` Ares crimson, `Prangri` ISO silver).
