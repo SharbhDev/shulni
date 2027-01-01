@@ -762,7 +762,7 @@ The remeasure used the tree after origin added aggregate type-mismatch and narro
 * Prevent `sn_sys::reactor::yield_io` import and EOF truncation on `14B` `edit-xyz` `E-08` (`1/3`).
 * Repair `IR_TYPE_MISMATCH` on `14B` `edit-xyz` `E-10` seed `43`.
 * Remeasure `7B` after `qwen2.5-coder:7b` is local.
-* Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.
+* Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v02-hw-probes`.
 
 ## 40. Frozen Harness: Measurement Pending
 
