@@ -363,7 +363,7 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                 let raw = args
                     .get(i)
                     .ok_or_else(|| format!("g2 {flag} requires a receipt path."))?;
-                validate_arg_value(raw, flag)?;
+                crate::bench::validate_bench_input_path(flag, raw)?;
                 if flag == "--compare" {
                     cfg.compare = Some(PathBuf::from(raw));
                 } else {
@@ -424,7 +424,7 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                 let raw = args
                     .get(i)
                     .ok_or_else(|| "g2 --grammar-gbnf requires a file path.".to_owned())?;
-                validate_arg_value(raw, "--grammar-gbnf")?;
+                crate::bench::validate_bench_input_path("--grammar-gbnf", raw)?;
                 cfg.grammar_gbnf = Some(PathBuf::from(raw));
             }
             "--model" => {
@@ -531,7 +531,7 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                 let raw = args
                     .get(i)
                     .ok_or_else(|| "g2 --srx-sn requires a binary path.".to_owned())?;
-                validate_arg_value(raw, "--srx-sn")?;
+                crate::bench::validate_bench_input_path("--srx-sn", raw)?;
                 cfg.srx_sn_bin = Some(PathBuf::from(raw));
             }
             "--out-json" => {
@@ -542,7 +542,7 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                 let raw = args
                     .get(i)
                     .ok_or_else(|| "g2 --out-json requires a file path.".to_owned())?;
-                validate_arg_value(raw, "--out-json")?;
+                crate::bench::validate_bench_output_path("--out-json", raw)?;
                 cfg.out_json = Some(PathBuf::from(raw));
             }
             other => {
@@ -3371,6 +3371,30 @@ mod tests {
         assert!(parse_args(&["--seeds".to_owned(), "65".to_owned()]).is_err());
         assert!(parse_args(&["--model".to_owned(), "m\u{202E}x".to_owned()]).is_err());
         assert!(parse_args(&["--out-json".to_owned(), "a\nb.json".to_owned()]).is_err());
+        assert!(parse_args(&["--compare".to_owned(), "../base.json".to_owned()]).is_ok());
+        for flag in [
+            "--compare",
+            "--candidate",
+            "--grammar-gbnf",
+            "--srx-sn",
+            "--out-json",
+        ] {
+            for bad in [
+                " untrimmed ",
+                "-bad",
+                "a/CON.json",
+                "a\\NUL",
+                "a/foo:ads",
+                "a/bar.",
+            ] {
+                assert!(
+                    parse_args(&[flag.to_owned(), bad.to_owned()]).is_err(),
+                    "expected rejection for {flag} {bad:?}"
+                );
+            }
+        }
+        assert!(parse_args(&["--out-json".to_owned(), "../escape.json".to_owned()]).is_err());
+        assert!(parse_args(&["--out-json".to_owned(), "a\\..\\b.json".to_owned()]).is_err());
         assert_eq!(
             escape_toml_path(Path::new("/tmp/a\nb\rc")),
             "/tmp/a\\nb\\rc"

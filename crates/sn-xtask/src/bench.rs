@@ -191,22 +191,28 @@ pub(crate) fn next_flag_value(
 
 pub(crate) fn parse_usize_flag(val: &str, flag: &str) -> Result<usize, String> {
     if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+        let safe = crate::scrub_terminal_text(val, MAX_ERR_TOKEN_BYTES, false);
         return Err(format!(
-            "invalid integer for {flag} ('{val}'): expected unsigned ASCII digits"
+            "invalid integer for {flag} ('{safe}'): expected unsigned ASCII digits"
         ));
     }
-    val.parse::<usize>()
-        .map_err(|e| format!("invalid integer for {flag} ('{val}'): {e}"))
+    val.parse::<usize>().map_err(|e| {
+        let safe = crate::scrub_terminal_text(val, MAX_ERR_TOKEN_BYTES, false);
+        format!("invalid integer for {flag} ('{safe}'): {e}")
+    })
 }
 
 pub(crate) fn parse_u64_flag(val: &str, flag: &str) -> Result<u64, String> {
     if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+        let safe = crate::scrub_terminal_text(val, MAX_ERR_TOKEN_BYTES, false);
         return Err(format!(
-            "invalid integer for {flag} ('{val}'): expected unsigned ASCII digits"
+            "invalid integer for {flag} ('{safe}'): expected unsigned ASCII digits"
         ));
     }
-    val.parse::<u64>()
-        .map_err(|e| format!("invalid integer for {flag} ('{val}'): {e}"))
+    val.parse::<u64>().map_err(|e| {
+        let safe = crate::scrub_terminal_text(val, MAX_ERR_TOKEN_BYTES, false);
+        format!("invalid integer for {flag} ('{safe}'): {e}")
+    })
 }
 
 const MAX_BENCH_PATH_BYTES: usize = 4_096;
@@ -1681,6 +1687,19 @@ mod tests {
         assert!(parse_u64_flag("+10", "--seed").is_err());
         assert!(parse_u64_flag("", "--seed").is_err());
         assert!(parse_u64_flag("12a", "--seed").is_err());
+
+        let usize_err = parse_usize_flag("sk_live_bench_canary", "--loc")
+            .err()
+            .unwrap_or_default();
+        assert!(usize_err.contains("[REDACTED:K-INV-12]"), "{usize_err}");
+        assert!(!usize_err.contains("bench_canary"), "{usize_err}");
+
+        let u64_err = parse_u64_flag("\x1b[31mSRX-PQC-SK1:u64_canary", "--seed")
+            .err()
+            .unwrap_or_default();
+        assert!(u64_err.contains("[REDACTED:K-INV-12]"), "{u64_err}");
+        assert!(!u64_err.contains("u64_canary"), "{u64_err}");
+        assert!(!u64_err.contains('\x1b'), "{u64_err}");
 
         assert!(
             run_fixtures(&[

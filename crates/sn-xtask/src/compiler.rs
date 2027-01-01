@@ -51,6 +51,7 @@ const MAX_TOKEN_BYTES: usize = 4_096;
 
 fn validate_token(flag: &str, raw: &str) -> Result<String, String> {
     if raw.trim().is_empty()
+        || raw != raw.trim()
         || raw.len() > MAX_TOKEN_BYTES
         || raw.starts_with('-')
         || raw.chars().any(crate::is_control_or_invisible)
@@ -58,6 +59,16 @@ fn validate_token(flag: &str, raw: &str) -> Result<String, String> {
         return Err(format!("Invalid {flag} value."));
     }
     Ok(raw.to_owned())
+}
+
+fn validate_input_path(flag: &str, raw: &str) -> Result<PathBuf, String> {
+    crate::bench::validate_bench_input_path(flag, raw)?;
+    Ok(PathBuf::from(raw))
+}
+
+fn validate_output_path(flag: &str, raw: &str) -> Result<PathBuf, String> {
+    crate::bench::validate_bench_output_path(flag, raw)?;
+    Ok(PathBuf::from(raw))
 }
 
 pub fn print_usage() {
@@ -89,9 +100,18 @@ pub fn print_usage() {
 
 fn parse_budget_bytes(raw: &str) -> Result<usize, String> {
     let val = validate_token("--budget-bytes", raw)?;
-    let parsed = val
-        .parse::<usize>()
-        .map_err(|_| format!("Invalid --budget-bytes '{val}' (expected positive integer)."))?;
+    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "Invalid --budget-bytes '{}' (expected positive integer).",
+            sanitize_arg_for_err(&val)
+        ));
+    }
+    let parsed = val.parse::<usize>().map_err(|_| {
+        format!(
+            "Invalid --budget-bytes '{}' (expected positive integer).",
+            sanitize_arg_for_err(&val)
+        )
+    })?;
     if parsed == 0 {
         return Err("--budget-bytes must be greater than zero.".to_owned());
     }
@@ -108,7 +128,7 @@ fn parse_studio_wasm_args(args: &[String]) -> Result<CompilerAction, String> {
             if out_dir.is_some() {
                 return Err("Duplicate --out flag for `compiler studio-wasm`.".to_owned());
             }
-            out_dir = Some(PathBuf::from(validate_token("--out", val)?));
+            out_dir = Some(validate_output_path("--out", val)?);
             i += 1;
             continue;
         }
@@ -128,7 +148,7 @@ fn parse_studio_wasm_args(args: &[String]) -> Result<CompilerAction, String> {
                 let Some(val) = args.get(i + 1) else {
                     return Err("Missing value for --out.".to_owned());
                 };
-                out_dir = Some(PathBuf::from(validate_token("--out", val)?));
+                out_dir = Some(validate_output_path("--out", val)?);
                 i += 2;
             }
             "--budget-bytes" => {
@@ -213,7 +233,7 @@ fn parse_ddc_args(args: &[String]) -> Result<CompilerAction, String> {
             if out_dir.is_some() {
                 return Err("Duplicate --out flag for `compiler ddc`.".to_owned());
             }
-            out_dir = Some(PathBuf::from(validate_token("--out", val)?));
+            out_dir = Some(validate_output_path("--out", val)?);
             i += 1;
             continue;
         }
@@ -221,7 +241,7 @@ fn parse_ddc_args(args: &[String]) -> Result<CompilerAction, String> {
             if receipt.is_some() {
                 return Err("Duplicate --receipt flag for `compiler ddc`.".to_owned());
             }
-            receipt = Some(PathBuf::from(validate_token("--receipt", val)?));
+            receipt = Some(validate_output_path("--receipt", val)?);
             i += 1;
             continue;
         }
@@ -263,7 +283,7 @@ fn parse_ddc_args(args: &[String]) -> Result<CompilerAction, String> {
                 let Some(val) = args.get(i + 1) else {
                     return Err("Missing value for --out.".to_owned());
                 };
-                out_dir = Some(PathBuf::from(validate_token("--out", val)?));
+                out_dir = Some(validate_output_path("--out", val)?);
                 i += 2;
             }
             "--receipt" => {
@@ -273,7 +293,7 @@ fn parse_ddc_args(args: &[String]) -> Result<CompilerAction, String> {
                 let Some(val) = args.get(i + 1) else {
                     return Err("Missing value for --receipt.".to_owned());
                 };
-                receipt = Some(PathBuf::from(validate_token("--receipt", val)?));
+                receipt = Some(validate_output_path("--receipt", val)?);
                 i += 2;
             }
             "--require-distinct" => {
@@ -338,7 +358,7 @@ fn parse_emit_seed_args(args: &[String]) -> Result<CompilerAction, String> {
             if out.is_some() {
                 return Err("Duplicate --out flag for `compiler emit-seed`.".to_owned());
             }
-            out = Some(PathBuf::from(validate_token("--out", val)?));
+            out = Some(validate_output_path("--out", val)?);
             i += 1;
             continue;
         }
@@ -360,7 +380,7 @@ fn parse_emit_seed_args(args: &[String]) -> Result<CompilerAction, String> {
                 let Some(val) = args.get(i + 1) else {
                     return Err("Missing value for --out.".to_owned());
                 };
-                out = Some(PathBuf::from(validate_token("--out", val)?));
+                out = Some(validate_output_path("--out", val)?);
                 i += 2;
             }
             "-h" | "--help" => {
@@ -410,7 +430,7 @@ fn parse_build_native_args(args: &[String]) -> Result<CompilerAction, String> {
             if out.is_some() {
                 return Err("Duplicate --out flag for `compiler build-native`.".to_owned());
             }
-            out = Some(PathBuf::from(validate_token("--out", val)?));
+            out = Some(validate_output_path("--out", val)?);
             i += 1;
             continue;
         }
@@ -442,7 +462,7 @@ fn parse_build_native_args(args: &[String]) -> Result<CompilerAction, String> {
                 let Some(val) = args.get(i + 1) else {
                     return Err("Missing value for --out.".to_owned());
                 };
-                out = Some(PathBuf::from(validate_token("--out", val)?));
+                out = Some(validate_output_path("--out", val)?);
                 i += 2;
             }
             "-h" | "--help" => {
@@ -526,7 +546,7 @@ pub fn parse_args(args: &[String]) -> Result<CompilerAction, String> {
             if out_dir.is_some() {
                 return Err("Duplicate --out flag for `compiler build`.".to_owned());
             }
-            out_dir = Some(PathBuf::from(validate_token("--out", val)?));
+            out_dir = Some(validate_output_path("--out", val)?);
             i += 1;
             continue;
         }
@@ -534,7 +554,7 @@ pub fn parse_args(args: &[String]) -> Result<CompilerAction, String> {
             if seed.is_some() {
                 return Err("Duplicate --seed flag for `compiler build`.".to_owned());
             }
-            seed = Some(PathBuf::from(validate_token("--seed", val)?));
+            seed = Some(validate_input_path("--seed", val)?);
             i += 1;
             continue;
         }
@@ -542,7 +562,7 @@ pub fn parse_args(args: &[String]) -> Result<CompilerAction, String> {
             if entry.is_some() {
                 return Err("Duplicate --entry flag for `compiler build`.".to_owned());
             }
-            entry = Some(PathBuf::from(validate_token("--entry", val)?));
+            entry = Some(validate_input_path("--entry", val)?);
             i += 1;
             continue;
         }
@@ -574,7 +594,7 @@ pub fn parse_args(args: &[String]) -> Result<CompilerAction, String> {
                 let Some(val) = args.get(i + 1) else {
                     return Err("Missing value for --out.".to_owned());
                 };
-                out_dir = Some(PathBuf::from(validate_token("--out", val)?));
+                out_dir = Some(validate_output_path("--out", val)?);
                 i += 2;
             }
             "--seed" => {
@@ -584,7 +604,7 @@ pub fn parse_args(args: &[String]) -> Result<CompilerAction, String> {
                 let Some(val) = args.get(i + 1) else {
                     return Err("Missing value for --seed.".to_owned());
                 };
-                seed = Some(PathBuf::from(validate_token("--seed", val)?));
+                seed = Some(validate_input_path("--seed", val)?);
                 i += 2;
             }
             "--entry" => {
@@ -594,7 +614,7 @@ pub fn parse_args(args: &[String]) -> Result<CompilerAction, String> {
                 let Some(val) = args.get(i + 1) else {
                     return Err("Missing value for --entry.".to_owned());
                 };
-                entry = Some(PathBuf::from(validate_token("--entry", val)?));
+                entry = Some(validate_input_path("--entry", val)?);
                 i += 2;
             }
             "-h" | "--help" => {
@@ -1550,6 +1570,45 @@ mod tests {
             };
             assert!(!err.contains('\x1b'), "ESC leaked in {err:?}");
             assert!(!err.contains('\u{202E}'), "RLO leaked in {err:?}");
+        }
+    }
+
+    #[test]
+    fn compiler_parse_args_hardens_budget_tokens_and_paths() {
+        assert!(parse_args(&strs(&["studio-wasm", "--budget-bytes", "+1024"])).is_err());
+        let budget_err = parse_args(&strs(&[
+            "studio-wasm",
+            "--budget-bytes",
+            "sk_live_budget_canary",
+        ]))
+        .err()
+        .unwrap_or_default();
+        assert!(
+            budget_err.contains("[REDACTED:K-INV-12]"),
+            "unexpected: {budget_err}"
+        );
+        assert!(
+            !budget_err.contains("budget_canary"),
+            "secret leaked: {budget_err}"
+        );
+
+        assert!(parse_args(&strs(&["build", "--cc", " clang "])).is_err());
+        assert!(parse_args(&strs(&["build", "--out", " out "])).is_err());
+        assert!(parse_args(&strs(&["build", "--seed", "../seed.c"])).is_ok());
+
+        for bad in [
+            vec!["build", "--out", "../escape"],
+            vec!["build", "--out", "a/CON.c"],
+            vec!["ddc", "--receipt", "a\\LPT0.txt"],
+            vec!["emit-seed", "--out", "a/foo:ads"],
+            vec!["build-native", "--out", "a/bar."],
+            vec!["build", "--seed", "a/CONIN$"],
+            vec!["build", "--entry", "a/foo:stream"],
+        ] {
+            assert!(
+                parse_args(&strs(&bad)).is_err(),
+                "expected rejection for {bad:?}"
+            );
         }
     }
 

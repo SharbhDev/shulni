@@ -448,8 +448,10 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
             "--receipt" | "--srx-sn" => {
                 let val = crate::bench::next_flag_value(args, &mut i, flag)?;
                 let slot = if flag == "--receipt" {
+                    crate::bench::validate_bench_output_path(flag, &val)?;
                     &mut receipt
                 } else {
+                    crate::bench::validate_bench_input_path(flag, &val)?;
                     &mut srx_sn
                 };
                 if slot.is_some() {
@@ -746,6 +748,24 @@ node: { title: "spsc_pop" label: "spsc_pop\nglue.c:29:10\n24 bytes (static)" }
         assert!(!md.contains('\x1b'), "{md}");
         assert!(!md.contains('\u{202E}'), "{md}");
         assert!(!md.contains("tc_secret"), "{md}");
+
+        for (args, expected) in [
+            (["--receipt", "../escape.md"], "must not contain '..'"),
+            (["--receipt", "a/CON.md"], "invalid path for"),
+            (["--receipt", "a/foo:ads"], "invalid path for"),
+            (["--receipt", " out.md "], "invalid path for"),
+            (["--srx-sn", "-bad"], "invalid path for"),
+            (["--srx-sn", "a\\LPT0"], "invalid path for"),
+        ] {
+            let owned = [args[0].to_owned(), args[1].to_owned()];
+            let path_err = run(Path::new("."), &owned)
+                .err()
+                .ok_or_else(|| format!("expected path error for {args:?}"))?;
+            assert!(
+                path_err.contains(expected),
+                "unexpected error for {args:?}: {path_err}"
+            );
+        }
         Ok(())
     }
 }
