@@ -84,3 +84,5 @@ kata: 41-crew-manifest-cap|developer|beginner|rustc_test|main.rs|adds_rescued_di
 hint: 41-crew-manifest-cap|Return (0, found) early if crew >= cap, then take added = found.min(cap.saturating_sub(crew)).
 kata: 42-ring-regen-check|developer|beginner|rustc_test|main.rs|regenerates_only_when_ring_is_fully_destroyed|Check Defense Ring Regeneration|Return true only when total_segments > 0 and alive_segments == 0.
 hint: 42-ring-regen-check|Combine total_segments > 0 && alive_segments == 0.
+kata: 43-silo-fuel-refill|developer|beginner|rustc_test|main.rs|caps_fuel_silo_refill_at_tank_limit|Cap Fuel Silo Refill|Add gain to fuel with saturating_add and clamp the result at cap with min.
+hint: 43-silo-fuel-refill|Use fuel.saturating_add(gain).min(cap).

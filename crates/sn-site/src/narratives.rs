@@ -65,7 +65,7 @@ macro_rules! rec {
     };
 }
 
-pub const EXPECTED_FLAGSHIP_COUNT: usize = 42;
+pub const EXPECTED_FLAGSHIP_COUNT: usize = 43;
 pub const EXPECTED_ARCADE_COUNT: usize = 6;
 
 pub const GAME_NARRATIVES: &[GameNarrativeRecord] = &[
@@ -1174,6 +1174,29 @@ pub const GAME_NARRATIVES: &[GameNarrativeRecord] = &[
         "/learn/studio/",
         "Check kata 42 in Compiler Studio",
         "cargo xtask learn start 42-ring-regen-check"
+    ),
+    rec!(
+        "slagfort",
+        Flagship,
+        "Silo Fuel Refill Fortress",
+        "Memory and Bounds",
+        "Models isometric barrier gates and saturating fuel silo refills under fixed tank limits.",
+        "SN-P08",
+        "principles/regions.md",
+        "specs/memory.md",
+        "adr/0002-memory-model.md",
+        "crates/sn-base/src/lib.rs",
+        "memory",
+        "https://doi.org/10.1006/inco.1996.2613",
+        "Tofte & Talpin (1997)",
+        [
+            ("Silo refill", "Saturate fuel at tank cap"),
+            ("Gate gap", "Check inclusive altitude band"),
+            ("Slag Salvo", "Bounded near-trench purge")
+        ],
+        "/learn/studio/",
+        "Check kata 43 in Compiler Studio",
+        "cargo xtask learn start 43-silo-fuel-refill"
     ),
 ];
 
