@@ -12,9 +12,9 @@ This directory stores desktop, ultrawide, and mobile wallpapers built from Shuln
 <!-- srx:brand:start:inventory_wallpapers -->
 | Path | Class | Size | Bytes |
 | :--- | :--- | :--- | ---: |
-| `brand/wallpapers/desktop-shulni-foundry-2560x1440.jpg` | generated | 2560x1440 | 215026 |
-| `brand/wallpapers/mobile-shulni-foundry-1290x2796.jpg` | generated | 1290x2796 | 197897 |
-| `brand/wallpapers/ultrawide-shulni-foundry-3440x1440.jpg` | generated | 3440x1440 | 250077 |
+| `brand/wallpapers/desktop-shulni-foundry-2560x1440.jpg` | generated | 2560x1440 | 199045 |
+| `brand/wallpapers/mobile-shulni-foundry-1290x2796.jpg` | generated | 1290x2796 | 183795 |
+| `brand/wallpapers/ultrawide-shulni-foundry-3440x1440.jpg` | generated | 3440x1440 | 234134 |
 | `brand/wallpapers/desktop-shulni-2560x1440.jpg` | curated | 2560x1440 | 541864 |
 | `brand/wallpapers/desktop-shulni-ascending-surge-2560x1440.jpg` | curated | 2560x1440 | 541024 |
 | `brand/wallpapers/desktop-shulni-canyon-ascent-2560x1440.jpg` | curated | 2560x1440 | 559030 |
