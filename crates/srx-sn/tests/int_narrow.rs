@@ -125,6 +125,12 @@ fn typed_narrowing_rejected_ir_int_narrow_before_emit() -> Result<(), String> {
                 "{name}: expected exactly one IR_INT_NARROW, got {errs:?}"
             ));
         }
+        if !errs[0].message.contains("Hint:") {
+            return Err(format!(
+                "{name}: expected IR_INT_NARROW Hint, got {}",
+                errs[0].message
+            ));
+        }
         for subcommand in ["emit-c11", "emit-wasm"] {
             if cli_emit_writes_output(&format!("narrow_{name}"), &src, subcommand)? {
                 return Err(format!("{name}: {subcommand} produced output"));

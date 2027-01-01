@@ -652,7 +652,7 @@ fn narrow_message(from: &IrTy, to: &IrTy) -> String {
         .unwrap_or_default();
     let target = format!("{to:?}").to_ascii_lowercase();
     format!(
-        "Implicit integer conversion from {from:?} to {to:?} can change the value. Use a target type that holds every {from:?} value{hint}, or convert explicitly with 'as_{target}_wrap(x)' / 'try_{target}(x)'."
+        "Implicit integer conversion from {from:?} to {to:?} can change the value. Hint: use a target type that holds every {from:?} value{hint}, or convert explicitly with 'as_{target}_wrap(x)' / 'try_{target}(x)'."
     )
 }
 

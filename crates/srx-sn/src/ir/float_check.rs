@@ -467,10 +467,22 @@ impl<'a> FloatCheck<'a> {
     }
 
     fn type_mismatch(&mut self, target: &IrTy, span: Span) {
-        let hint = if self.env().is_aggregate(target) {
-            "Hint: build the target value field by field or element by element. If a leading 'None' gives the type, add a type annotation to the 'let'."
-        } else {
-            "Hint: do not assign an aggregate value to a scalar type. Read a field, index, or payload, or wrap the value only when the target is 'Option' or 'Result'."
+        let hint = match target {
+            IrTy::Handle(_) => {
+                "Hint: pass a Handle<T> parameter or keep the Handle<T> returned by 'slab_acquire' or 'reactor_submit_io'."
+            }
+            IrTy::Ref { is_mut: true, .. } => {
+                "Hint: pass the matching '&mut T' parameter. Do not rebuild the referent."
+            }
+            IrTy::Ref { is_mut: false, .. } => {
+                "Hint: pass the matching '&T' parameter. Do not rebuild the referent."
+            }
+            _ if self.env().is_aggregate(target) => {
+                "Hint: build the target value field by field or element by element. If a leading 'None' gives the type, add a type annotation to the 'let'."
+            }
+            _ => {
+                "Hint: do not assign an aggregate value to a scalar type. Read a field, index, or payload, or wrap the value only when the target is 'Option' or 'Result'."
+            }
         };
         self.diag(
             crate::catalog::DIAG_IR_TYPE_MISMATCH,

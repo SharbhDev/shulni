@@ -9854,6 +9854,11 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
         "arena_write_byte(&mut arena, slice, index, value)",
     );
     check_pkg_hint(
+        "arena_reset_arity_hint",
+        "use sn_base::slice::FrameArena256\nuse sn_base::slice::arena_reset\npub fn f(a: &mut FrameArena256) -> U32 ! {} { arena_reset(a, 0)\n 0 }\n",
+        "arena_reset(&mut arena)",
+    );
+    check_pkg_hint(
         "yield_io_import_hint",
         "use sn_sys::reactor::yield_io\npub fn f() -> Unit ! {Io} { yield_io() }\n",
         "omit every 'use' import",

@@ -336,4 +336,36 @@ fn type_mismatch_hints_separate_aggregate_and_scalar_targets() {
         scalar.contains("Hint: do not assign an aggregate value to a scalar type"),
         "{scalar}"
     );
+
+    let handle = check_source(
+        "handle.sn",
+        "pub fn f(a: [U8; 2]) -> U64 ! {} { let h: Handle<U64> = a  0 }\n",
+    )
+    .err()
+    .unwrap_or_default()
+    .into_iter()
+    .map(|d| d.message)
+    .collect::<Vec<_>>()
+    .join("\n");
+    assert!(
+        handle.contains("Hint: pass a Handle<T> parameter or keep the Handle<T>"),
+        "{handle}"
+    );
+
+    let borrow = check_source(
+        "borrow.sn",
+        &format!(
+            "{PRELUDE}fn take(r: &mut P) -> U8 ! {{}} {{ r.x }}\npub fn f(h: Handle<U64>) -> U8 ! {{}} {{ take(h) }}\n"
+        ),
+    )
+    .err()
+    .unwrap_or_default()
+    .into_iter()
+    .map(|d| d.message)
+    .collect::<Vec<_>>()
+    .join("\n");
+    assert!(
+        borrow.contains("Hint: pass the matching '&mut T' parameter"),
+        "{borrow}"
+    );
 }
