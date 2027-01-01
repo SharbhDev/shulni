@@ -12,9 +12,9 @@ Do not edit projected files (`AGENTS.md`, `GEMINI.md`, `.claude/`, `.gemini/`, `
 | [skills/](./skills/) | Generated door skills plus four hand-authored skills (`agent-edit`, `worktree-commit`, `research`, `design-refresh`) mirrored to `.claude/skills/` and `.grok/skills/`. |
 | [hooks.yaml](./hooks.yaml) | Best-effort UX hygiene hook config for Antigravity. |
 
-## Door List (`14`)
+## Door List (`15`)
 
-`brainstorm`, `check`, `fix`, `hyperplan`, `land`, `map`, `onboard`, `report`, `review`, `scout`, `ship`, `spec`, `start`, `triage`.
+`brainstorm`, `check`, `fix`, `hyperplan`, `land`, `map`, `onboard`, `promote`, `report`, `review`, `scout`, `ship`, `spec`, `start`, `triage`.
 
 ## Commands
 

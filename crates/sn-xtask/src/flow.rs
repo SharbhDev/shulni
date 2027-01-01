@@ -462,10 +462,10 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<(), String> {
         .status()
         .map_err(|e| format!("Cannot run '{bin_shown}': {e}."))?;
     if !status.success() {
-        return Err(format!(
-            "srx-flow exited with status {}.",
-            status.code().unwrap_or(1)
-        ));
+        // Keep the child exit code. The `/fix` door branches on `issue validate-intake` exit codes.
+        let code = status.code().unwrap_or(1);
+        eprintln!("ERROR: srx-flow exited with status {code}.");
+        std::process::exit(code);
     }
     Ok(())
 }

@@ -55,7 +55,12 @@ All canonical rules and command templates live under `.agents/`. Project across 
 | `/ship` | Pick next ready task from `plan/README.md`, implement, verify, and sync DAG. |
 | `/scout` | Refresh live-verified peer language dossiers and `design/landscape.md`. |
 | `/brainstorm` | Stress-test proposed language changes against permanent invariants. |
+| `/map` | Build a read-only map of crates, `.sn` modules, gates, and dependencies. |
+| `/hyperplan` | Run parallel research, compare designs, and audit the plan in a cold context. |
+| `/onboard` | Give a read-only tour of the layout, quickstart, and katas. |
+| `/report` | Report readiness, or draft, redact, and file a bug or feature issue. |
 | `/land` | Run `pre-commit` + `site check` (with optional `--reviewed-head <40-hex>`), commit with DCO + SSH sign, rebase, land on `origin/main`, and clean the worktree. |
+| `/promote` | Audit landed commits and advance the `shulni` submodule pin in `Tantrh/sharbh`. |
 
 Shulni delegates `cargo xtask flow` and `cargo xtask agents render|check` to canonical `srx-flow` ([Sharbh unified `/fix` workflow design](https://github.com/Tantrh/sharbh/blob/main/design/fix.md)).
 

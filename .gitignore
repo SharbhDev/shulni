@@ -50,3 +50,6 @@ rustc-ice-*.txt
 
 # G15 llguidance benchmark tokenizer cache (pinned upstream download, never commit)
 .srx/llg-cache/
+
+# Local agent run notes (never commit)
+.srx/runs/

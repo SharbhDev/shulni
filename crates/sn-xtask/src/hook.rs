@@ -5,7 +5,7 @@ use std::process::Command;
 
 const MAX_COMMIT_MSG_BYTES: u64 = 256 * 1024;
 
-pub const HOOK_NAMES: &[&str] = &["pre-commit", "commit-msg"];
+pub const HOOK_NAMES: &[&str] = &["pre-commit", "commit-msg", "pre-push"];
 
 #[cfg(unix)]
 fn chmod_hooks_nofollow(hooks_dir: &Path) -> Result<(), String> {

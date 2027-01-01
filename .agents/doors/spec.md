@@ -1,5 +1,6 @@
 ---
 description: Draft or update a Shulni specification, ADR, or grammar rule with cold checks.
+manual: true
 ---
 
 Update `specs/` and `adr/` together when grammar, IR, ABI, or backend contracts change.

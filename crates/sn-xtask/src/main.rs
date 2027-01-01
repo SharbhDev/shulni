@@ -30,6 +30,7 @@ enum CliAction<'a> {
     InstallHooks,
     HookPreCommit,
     HookCommitMsg(&'a [String]),
+    HookPrePush,
     HookPreTool,
 }
 
@@ -369,6 +370,7 @@ fn parse_cli_args(args: &[String]) -> Result<CliAction<'_>, String> {
                 Ok(CliAction::HookPreCommit)
             }
             Some("commit-msg") => Ok(CliAction::HookCommitMsg(&rest[1..])),
+            Some("pre-push") => Ok(CliAction::HookPrePush),
             Some("pre-tool") => {
                 reject_extra_args("hook pre-tool", &rest[1..])?;
                 Ok(CliAction::HookPreTool)
@@ -378,7 +380,7 @@ fn parse_cli_args(args: &[String]) -> Result<CliAction<'_>, String> {
                 sanitize_err_token(other)
             )),
             None => Err(
-                "Missing hook subcommand (expected `pre-commit`, `commit-msg`, or `pre-tool`)."
+                "Missing hook subcommand (expected `pre-commit`, `commit-msg`, `pre-push`, or `pre-tool`)."
                     .to_owned(),
             ),
         },
@@ -468,6 +470,7 @@ fn print_usage() {
     println!("  install-hooks           Configure git core.hooksPath .githooks");
     println!("  hook pre-commit         Run version, docs, plan, agents, gates, and fmt checks");
     println!("  hook commit-msg <file>  Verify DCO 1.1 Signed-off-by trailer");
+    println!("  hook pre-push           Block deletion and non-fast-forward pushes of main");
     println!("  hook pre-tool           Best-effort UX hygiene hook check");
 }
 
@@ -529,6 +532,7 @@ fn run() -> Result<(), String> {
         CliAction::InstallHooks => sn_xtask::hook::install_hooks(&root),
         CliAction::HookPreCommit => sn_xtask::hook::pre_commit(&root),
         CliAction::HookCommitMsg(sub) => sn_xtask::hook::commit_msg(&root, sub),
+        CliAction::HookPrePush => sn_xtask::push::pre_push(&root),
         CliAction::HookPreTool => sn_xtask::hook::pre_tool(),
     }
 }
