@@ -5,7 +5,9 @@ use crate::compiler_native_depot::DEPOT_C_SRC;
 use crate::compiler_native_fs::PKG_AND_FS_C_SRC;
 use crate::compiler_native_guide::guide_c_source;
 use crate::compiler_native_inspect::INSPECT_WAVE_C_SRC;
+use crate::compiler_native_map_trap::MAP_TRAP_C_SRC;
 use crate::compiler_native_pkg::LOCK_AND_BUNDLE_C_SRC;
+use crate::compiler_native_scrub::SCRUB_AND_YAML_C_SRC;
 use crate::compiler_native_sha256::SHA256_AND_LOCK_C_SRC;
 use crate::compiler_seed::SeedScale;
 use crate::compiler_seed_scale::HOST_STAGE2_LIB_SN;
@@ -77,6 +79,7 @@ const CLI_MAIN_C_SRC: &str = concat!(
     "    if (strcmp(cmd, \"grammar-ebnf\") == 0) return s0_cmd_grammar_ebnf(argc, argv);\n",
     "    if (strcmp(cmd, \"guide\") == 0) return s0_cmd_guide(argc, argv);\n",
     "    if (strcmp(cmd, \"inspect-wave\") == 0) return s0_cmd_inspect_wave(argc, argv);\n",
+    "    if (strcmp(cmd, \"map-trap\") == 0) return s0_cmd_map_trap(argc, argv);\n",
     "    if (strcmp(cmd, \"check\") == 0) {\n",
     "        is_pkg = 0; is_emit = 0; is_lock = 0;\n",
     "    } else if (strcmp(cmd, \"emit-c11\") == 0 || strcmp(cmd, \"emit-c23\") == 0) {\n",
@@ -190,7 +193,7 @@ const CLI_MAIN_C_SRC: &str = concat!(
 ///
 /// Supports `--version`/`-V`, `check`, `emit-c11`/`emit-c23`, `pkg-check`,
 /// `pkg-emit-c11`/`pkg-emit-c23`, `pkg-lock`, `stdlib-index`, `grammar-ebnf`,
-/// `guide`, and `inspect-wave`, with cryptographic `sn.lock` SHA-256 verification
+/// `guide`, `inspect-wave`, and `map-trap`, with cryptographic `sn.lock` SHA-256 verification
 /// and `SRX_SN_BACKEND=rust` exit code `4`.
 pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
     static DRIVER: OnceLock<String> = OnceLock::new();
@@ -203,6 +206,8 @@ pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
                 + LOCK_AND_BUNDLE_C_SRC.len()
                 + guide_c.len()
                 + INSPECT_WAVE_C_SRC.len()
+                + SCRUB_AND_YAML_C_SRC.len()
+                + MAP_TRAP_C_SRC.len()
                 + CLI_MAIN_C_SRC.len(),
         );
         s.push_str(PKG_AND_FS_C_SRC);
@@ -211,6 +216,8 @@ pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
         s.push_str(LOCK_AND_BUNDLE_C_SRC);
         s.push_str(&guide_c);
         s.push_str(INSPECT_WAVE_C_SRC);
+        s.push_str(SCRUB_AND_YAML_C_SRC);
+        s.push_str(MAP_TRAP_C_SRC);
         s.push_str(CLI_MAIN_C_SRC);
         s
     })
@@ -372,7 +379,11 @@ fn smoke_test_pkg_lock_and_tamper(bin_path: &Path) -> Result<(), String> {
     res
 }
 
-fn smoke_test_native_compiler(repo_root: &Path, bin_path: &Path) -> Result<(), String> {
+fn smoke_test_native_compiler(
+    repo_root: &Path,
+    bin_path: &Path,
+    oracle_bin: Option<&Path>,
+) -> Result<(), String> {
     crate::compiler::run_checked_cmd(
         Command::new(bin_path).arg("--version"),
         "native srx-sn --version",
@@ -432,6 +443,7 @@ fn smoke_test_native_compiler(repo_root: &Path, bin_path: &Path) -> Result<(), S
     smoke_test_pkg_lock_and_tamper(bin_path)?;
     smoke_test_native_guide(repo_root, bin_path)?;
     smoke_test_native_inspect_wave(repo_root, bin_path)?;
+    smoke_test_native_map_trap(bin_path, oracle_bin)?;
     let retired = Command::new(bin_path)
         .env("SRX_SN_BACKEND", "rust")
         .arg("--version")
@@ -515,7 +527,11 @@ pub fn build_native_compiler(
         opt,
         "compile native self-hosted srx-sn",
     )?;
-    smoke_test_native_compiler(repo_root, &out_path)?;
+    smoke_test_native_compiler(
+        repo_root,
+        &out_path,
+        (srx_sn != out_path).then_some(srx_sn.as_path()),
+    )?;
     crate::write_atomic_nofollow(&stamp_path, stamp.as_bytes())?;
     Ok(out_path)
 }
@@ -643,6 +659,306 @@ fn smoke_test_native_inspect_wave(repo_root: &Path, bin_path: &Path) -> Result<(
     Ok(())
 }
 
+fn run_map_trap_case(
+    bin: &Path,
+    args: &[&str],
+    expected_code: i32,
+    expected_stdout: Option<&str>,
+    label: &str,
+) -> Result<String, String> {
+    let out = Command::new(bin)
+        .args(args)
+        .output()
+        .map_err(|e| format!("Failed spawning {label}: {e}"))?;
+    if out.status.code() != Some(expected_code) {
+        return Err(format!(
+            "{label} exited {:?}, expected {expected_code}: {}",
+            out.status.code(),
+            crate::verify::sanitize_stderr_snippet(&out.stderr)
+        ));
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    if let Some(exp) = expected_stdout
+        && stdout.trim() != exp
+    {
+        return Err(format!(
+            "{label} stdout mismatch: got {:?}, expected {:?}",
+            stdout.trim(),
+            exp
+        ));
+    }
+    Ok(stdout)
+}
+
+fn smoke_test_native_map_trap(bin_path: &Path, oracle_bin: Option<&Path>) -> Result<(), String> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!(
+        "sn-xtask-native-map-trap-{}-{nanos}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    crate::ensure_safe_dir_nofollow(&tmp)?;
+
+    let res = (|| -> Result<(), String> {
+        let c11_map = tmp.join("mod.map.yaml");
+        crate::write_atomic_nofollow(
+            &c11_map,
+            b"schema_version: 2\nprofile: \"host\"\ntrap_sink: \"abort\"\nfile: \"src/mod.sn\"\nentries:\n  - fn_path: \"div_fn\"\n    c_symbol: \"sn_div\"\n    line: 4\n    col: 1\n    c_start_line: 10\n    c_end_line: 30\n    body_hash: \"h_outer\"\n  - fn_path: \"div_fn@inner\"\n    c_symbol: \"sn_div_inner\"\n    line: 7\n    col: 5\n    c_start_line: 14\n    c_end_line: 18\n    body_hash: \"h_inner\"\ntrap_sites:\n  - mod_tag_24: 1\n    fn_tag_24: 2\n    local_idx: 0\n    fault_kind_word: 0x12345604\n    site_id: 0x00000001\n    fault_kind: 4\n    file: \"src/mod.sn\"\n    line: 7\n    col: 5\n    fn_name: \"div_fn\"\n    body_hash: \"h_inner\"\n  - mod_tag_24: 1\n    fn_tag_24: 2\n    local_idx: 1\n    fault_kind_word: 0x12345605\n    site_id: 0x00000001\n    fault_kind: 5\n    file: \"src/mod.sn\"\n    line: 8\n    col: 5\n    fn_name: \"div_fn\"\n    body_hash: \"h_inner\"\n  - mod_tag_24: 1\n    fn_tag_24: 3\n    local_idx: 0\n    fault_kind_word: 0xABCDEF00\n    site_id: 0x00000009\n    fault_kind: 0\n    file: \"src/mod.sn\"\n    line: 12\n    col: 3\n    fn_name: \"wild_fn\"\n    body_hash: \"h_wild\"\n",
+        )?;
+        let c11_s = c11_map.to_string_lossy().into_owned();
+        let wasm_map = tmp.join("mod.wasm.map.yaml");
+        crate::write_atomic_nofollow(
+            &wasm_map,
+            b"schema_version: 1\ntarget: \"wasm32-wasi-0.3\"\nfile: \"src/mod.sn\"\nentries:\n  - fn_path: \"add_fn\"\n    wasm_export: \"sn_add\"\n    wasm_func_index: 3\n    wasm_code_offset: 10\n    wasm_code_len: 8\n    line: 20\n    col: 2\n    body_hash: \"h_wasm\"\n",
+        )?;
+        let wasm_s = wasm_map.to_string_lossy().into_owned();
+        let map_dir = tmp.join("maps");
+        crate::ensure_safe_dir_nofollow(&map_dir)?;
+        crate::write_atomic_nofollow(
+            &map_dir.join("a.map.yaml"),
+            fs::read(&c11_map).map_err(|e| e.to_string())?.as_slice(),
+        )?;
+        let dir_s = map_dir.to_string_lossy().into_owned();
+
+        let cases: &[(&[&str], &str, &str)] = &[
+            (
+                &["map-trap", "--map", &c11_s, "--symbol", "sn_div"],
+                "file=src/mod.sn line=4 col=1 fn_path=div_fn body_hash=h_outer",
+                "c11 --symbol",
+            ),
+            (
+                &["map-trap", "--map", &c11_s, "--symbol", "_sn_div"],
+                "file=src/mod.sn line=4 col=1 fn_path=div_fn body_hash=h_outer",
+                "c11 --symbol leading underscore",
+            ),
+            (
+                &["map-trap", "--map", &c11_s, "--line", "15"],
+                "file=src/mod.sn line=7 col=5 fn_path=div_fn@inner body_hash=h_inner",
+                "c11 --line narrowest",
+            ),
+            (
+                &["map-trap", "--map", &wasm_s, "--symbol", "sn_add"],
+                "file=src/mod.sn line=20 col=2 fn_path=add_fn wasm_func_index=3 body_hash=h_wasm",
+                "wasm --symbol",
+            ),
+            (
+                &["map-trap", "--map", &wasm_s, "--func-index", "3"],
+                "file=src/mod.sn line=20 col=2 fn_path=add_fn wasm_func_index=3 body_hash=h_wasm",
+                "wasm --func-index",
+            ),
+            (
+                &["map-trap", "--map", &wasm_s, "--wasm-offset", "12"],
+                "file=src/mod.sn line=20 col=2 fn_path=add_fn wasm_func_index=3 body_hash=h_wasm",
+                "wasm --wasm-offset",
+            ),
+            (
+                &[
+                    "map-trap",
+                    "--map-dir",
+                    &dir_s,
+                    "--fault",
+                    "0x12345604",
+                    "--site",
+                    "0x00000001",
+                ],
+                "src/mod.sn:7:5 fn=div_fn fault=DivByZero site=0x00000001 body_hash=h_inner",
+                "map-dir DivByZero",
+            ),
+            (
+                &[
+                    "map-trap",
+                    "--map-dir",
+                    &dir_s,
+                    "--fault",
+                    "0x12345605",
+                    "--site",
+                    "0x00000001",
+                ],
+                "src/mod.sn:8:5 fn=div_fn fault=DivOverflow site=0x00000001 body_hash=h_inner",
+                "map-dir DivOverflow",
+            ),
+            (
+                &[
+                    "map-trap",
+                    "--map-dir",
+                    &dir_s,
+                    "--fault",
+                    "0xABCDEF07",
+                    "--site",
+                    "0x00000009",
+                ],
+                "src/mod.sn:12:3 fn=wild_fn fault=Bounds site=0x00000009 body_hash=h_wild",
+                "map-dir wildcard fault_kind",
+            ),
+        ];
+        for (args, expected, label) in cases {
+            let native_out = run_map_trap_case(bin_path, args, 0, Some(expected), label)?;
+            if let Some(oracle) = oracle_bin {
+                let oracle_out = run_map_trap_case(oracle, args, 0, Some(expected), label)?;
+                if native_out != oracle_out {
+                    return Err(format!("map-trap oracle mismatch on {label}"));
+                }
+            }
+        }
+
+        // Fail-closed usage/hex/fault checks.
+        let _ = run_map_trap_case(
+            bin_path,
+            &["map-trap", "--map", &c11_s, "--map-dir", &dir_s],
+            3,
+            None,
+            "map + map-dir",
+        )?;
+        let _ = run_map_trap_case(
+            bin_path,
+            &["map-trap", "--map", &c11_s, "--line", "1", "--line", "2"],
+            3,
+            None,
+            "duplicate flag",
+        )?;
+        let _ = run_map_trap_case(
+            bin_path,
+            &[
+                "map-trap",
+                "--map-dir",
+                &dir_s,
+                "--fault",
+                "not_hex",
+                "--site",
+                "0x1",
+            ],
+            3,
+            None,
+            "bad hex",
+        )?;
+        let _ = run_map_trap_case(
+            bin_path,
+            &[
+                "map-trap",
+                "--map-dir",
+                &dir_s,
+                "--fault",
+                "0x123456FF",
+                "--site",
+                "0x00000001",
+            ],
+            1,
+            None,
+            "unknown fault",
+        )?;
+
+        // Mixed profile, duplicate mod_tag_24, and duplicate (mod_tag_24, fn_tag_24).
+        for (name, body, label) in [
+            (
+                "mixed_profile",
+                b"schema_version: 2\nprofile: \"rp2350\"\ntrap_sink: \"abort\"\nfile: \"src/b.sn\"\nentries:\ntrap_sites:\n".as_slice(),
+                "mixed profile",
+            ),
+            (
+                "dup_mod_tag",
+                b"schema_version: 2\nprofile: \"host\"\ntrap_sink: \"abort\"\nfile: \"src/b.sn\"\nentries:\ntrap_sites:\n  - mod_tag_24: 1\n    fn_tag_24: 9\n    local_idx: 0\n    fault_kind_word: 0x00000104\n    site_id: 0x00000001\n    fault_kind: 4\n    file: \"src/b.sn\"\n    line: 1\n    col: 1\n    fn_name: \"b\"\n    body_hash: \"hb\"\n".as_slice(),
+                "duplicate mod_tag_24",
+            ),
+            (
+                "dup_fn_tag",
+                b"schema_version: 2\nprofile: \"host\"\ntrap_sink: \"abort\"\nfile: \"src/mod.sn\"\nentries:\ntrap_sites:\n  - mod_tag_24: 1\n    fn_tag_24: 2\n    local_idx: 0\n    fault_kind_word: 0x00000104\n    site_id: 0x00000002\n    fault_kind: 4\n    file: \"src/mod.sn\"\n    line: 1\n    col: 1\n    fn_name: \"other_fn\"\n    body_hash: \"ho\"\n".as_slice(),
+                "duplicate fn_tag_24",
+            ),
+        ] {
+            let bad_dir = tmp.join(name);
+            crate::ensure_safe_dir_nofollow(&bad_dir)?;
+            crate::write_atomic_nofollow(
+                &bad_dir.join("a.map.yaml"),
+                fs::read(&c11_map).map_err(|e| e.to_string())?.as_slice(),
+            )?;
+            crate::write_atomic_nofollow(&bad_dir.join("b.map.yaml"), body)?;
+            let bad_s = bad_dir.to_string_lossy().into_owned();
+            let _ = run_map_trap_case(
+                bin_path,
+                &[
+                    "map-trap",
+                    "--map-dir",
+                    &bad_s,
+                    "--fault",
+                    "0x12345604",
+                    "--site",
+                    "0x00000001",
+                ],
+                1,
+                None,
+                label,
+            )?;
+        }
+
+        // K-INV-12 plain and ANSI-obfuscated secret maps fail closed.
+        let secret_plain = tmp.join("secret_plain.map.yaml");
+        crate::write_atomic_nofollow(
+            &secret_plain,
+            b"schema_version: 2\nfile: \"Bearer topsecret\"\nentries:\n",
+        )?;
+        let sp_s = secret_plain.to_string_lossy().into_owned();
+        let _ = run_map_trap_case(
+            bin_path,
+            &["map-trap", "--map", &sp_s, "--symbol", "x"],
+            1,
+            None,
+            "K-INV-12 plain",
+        )?;
+        let secret_ansi = tmp.join("secret_ansi.map.yaml");
+        crate::write_atomic_nofollow(
+            &secret_ansi,
+            b"schema_version: 2\nfile: \"sk-a\x1b[31mnt-secret\"\nentries:\n",
+        )?;
+        let sa_s = secret_ansi.to_string_lossy().into_owned();
+        let _ = run_map_trap_case(
+            bin_path,
+            &["map-trap", "--map", &sa_s, "--symbol", "x"],
+            1,
+            None,
+            "K-INV-12 ansi",
+        )?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let sym_map = tmp.join("sym.map.yaml");
+            symlink(&c11_map, &sym_map).map_err(|e| e.to_string())?;
+            let sm_s = sym_map.to_string_lossy().into_owned();
+            let _ = run_map_trap_case(
+                bin_path,
+                &["map-trap", "--map", &sm_s, "--symbol", "sn_div"],
+                3,
+                None,
+                "symlink --map",
+            )?;
+            let sym_dir = tmp.join("sym_maps");
+            symlink(&map_dir, &sym_dir).map_err(|e| e.to_string())?;
+            let sd_s = sym_dir.to_string_lossy().into_owned();
+            let _ = run_map_trap_case(
+                bin_path,
+                &[
+                    "map-trap",
+                    "--map-dir",
+                    &sd_s,
+                    "--fault",
+                    "0x12345604",
+                    "--site",
+                    "0x00000001",
+                ],
+                3,
+                None,
+                "symlink --map-dir",
+            )?;
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&tmp);
+    res
+}
+
 #[cfg(test)]
 mod tests {
     use super::stage0_selfhost_cli_driver_c_source;
@@ -681,6 +997,10 @@ mod tests {
         assert!(src.contains("s0_cmd_stdlib_index"));
         assert!(src.contains("s0_cmd_grammar_ebnf"));
         assert!(src.contains("s0_cmd_inspect_wave"));
+        assert!(src.contains("s0_cmd_map_trap"));
+        assert!(src.contains("s0_scrub_k_inv_12"));
+        assert!(src.contains("s0_unquote_yaml_scalar"));
+        assert!(src.contains("AddOverflow"));
     }
 
     #[test]
