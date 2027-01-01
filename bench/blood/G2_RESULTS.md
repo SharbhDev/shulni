@@ -757,7 +757,7 @@ The remeasure used the tree after origin added aggregate type-mismatch and narro
 
 Run 32 measured the repair-hint tree on `llama-server 1.2.0` (`build 13368`) with `--grammar-sn` and `max_repair_turns = 1`.
 The remesure used commit `cc32bbec` plus the repair hints.
-Origin later moved to `1c9cc00a` without `G2` harness or `srx-sn` check changes.
+Origin later moved to `01c50202` without `G2` harness or `srx-sn` check changes.
 The harness digest stayed unchanged after that rebase.
 The run evaluated only tuning tasks (`T-01`–`T-30`) and `edit-xyz` (`E-01`–`E-10`).
 It did not run held-out tasks (`H-01`–`H-10`).
