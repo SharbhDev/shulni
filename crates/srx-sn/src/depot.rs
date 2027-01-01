@@ -1293,7 +1293,7 @@ fn finalize_lock_module(
         ));
     }
     let rel_path = path
-        .filter(|p| !p.is_empty())
+        .filter(|p| !p.trim().is_empty())
         .ok_or_else(|| "sn.lock [[module]] block missing path field.".to_owned())?;
     validate_manifest_dep_path_syntax(&rel_path)?;
     if records.iter().any(|(existing, _)| existing == &rel_path) {
@@ -1319,6 +1319,15 @@ pub fn compute_materialized_bundle_sha256(
     entry_rel: &str,
     mcu_ready: bool,
 ) -> Result<String, String> {
+    if name.trim().is_empty()
+        || version.trim().is_empty()
+        || name.starts_with('-')
+        || version.starts_with('-')
+        || has_control_or_invisible(name)
+        || has_control_or_invisible(version)
+    {
+        return Err("Invalid package name or version for bundle digest.".to_owned());
+    }
     check_safe_dir_nofollow(pkg_dir)?;
     validate_safe_rel_path(entry_rel)?;
     let manifest_path = pkg_dir.join("sn.toml");
@@ -3537,6 +3546,25 @@ mod tests {
             assert!(
                 parse_depot_index(&bad).is_err(),
                 "expected rejection for depot index:\n{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn compute_materialized_bundle_sha256_rejects_blank_dash_or_invisible_metadata() {
+        let missing_dir = Path::new("/nonexistent-shulni-wave60-bundle-dir");
+        for (name, version) in [
+            ("   ", "0.1.0"),
+            ("pkg", "   "),
+            ("-pkg", "0.1.0"),
+            ("pkg", "-0.1.0"),
+            ("pkg\u{202E}", "0.1.0"),
+            ("pkg", "0.1\u{E0001}"),
+        ] {
+            assert!(
+                compute_materialized_bundle_sha256(missing_dir, name, version, "src/main.sn", true)
+                    .is_err(),
+                "expected rejection for name={name:?} version={version:?}"
             );
         }
     }
