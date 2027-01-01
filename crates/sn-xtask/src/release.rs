@@ -356,8 +356,10 @@ fn copy_exec(src: &Path, dst: &Path, is_win: bool) -> Result<(), String> {
     #[cfg(unix)]
     if !is_win {
         use std::os::unix::fs::PermissionsExt;
-        let meta =
-            fs::symlink_metadata(dst).map_err(|e| format!("Cannot stat {}: {e}", dst.display()))?;
+        let file = open_regular_nofollow(dst)?;
+        let meta = file
+            .metadata()
+            .map_err(|e| format!("Cannot stat {}: {e}", dst.display()))?;
         if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
             return Err(format!(
                 "Refusing to chmod symlink or non-regular file '{}'",
@@ -366,7 +368,7 @@ fn copy_exec(src: &Path, dst: &Path, is_win: bool) -> Result<(), String> {
         }
         let mut perms = meta.permissions();
         perms.set_mode(0o755);
-        fs::set_permissions(dst, perms)
+        file.set_permissions(perms)
             .map_err(|e| format!("Cannot chmod {}: {e}", dst.display()))?;
     }
     #[cfg(not(unix))]
@@ -374,9 +376,33 @@ fn copy_exec(src: &Path, dst: &Path, is_win: bool) -> Result<(), String> {
     Ok(())
 }
 
+fn prepare_archive_output(abs_out: &Path, remove_existing: bool) -> Result<(), String> {
+    if let Some(parent) = abs_out.parent().filter(|p| !p.as_os_str().is_empty()) {
+        reject_symlink_ancestors(parent)?;
+    }
+    match fs::symlink_metadata(abs_out) {
+        Ok(meta) => {
+            if crate::is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
+                return Err(format!(
+                    "archive output path '{}' must be a regular non-symlink file",
+                    abs_out.display()
+                ));
+            }
+            if remove_existing {
+                fs::remove_file(abs_out)
+                    .map_err(|e| format!("Cannot remove {}: {e}", abs_out.display()))?;
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Cannot stat {}: {e}", abs_out.display())),
+    }
+}
+
 fn create_tar_gz(stage: &Path, out_file: &Path) -> Result<(), String> {
     let abs_out = resolve_abs(out_file)?;
     let abs_stage = resolve_abs(stage)?;
+    prepare_archive_output(&abs_out, false)?;
     let mut cmd = Command::new("tar");
     cmd.arg("-czf")
         .arg(&abs_out)
@@ -389,9 +415,7 @@ fn create_tar_gz(stage: &Path, out_file: &Path) -> Result<(), String> {
 fn create_zip(stage: &Path, out_file: &Path) -> Result<(), String> {
     let abs_out = resolve_abs(out_file)?;
     let abs_stage = resolve_abs(stage)?;
-    if abs_out.exists() {
-        let _ = fs::remove_file(&abs_out);
-    }
+    prepare_archive_output(&abs_out, true)?;
     if cfg!(windows) {
         let src_glob = abs_stage.join("*");
         let mut cmd = Command::new("pwsh");
@@ -2368,6 +2392,41 @@ mod tests {
         let good_dst = dir.join("good_tool");
         copy_exec(&bin_src, &good_dst, false)?;
         assert_eq!(fs::read(&good_dst).map_err(|e| e.to_string())?, b"bin");
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prepare_archive_output_rejects_symlinks_and_dirs() -> Result<(), String> {
+        let dir = std::env::temp_dir().join(format!("sn-release-archive-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let outside = dir.join("outside.zip");
+        fs::write(&outside, b"keep").map_err(|e| e.to_string())?;
+
+        let live_link = dir.join("live.zip");
+        std::os::unix::fs::symlink(&outside, &live_link).map_err(|e| e.to_string())?;
+        assert!(prepare_archive_output(&live_link, true).is_err());
+        assert!(prepare_archive_output(&live_link, false).is_err());
+        assert_eq!(fs::read(&outside).map_err(|e| e.to_string())?, b"keep");
+
+        let dangling = dir.join("dangling.zip");
+        std::os::unix::fs::symlink(dir.join("missing.zip"), &dangling)
+            .map_err(|e| e.to_string())?;
+        assert!(prepare_archive_output(&dangling, true).is_err());
+
+        let subdir = dir.join("subdir.zip");
+        fs::create_dir_all(&subdir).map_err(|e| e.to_string())?;
+        assert!(prepare_archive_output(&subdir, true).is_err());
+
+        let reg = dir.join("ok.zip");
+        fs::write(&reg, b"old").map_err(|e| e.to_string())?;
+        prepare_archive_output(&reg, false)?;
+        assert!(reg.exists());
+        prepare_archive_output(&reg, true)?;
+        assert!(!reg.exists());
+
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
