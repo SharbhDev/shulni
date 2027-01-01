@@ -4725,6 +4725,12 @@ fn check_expr(
                     if short_callee == "slab_acquire" {
                         msg.push_str(" Hint: call 'slab_acquire(&mut pool)' with one '&mut SlabPool16' argument.");
                     }
+                    if short_callee == "arena_read_byte" {
+                        msg.push_str(" Hint: call 'arena_read_byte(&arena, slice, index)' with '&FrameArena256', 'ArenaSlice', and 'U32'.");
+                    }
+                    if short_callee == "arena_write_byte" {
+                        msg.push_str(" Hint: call 'arena_write_byte(&mut arena, slice, index, value)' with '&mut FrameArena256', 'ArenaSlice', 'U32', and 'U8'.");
+                    }
                     errs.push(make_diag(
                         crate::catalog::DIAG_IR_CALL_ARITY,
                         file,

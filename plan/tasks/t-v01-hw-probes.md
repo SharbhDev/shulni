@@ -22,5 +22,5 @@ The [`v0.2.0` hardware task](./t-v02-hw-probes.md) owns the deferred `G11` and `
 * **`G0`:** Repeat the effect-dispatch and SRAM measurements on current code. The [historical receipt](../../bench/blood/RESULTS.md#2-measured-results) predates the integer-semantics changes.
 * **`G1`:** Record the 10k LOC Tier 0 p99 on the settled revision and a quiet host. Keep the historical receipt for comparison only.
 * **`G2`:** Rerun the local `7B` model after the task changes. Rerun the constrained Rust baseline on the same harness.
-  [Run 31](../../bench/blood/G2_RESULTS.md) records the `14B` tuning follow-up (`54.44%` `pass@repair`, `43.33%` `pass@1`). It does not replace the `7B` rerun or the fresh Rust baseline.
+  [Run 32](../../bench/blood/G2_RESULTS.md) records the `14B` tuning follow-up (`54.44%` `pass@repair`, `43.33%` `pass@1`). It does not replace the `7B` rerun or the fresh Rust baseline.
 * **`G5`:** Review the [post-link stack and arena receipt](../../bench/rp2350/SRAM_RECEIPT.md) before gate promotion. It records `36,972 / 262,144 B` and zero heap symbols.

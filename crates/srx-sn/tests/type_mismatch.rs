@@ -304,3 +304,36 @@ fn a_binding_typed_by_none_needs_an_annotation() {
     let annotated = codes("annotated", &body("let o: Option<P> = None"));
     assert_eq!(annotated, Vec::<String>::new());
 }
+
+#[test]
+fn type_mismatch_hints_separate_aggregate_and_scalar_targets() {
+    let aggregate = check_source(
+        "agg.sn",
+        &format!("{PRELUDE}pub fn f(a: P) -> U64 ! {{}} {{ let x: Q = a  x.x }}\n"),
+    )
+    .err()
+    .unwrap_or_default()
+    .into_iter()
+    .map(|d| d.message)
+    .collect::<Vec<_>>()
+    .join("\n");
+    assert!(
+        aggregate.contains("Hint: build the target value field by field"),
+        "{aggregate}"
+    );
+
+    let scalar = check_source(
+        "scalar.sn",
+        "pub fn f(a: [U8; 2]) -> U64 ! {} { let x: U64 = a  x }\n",
+    )
+    .err()
+    .unwrap_or_default()
+    .into_iter()
+    .map(|d| d.message)
+    .collect::<Vec<_>>()
+    .join("\n");
+    assert!(
+        scalar.contains("Hint: do not assign an aggregate value to a scalar type"),
+        "{scalar}"
+    );
+}

@@ -1955,6 +1955,10 @@ pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
             "Hint: Shulni has no 'Handle::invalid'; pass a Handle<T> parameter or return Option<Handle<T>> / Result<Handle<T>, E>."
                 .to_owned(),
         ),
+        "Fix::Add" => Some(
+            "Hint: Shulni has no 'Fix::Add'; add integers with '+' or call 'wrap_add_u64' after 'use sn_base::math::wrap_add_u64'."
+                .to_owned(),
+        ),
         "ArenaSlice::new" | "arena_slice" => Some(
             "Hint: allocate ArenaSlice via 'use sn_base::slice::arena_alloc_zeroed' and call 'arena_alloc_zeroed(&mut arena, len)', or accept 'ArenaSlice' as a parameter."
                 .to_owned(),
@@ -2114,6 +2118,18 @@ pub fn suggest_unknown_fn_hint(callee: &str) -> Option<String> {
             if callee.starts_with("FrameArena256::") {
                 return Some(
                     "Hint: 'FrameArena256' has no associated methods; add 'use sn_base::slice::arena_new' and call 'arena_new(1)' (signature: arena_new(U32) -> FrameArena256)."
+                        .to_owned(),
+                );
+            }
+            if callee.starts_with("Fixed::arena_") {
+                return Some(
+                    "Hint: 'Fixed' is not a Shulni type; add 'use sn_base::slice::FrameArena256' and call 'arena_new', 'arena_read_byte', or 'arena_write_byte'."
+                        .to_owned(),
+                );
+            }
+            if callee.starts_with("Fixed::") {
+                return Some(
+                    "Hint: 'Fixed' is not a Shulni type; declare a local enum or import the matching stdlib type."
                         .to_owned(),
                 );
             }
@@ -2351,6 +2367,18 @@ mod tests {
 
         let minmax_hint = suggest_unknown_fn_hint("max").unwrap_or_default();
         assert!(minmax_hint.contains("no builtin 'min'/'max'"));
+
+        let fix_add_hint = suggest_unknown_fn_hint("Fix::Add").unwrap_or_default();
+        assert!(fix_add_hint.contains("no 'Fix::Add'"));
+        assert!(fix_add_hint.contains("wrap_add_u64"));
+
+        let fixed_arena_hint = suggest_unknown_fn_hint("Fixed::arena_new").unwrap_or_default();
+        assert!(fixed_arena_hint.contains("'Fixed' is not a Shulni type"));
+        assert!(fixed_arena_hint.contains("arena_new"));
+
+        let fixed_pass_hint = suggest_unknown_fn_hint("Fixed::Pass").unwrap_or_default();
+        assert!(fixed_pass_hint.contains("declare a local enum"));
+        assert!(!fixed_pass_hint.contains("FrameArena256"));
 
         let base_card = render_guide_card("base").unwrap_or_default();
         assert!(base_card.contains("LeaseError::StaleGeneration"));

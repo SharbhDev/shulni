@@ -9236,6 +9236,16 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
         "no 'Handle::invalid'",
     );
     check_hint(
+        "fix_add",
+        "pub fn f() -> U32 ! {} { let _x = Fix::Add(1, 2)\n 0 }\n",
+        "no 'Fix::Add'",
+    );
+    check_hint(
+        "fixed_arena_new",
+        "pub fn f() -> U32 ! {} { let _a = Fixed::arena_new(1)\n 0 }\n",
+        "'Fixed' is not a Shulni type",
+    );
+    check_hint(
         "task_yield_now",
         "pub fn f() -> U32 ! {Task} { Task::yield_now() }\n",
         "declared on fn signatures",
@@ -9832,6 +9842,16 @@ fn actionable_diagnostic_hints_cover_stdlib_builtins_unit_and_sn_mem_02() -> Res
         "slab_acquire_arity_hint",
         "use sn_base::lease::SlabPool16\nuse sn_base::lease::slab_acquire\npub fn f(pool: &mut SlabPool16) -> U32 ! {} { let _h = slab_acquire(pool, 0)\n 0 }\n",
         "one '&mut SlabPool16' argument",
+    );
+    check_pkg_hint(
+        "arena_read_byte_arity_hint",
+        "use sn_base::slice::FrameArena256\nuse sn_base::slice::ArenaSlice\nuse sn_base::slice::arena_read_byte\npub fn f(a: &FrameArena256, s: ArenaSlice) -> U32 ! {} { let _r = arena_read_byte(a, s)\n 0 }\n",
+        "arena_read_byte(&arena, slice, index)",
+    );
+    check_pkg_hint(
+        "arena_write_byte_arity_hint",
+        "use sn_base::slice::FrameArena256\nuse sn_base::slice::ArenaSlice\nuse sn_base::slice::arena_write_byte\npub fn f(a: &mut FrameArena256, s: ArenaSlice) -> U32 ! {} { let _r = arena_write_byte(a, s, 0)\n 0 }\n",
+        "arena_write_byte(&mut arena, slice, index, value)",
     );
     check_pkg_hint(
         "yield_io_import_hint",

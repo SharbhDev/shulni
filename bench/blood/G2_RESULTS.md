@@ -753,18 +753,45 @@ The remeasure used the tree after origin added aggregate type-mismatch and narro
 * **Run 31 exact diagnostic counts (`14B` `tuning`):** `16` `[IR_UNKNOWN_IDENT]` (`4` `requires`, `4` `_`, `2` `SliceError::InvalidData`, `1` `return`, `1` `ensures`, `1` `len` pattern, `1` `len`, `1` `continue`, `1` `TrapKind::InvalidHandle`), `13` `[MOD_NOT_FOUND]` (`4` `Fix::Add`, `2` `Fixed::arena_write_byte`, `2` `Fixed::arena_read_byte`, `2` `E::InvalidOperation`, `1` `U32::from_zeroed_const`, `1` `Handle::invalid`, `1` `Fixed::arena_new`), `7` `[IR_TYPE_MISMATCH]`, `3` `[IR_CALL_ARITY]` (`3` `slab_acquire`), `3` `[SN_MEM_02]`, `3` `[SYN_EXPECTED]`, `2` `[IR_UNKNOWN_FN]` (`1` `returnOk`, `1` `reactor_complete_io`), `2` `[MOD_UNRESOLVED]` (`1` `wrap_add_u32_wrap_u`, `1` `try_u32`), `1` `[SYN_EXPR]`, `1` `[SN_CONTRACT_FALLBACK_TYPE]`, `1` `[LEX_INT_RANGE]`, `1` `[IR_INT_NARROW]`, `1` `[IR_BOOL_TO_INT]`, `1` `[IR_BAD_TRY]`, `1` `[GEN_UNRESOLVED_TYPE]`, `0` `[SN_INV_01]`, `0` `[SN_MEM_01]`.
 * **`14B` `edit-xyz`:** `shulni_with_guide_pull` fell `93.33%` to **`90.00%`**. `E-03` held `3/3` at `pass@1`. `E-08` stayed `0/3` at `pass@1` and held `1/3` at `pass@repair`. `E-10` held `1/3` at `pass@1` and fell to `2/3` at `pass@repair` (`IR_TYPE_MISMATCH` on seed `43`). `shulni_minimal` fell `56.67%` to **`53.33%`**.
 
-## 39. Remaining Follow-Up Actions
+## 39. Run 32: `Fix::Add`, `Fixed`, Arena Arity, and Type-Mismatch Hints
+
+Run 32 measured the repair-hint tree on `llama-server 1.2.0` (`build 13368`) with `--grammar-sn` and `max_repair_turns = 1`.
+The full remesure started from commit `7a19d3e9`.
+Origin then moved to `48d5367b` without `G2` harness or `srx-sn` check changes.
+The harness digest stayed unchanged.
+A post-rebase `T-10` and `T-18` smoke reproduced the remesure diagnostics.
+The run evaluated only tuning tasks (`T-01`–`T-30`) and `edit-xyz` (`E-01`–`E-10`).
+It did not run held-out tasks (`H-01`–`H-10`).
+
+* The compiler hints cover `Fix::Add`, `Fixed::arena_*`, other `Fixed::` paths, `arena_read_byte` / `arena_write_byte` arity, and `IR_TYPE_MISMATCH` repairs.
+* Local Ollama has `qwen2.5-coder:14b` only. The `7B` model is absent, so this run leaves `7B` unmeasured.
+* Tuning harness digest: `499a7714d884d439cff4b9140d73f9883589208f733377c6ac0c7605fba99149`. `edit-xyz` digest: `1ed070795f52fb4ed2550ffb6b93c4aa08ef6b55af41fc474ce017e99271e6c6`.
+* **Exact `14B` BPE budgets (`12/12` pass):** `stdlib-index = 1,340 / 2,000`, `crypto-index-slice = 160 / 260`, `guide:base = 351 / 400`, `guide:slice = 372 / 400`, `guide:lease = 331 / 400`, `guide:math = 334 / 400`, `guide:crypto = 397 / 400`, `guide:sys = 126 / 400`, `guide:entropy = 269 / 400`, `guide:reactor = 392 / 400`, `guide:spsc = 261 / 400`, `blood-guide-card = 208 / 400`. All runs had `over_budget_turns = 0`.
+
+| Model / Suite / Arm (`srx-sn`, `--grammar-sn`) | Trials | Verifier `pass@1` / `repair` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` | Total Tokens | Wall Time |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `14B` `tuning` `shulni_with_guide_pull` | `90` | `81.11%` / `81.11%` | `42.31%` / `56.41%` | `43.33%` `[27.78%, 58.89%]` | `54.44%` `[38.89%, 68.89%]` | **`93.33%` / `100.00%`** | `310,381` | `1,492.0 s` |
+| `14B` `edit-xyz` `shulni_with_guide_pull` | `30` | **`100.00%` / `100.00%`** | **`83.33%` / `90.00%`** | **`83.33%`** `[60.00%, 100.00%]` | **`90.00%`** `[76.67%, 100.00%]` | **`100.00%` / `100.00%`** | `71,009` | `210.4 s` |
+| `14B` `edit-xyz` `shulni_minimal` | `30` | `100.00%` / `100.00%` | `46.67%` / `53.33%` | `46.67%` `[20.00%, 76.67%]` | `53.33%` `[23.33%, 83.33%]` | `83.33%` / **`100.00%`** | `82,932` | `267.9 s` |
+| `7B` `tuning` `shulni_with_guide_pull` | `0` | unmeasured | unmeasured | unmeasured | unmeasured | unmeasured | n/a | n/a |
+
+* **`14B` `tuning`:** Combined `pass@repair` held **`54.44%`** (`49 / 90`) vs Run 31. Combined `pass@1` held **`43.33%`**. `compiler_pass_1` held **`42.31%`**. `compiler_pass_repair` held **`56.41%`**. `pqc_opacity` held **`93.33% / 100.00%`**. `T-18` stayed `0/3` at `pass@repair`.
+* `guide:base` tasks (`T-11`–`T-18`) scored `12 / 24` at `pass@repair`. `T-07`, `T-08`, `T-10`, `T-14`, `T-15`, `T-18`, and `T-26` stayed `0/3` at `pass@repair`.
+* **Run 32 exact diagnostic counts (`14B` `tuning`):** `16` `[IR_UNKNOWN_IDENT]` (`4` `requires`, `4` `_`, `2` `SliceError::InvalidData`, `1` `return`, `1` `ensures`, `1` `len` pattern, `1` `len`, `1` `continue`, `1` `TrapKind::InvalidHandle`), `9` `[IR_TYPE_MISMATCH]`, `8` `[MOD_NOT_FOUND]` (`3` `Fix::Add`, `2` `E::InvalidOperation`, `1` `U32::from_zeroed_const`, `1` `Handle::invalid`, `1` `Fixed::Pass`), `7` `[IR_INT_NARROW]`, `6` `[SN_MEM_02]`, `4` `[IR_CALL_ARITY]` (`3` `slab_acquire`, `1` `arena_reset`), `3` `[SYN_EXPECTED]`, `2` `[IR_UNKNOWN_FN]` (`1` `returnOk`, `1` `reactor_complete_io`), `1` `[SYN_EXPR]`, `1` `[SN_CONTRACT_FALLBACK_TYPE]`, `1` `[MOD_UNRESOLVED]` (`handle_new`), `1` `[LEX_INT_RANGE]`, `1` `[IR_BOOL_TO_INT]`, `1` `[IR_BAD_TRY]`, `1` `[GEN_UNRESOLVED_TYPE]`, `0` `[SN_INV_01]`, `0` `[SN_MEM_01]`.
+* **`14B` `edit-xyz`:** `shulni_with_guide_pull` held **`90.00%`**. `E-03` held `3/3` at `pass@1`. `E-08` stayed `0/3` at `pass@1` and held `1/3` at `pass@repair`. `E-10` held `1/3` at `pass@1` and `2/3` at `pass@repair` (`IR_TYPE_MISMATCH` on seed `43`). `shulni_minimal` held **`53.33%`**.
+
+## 40. Remaining Follow-Up Actions
 
 * Run the `#334` frozen `G2` cohort (`max_repair_turns = 0`, all five arms when `blood` is installed, tuning and held-out split).
 * Reduce 2,048-token truncations on `14B` `tuning` `T-26` (`0/3`) and `T-30` (`1/3` at `pass@repair`).
 * Reduce body-placed contracts (`4` `requires`, `1` `ensures`), wildcard `_` uses (`4`), and `slab_acquire` 2-arg calls (`3`) on `14B` `tuning`.
-* Reduce `IR_TYPE_MISMATCH` (`7`) and `Fix::Add` / `Fixed::arena_*` imports on `14B` `tuning`.
+* Reduce `IR_TYPE_MISMATCH` (`9`), `IR_INT_NARROW` (`7`), `Fix::Add` (`3`), and `Fixed::Pass` (`1`) on `14B` `tuning`.
 * Prevent `sn_sys::reactor::yield_io` import and EOF truncation on `14B` `edit-xyz` `E-08` (`1/3`).
 * Repair `IR_TYPE_MISMATCH` on `14B` `edit-xyz` `E-10` seed `43`.
 * Remeasure `7B` after `qwen2.5-coder:7b` is local.
 * Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v02-hw-probes`.
 
-## 40. Frozen Harness: Measurement Pending
+## 41. Frozen Harness: Measurement Pending
 
 Record the first digest after #340 and #341 land. Do not record a digest from an earlier compiler.
 Use the default suite, five arms, seeds 42–44, `llama-server`, Shulni GBNF, and zero repair turns.
