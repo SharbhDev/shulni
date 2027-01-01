@@ -6468,7 +6468,11 @@ mod tests {
             state ^= state << 17;
             state
         };
-        for _ in 0..20_000 {
+        #[cfg(miri)]
+        const ITERS: usize = 200;
+        #[cfg(not(miri))]
+        const ITERS: usize = 20_000;
+        for _ in 0..ITERS {
             let len = usize::try_from(next() % 24).unwrap_or(0);
             let input: String = (0..len)
                 .map(|_| {
@@ -6697,15 +6701,21 @@ mod tests {
     #[test]
     fn redact_secret_spans_is_linear_for_many_secret_tokens() {
         // Given: a hover-style signature with 200 000 secret-like parameter names.
+        #[cfg(miri)]
+        let count = 500usize;
+        #[cfg(not(miri))]
         let count = 200_000usize;
         let input: String = (0..count).map(|i| format!("AKIA{i}: u8, ")).collect();
         // When: the text is scrubbed once.
+        #[cfg(not(miri))]
         let started = std::time::Instant::now();
         let out = redact_secret_spans(&input);
+        #[cfg(not(miri))]
         let elapsed = started.elapsed();
         // Then: every token is redacted, and the scan does not take quadratic time.
         assert_eq!(out.matches("[REDACTED:K-INV-12]").count(), count);
         assert!(!out.contains("AKIA"));
+        #[cfg(not(miri))]
         assert!(
             elapsed < std::time::Duration::from_secs(10),
             "redaction took {elapsed:?}"

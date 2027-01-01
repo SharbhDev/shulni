@@ -14,10 +14,27 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   miri:
-    name: miri (ubuntu-latest)
+    name: miri (${{ matrix.lane }}, ${{ matrix.model }})
     runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        model: [stacked, tree]
+        lane:
+          - sn-base
+          - sn-sys
+          - srx-sn 1/4
+          - srx-sn 2/4
+          - srx-sn 3/4
+          - srx-sn 4/4
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -28,15 +45,30 @@ jobs:
           toolchain: nightly
           components: miri, rust-src
 
-      - name: Run Miri Stacked Borrows (blocking) and Tree Borrows (advisory)
+      - name: Install cargo-nextest for sharded lanes
+        if: contains(matrix.lane, '/')
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
+        with:
+          tool: cargo-nextest@0.9.154
+
+      - name: Run Miri
         shell: bash
+        env:
+          LANE: ${{ matrix.lane }}
+          MODEL: ${{ matrix.model }}
         run: |
           set -euo pipefail
-          for pkg in sn-base sn-sys srx-sn; do
-            echo "::group::Miri Stacked Borrows: ${pkg}"
-            MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test -p "${pkg}" --lib
-            echo "::endgroup::"
-            echo "::group::Miri Tree Borrows (advisory): ${pkg}"
-            MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-tree-borrows" cargo +nightly miri test -p "${pkg}" --lib || echo "::warning::Tree Borrows advisory check reported issues for ${pkg}"
-            echo "::endgroup::"
-          done
+          read -r target shard <<<"${LANE}"
+          if [[ -z "${shard}" ]]; then
+            cmd=(cargo +nightly miri test -p "${target}" --lib)
+          else
+            cmd=(cargo +nightly miri nextest run -p "${target}" --lib --no-fail-fast --partition "slice:${shard}")
+          fi
+          case "${MODEL}" in
+            stacked) MIRIFLAGS="-Zmiri-disable-isolation" "${cmd[@]}" ;;
+            tree) MIRIFLAGS="-Zmiri-disable-isolation -Zmiri-tree-borrows" "${cmd[@]}" || echo "::warning::Tree Borrows advisory check reported issues for ${LANE}" ;;
+            *)
+              echo "::error::Unknown borrow model: ${MODEL}"
+              exit 1
+              ;;
+          esac

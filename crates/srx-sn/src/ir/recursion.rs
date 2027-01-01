@@ -271,6 +271,9 @@ mod tests {
 
     #[test]
     fn long_chain_does_not_overflow_host_stack() {
+        #[cfg(miri)]
+        let n = 500usize;
+        #[cfg(not(miri))]
         let n = 50_000usize;
         let nodes: Vec<CallNode> = (0..n)
             .map(|i| {
