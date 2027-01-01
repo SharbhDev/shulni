@@ -80,3 +80,5 @@ kata: 39-landing-speed-check|developer|beginner|rustc_test|main.rs|checks_safe_h
 hint: 39-landing-speed-check|Return false early for altitude > 0 or negative limits, then compare vx.saturating_abs() and vy.saturating_abs().
 kata: 40-intel-door-quota|developer|beginner|rustc_test|main.rs|checks_red_door_intel_extraction_ready|Check Intel Door Extraction Quota|Return true when floor == 0, required > 0, and collected >= required.
 hint: 40-intel-door-quota|Combine floor == 0 && required > 0 && collected >= required.
+kata: 41-crew-manifest-cap|developer|beginner|rustc_test|main.rs|adds_rescued_divers_within_sub_hull_cap|Cap Rescued Diver Boarding|Return (added, remaining_found) capped at free hull slots using saturating math; board 0 when crew >= cap.
+hint: 41-crew-manifest-cap|Return (0, found) early if crew >= cap, then take added = found.min(cap.saturating_sub(crew)).

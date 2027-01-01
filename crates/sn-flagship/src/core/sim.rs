@@ -443,6 +443,17 @@ pub enum LiftMutator {
     PrismCloak,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Abyss Rescue submarine game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiveMutator {
+    /// Sharbh `dive`: `B` pulses sonar clearing enemy torpedoes, stunning hazards, and +35% O2 (3.5s).
+    CedarSonar,
+    /// Shulni `slagdive`: `B` fires depth barrage clearing nearby sharks and subs (3.0s).
+    SlagTorpedo,
+    /// Prangri `prismdive`: `B` raises dive bell shielding hull and boarding nearby divers (3.0s).
+    PrismBubble,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -485,6 +496,7 @@ pub trait WorldPack: Copy {
     fn rover_title(self) -> &'static str;
     fn heli_title(self) -> &'static str;
     fn lift_title(self) -> &'static str;
+    fn dive_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -525,6 +537,7 @@ pub trait WorldPack: Copy {
     fn rover_mutator(self) -> RoverMutator;
     fn heli_mutator(self) -> HeliMutator;
     fn lift_mutator(self) -> LiftMutator;
+    fn dive_mutator(self) -> DiveMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -578,6 +591,7 @@ pub trait WorldPack: Copy {
     fn rover_caption_start(self) -> &'static str;
     fn heli_caption_start(self) -> &'static str;
     fn lift_caption_start(self) -> &'static str;
+    fn dive_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 
     /// Per-world cinema optics palette (`Sharbh` Legacy cyan, `Shulni` Ares crimson, `Prangri` ISO silver).

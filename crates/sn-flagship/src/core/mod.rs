@@ -11,6 +11,7 @@ pub mod cycle;
 pub mod dash;
 pub mod defend;
 pub mod dig;
+pub mod dive;
 pub mod drift;
 pub mod golf;
 pub mod heli;
