@@ -39,7 +39,7 @@ targets:
     sanitizers: ["undefined", "address", "thread"]
     objdump: "objdump"
     pinned: false
-    reason: "The AArch64 Linux release job does not publish a GCC identity receipt."
+    reason: "The advisory Linux ARM64 GCC receipt is not yet verified."
 
   - target: "x86_64-pc-windows-msvc"
     cc: "cl"
@@ -58,7 +58,7 @@ targets:
     sanitizers: []
     objdump: "arm-none-eabi-objdump"
     pinned: false
-    reason: "CI does not install the ARM bare-metal GCC toolchain."
+    reason: "The advisory Arm bare-metal GCC receipt is not yet verified."
 
   - target: "riscv32imac-unknown-none-elf"
     cc: "riscv32-unknown-elf-gcc"
@@ -67,4 +67,4 @@ targets:
     sanitizers: []
     objdump: "riscv32-unknown-elf-objdump"
     pinned: false
-    reason: "CI does not install the RISC-V bare-metal GCC toolchain."
+    reason: "The advisory RISC-V bare-metal GCC receipt is not yet verified."
