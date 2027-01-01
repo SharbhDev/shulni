@@ -5041,3 +5041,77 @@ pub fn buggy_index_assign_compound_div_zero_trap(a: &mut [U8; 4]) -> U8 ! {} ens
     }
     Ok(())
 }
+
+#[test]
+fn v2_live_conj_requires_and_trapping_else_guard_vacuity() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let src = "\
+pub fn buggy_v2_conj_vacuous_requires_div(x: U64, y: U64, h: Handle<U64>) -> U64 ! {} requires ((x ^ 1) == x) && (h == h) && (y > 0) {
+    10 / y
+}
+
+pub fn buggy_v2_conj_trapping_requires_div(x: U8, y: U64, h: Handle<U64>) -> U64 ! {} requires ((x & 255) == 255) && ((x + 1) > 0) && (h == h) && (y > 0) {
+    10 / y
+}
+
+pub fn buggy_v2_requires_else_always_traps(x: U8) -> U8 ! {} requires (x & 255) == 255 requires (x + 1) > 0 else 0 ensures result == 1 {
+    1
+}
+
+pub fn buggy_v2_only_requires_else_always_traps(x: U8) -> U8 ! {} requires ((x | 255) + 1) > 0 else 0 ensures result == 1 {
+    1
+}
+
+pub fn ok_v2_chained_requires_else_guarded_add(x: U8) -> U8 ! {} requires x < 255 else 0 requires (x + 1) > 0 else 0 ensures result == 1 {
+    1
+}
+
+pub fn ok_v2_else_before_disjoint_plain_requires(x: U8) -> U8 ! {} requires x < 255 else 0 requires x == 255 ensures result == 0 {
+    0
+}
+
+pub fn ok_v2_opaque_else_before_trapping_else(x: U8, h: Handle<U64>) -> U8 ! {} requires h == h else 0 requires (x + 1) > 0 else 0 ensures result == 1 {
+    1
+}
+";
+    let rep =
+        verify_source("v2_conj_req_else_vacuous.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+
+    for name in [
+        "buggy_v2_conj_vacuous_requires_div",
+        "buggy_v2_conj_trapping_requires_div",
+        "buggy_v2_requires_else_always_traps",
+        "buggy_v2_only_requires_else_always_traps",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(f.verdict, VerifyVerdict::Unknown, "{name}: {f:#?}");
+        assert!(f.vacuous, "expected {name} vacuous, got {f:#?}");
+        assert!(
+            f.obligations
+                .iter()
+                .any(|o| o.kind == sn_verify::ObligationKind::VacuousRequires),
+            "expected VacuousRequires on {name}, got {f:#?}"
+        );
+    }
+
+    for name in [
+        "ok_v2_chained_requires_else_guarded_add",
+        "ok_v2_else_before_disjoint_plain_requires",
+        "ok_v2_opaque_else_before_trapping_else",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected {name} Proved, got {f:#?}"
+        );
+    }
+    Ok(())
+}

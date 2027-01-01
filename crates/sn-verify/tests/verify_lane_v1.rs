@@ -2283,8 +2283,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.52");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.49");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.53");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.50");
 
     let src = "\
 @trusted_extern
@@ -7204,6 +7204,37 @@ pub fn buggy_index_expr_oob_trap(a: [U8; 4]) -> U8 ! {} ensures result == 1 {
         "buggy_index_assign_shift_oob_trap",
         "buggy_index_expr_oob_trap",
     ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        let ens = f
+            .obligations
+            .iter()
+            .find(|o| o.kind == sn_verify::ObligationKind::Ensures)
+            .ok_or_else(|| format!("{name} missing Ensures obligation: {f:#?}"))?;
+        assert_eq!(
+            ens.status,
+            sn_verify::ObligationStatus::Unknown,
+            "{name} Ensures must be Unknown, got {f:#?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn v1_try_expr_definite_trap_propagation() -> Result<(), String> {
+    let src = "\
+pub fn buggy_try_ok_add_trap(x: U8) -> Result<U8, U32> ! {} requires x == 255 ensures x == 255 {
+    let _v: U8 = Ok(x + 1)?
+    Ok(1)
+}
+
+pub fn buggy_try_return_add_trap(x: U8) -> Result<U8, U32> ! {} requires x == 255 ensures x == 255 {
+    return Ok(Ok(x + 1)?)
+}
+";
+    let rep = verify_source("v1_try_trap.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in ["buggy_try_ok_add_trap", "buggy_try_return_add_trap"] {
         let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
         let ens = f
             .obligations

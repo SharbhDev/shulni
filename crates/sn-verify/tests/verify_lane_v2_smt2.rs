@@ -1328,3 +1328,32 @@ pub fn if_lit_wrap_u8(c: Bool, x: U8) -> U64 ! {} requires x == 255 ensures resu
     );
     Ok(())
 }
+
+#[test]
+fn emit_smt2_conjunctive_plain_requires_with_opaque_call() -> Result<(), String> {
+    let src = "\
+pub fn conj_req_opaque(x: U64, y: U64, h: Handle<U64>) -> U64 ! {} requires ((x ^ 1) == x) && (h == h) && (y > 0) {
+    10 / y
+}
+";
+    let report = emit_source_smt2("conj_req_opaque.sn", src, TargetProfile::default(), false)
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    let div_obl = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "conj_req_opaque" && o.kind == ObligationKind::DivZero)
+        .ok_or("missing conj_req_opaque DivZero")?;
+    assert_valid_smt2(&div_obl.script);
+    assert!(
+        div_obl.script.contains("(bvxor x (_ bv1 64))"),
+        "encodable conjunct ((x ^ 1) == x) must be asserted:\n{}",
+        div_obl.script
+    );
+    assert!(
+        div_obl.script.contains("(bvugt y (_ bv0 64))"),
+        "encodable conjunct (y > 0) must be asserted:\n{}",
+        div_obl.script
+    );
+    Ok(())
+}

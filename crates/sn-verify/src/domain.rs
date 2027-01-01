@@ -1347,6 +1347,10 @@ impl RelEnv {
                 let traps = args.iter().any(|a| self.eval_interval_checked(a, consts).2);
                 (Interval::top(), None, traps)
             }
+            Expr::Borrow { target, .. } | Expr::Try(target, _) => {
+                let traps = self.eval_interval_checked(target, consts).2;
+                (Interval::top(), None, traps)
+            }
             _ => (Interval::top(), None, false),
         }
     }

@@ -2356,6 +2356,112 @@ impl<'a> SmtEmitter<'a> {
         always_exits
     }
 
+    fn assert_plain_requires_conjuncts(
+        &self,
+        ctx: &mut FnCtx,
+        expr: &Expr,
+        prior_mut_roots: &mut BTreeSet<String>,
+    ) {
+        if let Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+            ..
+        } = expr
+        {
+            self.assert_plain_requires_conjuncts(ctx, lhs, prior_mut_roots);
+            self.assert_plain_requires_conjuncts(ctx, rhs, prior_mut_roots);
+            return;
+        }
+        let mut cond_muts = BTreeSet::new();
+        collect_expr_mutated(expr, &self.mut_ref_env, &mut cond_muts);
+        if !cond_muts.is_empty() {
+            for m in &cond_muts {
+                if let Some(root) = m.split('.').next() {
+                    prior_mut_roots.insert(root.to_owned());
+                }
+                ctx.havoc_prefix(m);
+            }
+        } else if (prior_mut_roots.is_empty() || !expr_mentions_any_ident(expr, prior_mut_roots))
+            && let Some(req_t) = self.encode_expr(ctx, expr)
+            && req_t.sort == SmtSort::Bool
+        {
+            ctx.asserts.push(req_t.expr);
+        }
+    }
+
+    fn collect_else_guard_traps(
+        &self,
+        ctx: &mut FnCtx,
+        expr: &Expr,
+        prior_mut_roots: &mut BTreeSet<String>,
+        prior_else_guards: &mut Vec<String>,
+        prior_else_opaque: &mut bool,
+    ) {
+        if let Expr::Bin {
+            op: BinOp::And,
+            lhs,
+            rhs,
+            ..
+        } = expr
+        {
+            self.collect_else_guard_traps(
+                ctx,
+                lhs,
+                prior_mut_roots,
+                prior_else_guards,
+                prior_else_opaque,
+            );
+            if !*prior_else_opaque {
+                self.collect_else_guard_traps(
+                    ctx,
+                    rhs,
+                    prior_mut_roots,
+                    prior_else_guards,
+                    prior_else_opaque,
+                );
+            }
+            return;
+        }
+        let mut cond_muts = BTreeSet::new();
+        collect_expr_mutated(expr, &self.mut_ref_env, &mut cond_muts);
+        if !cond_muts.is_empty() {
+            for m in &cond_muts {
+                if let Some(root) = m.split('.').next() {
+                    prior_mut_roots.insert(root.to_owned());
+                }
+                ctx.havoc_prefix(m);
+            }
+            *prior_else_opaque = true;
+            return;
+        }
+        if *prior_else_opaque
+            || (!prior_mut_roots.is_empty() && expr_mentions_any_ident(expr, prior_mut_roots))
+        {
+            *prior_else_opaque = true;
+            return;
+        }
+        let guard_mark = ctx.trap_guards.len();
+        if let Some(gt) = self.encode_expr(ctx, expr)
+            && gt.sort == SmtSort::Bool
+        {
+            let new_guards = ctx.trap_guards.split_off(guard_mark);
+            if !new_guards.is_empty() {
+                let body = conjoin_smt_bools(new_guards);
+                if prior_else_guards.is_empty() {
+                    ctx.push_trap_guard(body);
+                } else {
+                    let prem = conjoin_smt_bools(prior_else_guards.clone());
+                    ctx.push_trap_guard(format!("(=> {prem} {body})"));
+                }
+            }
+            prior_else_guards.push(gt.expr);
+        } else {
+            ctx.trap_guards.truncate(guard_mark);
+            *prior_else_opaque = true;
+        }
+    }
+
     fn run(&mut self) {
         let mut ctx = FnCtx::new();
         for (pname, pty, _) in &self.func.params {
@@ -2393,22 +2499,7 @@ impl<'a> SmtEmitter<'a> {
                     ctx.asserts.push(g);
                 }
             } else {
-                let mut cond_muts = BTreeSet::new();
-                collect_expr_mutated(&ct.expr, &self.mut_ref_env, &mut cond_muts);
-                if !cond_muts.is_empty() {
-                    for m in &cond_muts {
-                        if let Some(root) = m.split('.').next() {
-                            prior_mut_roots.insert(root.to_owned());
-                        }
-                        ctx.havoc_prefix(m);
-                    }
-                } else if (prior_mut_roots.is_empty()
-                    || !expr_mentions_any_ident(&ct.expr, &prior_mut_roots))
-                    && let Some(req_t) = self.encode_expr(&mut ctx, &ct.expr)
-                    && req_t.sort == SmtSort::Bool
-                {
-                    ctx.asserts.push(req_t.expr);
-                }
+                self.assert_plain_requires_conjuncts(&mut ctx, &ct.expr, &mut prior_mut_roots);
             }
         }
         let _ = self.walk_stmts_inner(&self.func.body, &mut ctx, true, true);
@@ -2716,7 +2807,7 @@ pub(crate) fn emit_requires_sat_smt2(module: &ModuleIr, func: &FnIr) -> Option<S
     if !func
         .contracts
         .iter()
-        .any(|c| c.kind == ContractKind::Requires && c.fallback.is_none())
+        .any(|c| c.kind == ContractKind::Requires)
     {
         return None;
     }
@@ -2726,36 +2817,22 @@ pub(crate) fn emit_requires_sat_smt2(module: &ModuleIr, func: &FnIr) -> Option<S
         emitter.declare_ty(&mut ctx, pname, pty, 0);
     }
     let mut prior_mut_roots: BTreeSet<String> = BTreeSet::new();
+    let mut prior_else_guards: Vec<String> = Vec::new();
+    let mut prior_else_opaque = false;
     for ct in &func.contracts {
         if ct.kind != ContractKind::Requires {
             continue;
         }
         if ct.fallback.is_some() {
-            let mut cond_muts = BTreeSet::new();
-            collect_expr_mutated(&ct.expr, &emitter.mut_ref_env, &mut cond_muts);
-            for m in &cond_muts {
-                if let Some(root) = m.split('.').next() {
-                    prior_mut_roots.insert(root.to_owned());
-                }
-                ctx.havoc_prefix(m);
-            }
+            emitter.collect_else_guard_traps(
+                &mut ctx,
+                &ct.expr,
+                &mut prior_mut_roots,
+                &mut prior_else_guards,
+                &mut prior_else_opaque,
+            );
         } else {
-            let mut cond_muts = BTreeSet::new();
-            collect_expr_mutated(&ct.expr, &emitter.mut_ref_env, &mut cond_muts);
-            if !cond_muts.is_empty() {
-                for m in &cond_muts {
-                    if let Some(root) = m.split('.').next() {
-                        prior_mut_roots.insert(root.to_owned());
-                    }
-                    ctx.havoc_prefix(m);
-                }
-            } else if (prior_mut_roots.is_empty()
-                || !expr_mentions_any_ident(&ct.expr, &prior_mut_roots))
-                && let Some(req_t) = emitter.encode_expr(&mut ctx, &ct.expr)
-                && req_t.sort == SmtSort::Bool
-            {
-                ctx.asserts.push(req_t.expr);
-            }
+            emitter.assert_plain_requires_conjuncts(&mut ctx, &ct.expr, &mut prior_mut_roots);
         }
     }
     if ctx.asserts.is_empty() && ctx.trap_guards.is_empty() {

@@ -529,6 +529,11 @@ pub fn refine_function_with_v2_outcome(
                     .contracts
                     .iter()
                     .find(|c| c.kind == ContractKind::Requires && c.fallback.is_none())
+                    .or_else(|| {
+                        func.contracts
+                            .iter()
+                            .find(|c| c.kind == ContractKind::Requires)
+                    })
                     .map(|c| (c.span.line, c.span.col))
                     .unwrap_or((func.span.line, func.span.col));
                 v1.vacuous = true;

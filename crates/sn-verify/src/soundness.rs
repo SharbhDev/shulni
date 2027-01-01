@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BATCH_SIZE: usize = 500;
-const CASE_KIND_COUNT: usize = 171;
+const CASE_KIND_COUNT: usize = 173;
 
 const PRELUDE_FN_COUNT: usize = 31;
 const PRELUDE: &str = "\
@@ -563,6 +563,8 @@ enum CaseKind {
     BuggyMutRefScalarAddAssignDiv,
     BuggyIfLitWrap,
     BuggyIndexAssignBitwiseOobTrap,
+    BuggyV2ConjVacuousRequiresDiv,
+    BuggyV2RequiresElseAlwaysTrapsEnsures,
 }
 
 impl CaseKind {
@@ -722,6 +724,8 @@ impl CaseKind {
                 | Self::BuggyMutRefScalarAddAssignDiv
                 | Self::BuggyIfLitWrap
                 | Self::BuggyIndexAssignBitwiseOobTrap
+                | Self::BuggyV2ConjVacuousRequiresDiv
+                | Self::BuggyV2RequiresElseAlwaysTrapsEnsures
                 | Self::BuggyEnsuresOverflowAdd
                 | Self::BuggyEnsuresMultiClauseOverflowLeak
         )
@@ -1501,7 +1505,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::BuggyV2BitwiseVacuousRequiresDiv,
             ),
         },
-        _ => match (idx / 16) % 51 {
+        _ => match (idx / 16) % 53 {
             0 => (
                 format!(
                     "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i <= {arr_len} {{\n    let a: [U64; {arr_len}] = [0; {arr_len}]\n    a[i]\n}}\n"
@@ -1802,11 +1806,23 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggyIfLitWrap,
             ),
-            _ => (
+            50 => (
                 format!(
                     "pub fn {fn_name}(a: &mut [U8; 4], i: U32) -> U8 ! {{}} requires (i & 7) == 4 ensures (result & 1) == 1 {{\n    a[i] = 1\n    1\n}}\n"
                 ),
                 CaseKind::BuggyIndexAssignBitwiseOobTrap,
+            ),
+            51 => (
+                format!(
+                    "pub fn {fn_name}(x: U64, h: Handle<U64>) -> U64 ! {{}} requires ((x ^ 1) == x) && (h == h) {{\n    10 / 0\n}}\n"
+                ),
+                CaseKind::BuggyV2ConjVacuousRequiresDiv,
+            ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}(x: U8) -> U64 ! {{}} requires ((x | 255) + 1) > 0 else 0 {{\n    10 / 0\n}}\n"
+                ),
+                CaseKind::BuggyV2RequiresElseAlwaysTrapsEnsures,
             ),
         },
     };
@@ -2027,6 +2043,8 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
                                 | CaseKind::BuggyV2RequiresDivZeroVacuous
                                 | CaseKind::BuggyV2RequiresShiftOobVacuous
                                 | CaseKind::BuggyV2RequiresIndexOobVacuous
+                                | CaseKind::BuggyV2ConjVacuousRequiresDiv
+                                | CaseKind::BuggyV2RequiresElseAlwaysTrapsEnsures
                                 | CaseKind::BuggyIfBothTrapEnsures
                                 | CaseKind::BuggyMatchBothTrapEnsures
                                 | CaseKind::BuggyShortCircuitAndAlwaysTrapEnsures
@@ -2095,6 +2113,8 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
                             | CaseKind::BuggyV2RequiresDivZeroVacuous
                             | CaseKind::BuggyV2RequiresShiftOobVacuous
                             | CaseKind::BuggyV2RequiresIndexOobVacuous
+                            | CaseKind::BuggyV2ConjVacuousRequiresDiv
+                            | CaseKind::BuggyV2RequiresElseAlwaysTrapsEnsures
                     ) {
                         let v2_cfg = VerifyConfig {
                             lane: VerifyLane::V2,
@@ -2283,7 +2303,7 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
     }
 
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    debug_assert_eq!(CASE_KIND_COUNT, 171);
+    debug_assert_eq!(CASE_KIND_COUNT, 173);
     Ok(SoundnessReport {
         total_programs: config.count,
         proved_programs: total_proved,
