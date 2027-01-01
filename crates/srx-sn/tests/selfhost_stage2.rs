@@ -1979,6 +1979,10 @@ fn selfhost_stage2_host_compiles_entire_lex_sn_and_matches_stage1_tokens() -> Re
             ("fn_tp_h", "U64", "0"),
             ("fn_tp_bnd_ln", "U32", "0"),
             ("fn_tp_bnd_h", "U64", "0"),
+            ("fn_tp2_ln", "U32", "0"),
+            ("fn_tp2_h", "U64", "0"),
+            ("fn_tp2_bnd_ln", "U32", "0"),
+            ("fn_tp2_bnd_h", "U64", "0"),
             ("fn_cp_ln", "U32", "0"),
             ("fn_cp_h", "U64", "0"),
             ("fn_gen_ord", "U32", "0"),
@@ -2096,6 +2100,9 @@ fn selfhost_stage2_host_compiles_entire_lex_sn_and_matches_stage1_tokens() -> Re
             ("tc_ty_st", "U32", "0"),
             ("tc_ty_ln", "U32", "0"),
             ("tc_ty_h", "U64", "0"),
+            ("tc_ty2_st", "U32", "0"),
+            ("tc_ty2_ln", "U32", "0"),
+            ("tc_ty2_h", "U64", "0"),
             ("tc_n", "U32", "0"),
             ("tc_gfi", "U32", "255"),
         ],
@@ -2123,6 +2130,9 @@ fn selfhost_stage2_host_compiles_entire_lex_sn_and_matches_stage1_tokens() -> Re
             ("gf_ty_st", "U32", "0"),
             ("gf_ty_ln", "U32", "0"),
             ("gf_ty_h", "U64", "0"),
+            ("gf_ty2_st", "U32", "0"),
+            ("gf_ty2_ln", "U32", "0"),
+            ("gf_ty2_h", "U64", "0"),
             ("gf_n", "U32", "0"),
         ],
         32,
@@ -4279,6 +4289,10 @@ fn selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1() -> Resu
             ("fn_tp_h", "U64", "0"),
             ("fn_tp_bnd_ln", "U32", "0"),
             ("fn_tp_bnd_h", "U64", "0"),
+            ("fn_tp2_ln", "U32", "0"),
+            ("fn_tp2_h", "U64", "0"),
+            ("fn_tp2_bnd_ln", "U32", "0"),
+            ("fn_tp2_bnd_h", "U64", "0"),
             ("fn_cp_ln", "U32", "0"),
             ("fn_cp_h", "U64", "0"),
             ("fn_gen_ord", "U32", "0"),
@@ -4384,6 +4398,9 @@ fn selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1() -> Resu
             ("tc_ty_st", "U32", "0"),
             ("tc_ty_ln", "U32", "0"),
             ("tc_ty_h", "U64", "0"),
+            ("tc_ty2_st", "U32", "0"),
+            ("tc_ty2_ln", "U32", "0"),
+            ("tc_ty2_h", "U64", "0"),
             ("tc_n", "U32", "0"),
             ("tc_gfi", "U32", "255"),
         ],
@@ -4411,6 +4428,9 @@ fn selfhost_stage2_host_compiles_full_compiler_lpce_and_matches_stage1() -> Resu
             ("gf_ty_st", "U32", "0"),
             ("gf_ty_ln", "U32", "0"),
             ("gf_ty_h", "U64", "0"),
+            ("gf_ty2_st", "U32", "0"),
+            ("gf_ty2_ln", "U32", "0"),
+            ("gf_ty2_h", "U64", "0"),
             ("gf_n", "U32", "0"),
         ],
         32,
@@ -4942,7 +4962,7 @@ int main(int argc, char **argv) {
     fs::write(
         &s2_runner_c,
         format!(
-            "#define _CRT_SECURE_NO_WARNINGS 1\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\ntypedef struct srx_lex__SrcBuf {{ uint8_t bytes[4096]; uint32_t len; }} srx_lex__SrcBuf_t;\ntypedef struct srx_lex__TokBuf {{ uint32_t kinds[1024]; uint32_t starts[1024]; uint32_t lens[1024]; uint64_t hashes[1024]; uint64_t vals[1024]; uint32_t count; }} srx_lex__TokBuf_t;\ntypedef struct srx_parse__AstBuf {{ uint32_t mod_name_st[8]; uint32_t mod_name_ln[8]; uint64_t mod_name_h[8]; uint32_t mod_count; uint32_t imp_from_mod[32]; uint32_t imp_mod_ln[32]; uint64_t imp_mod_h[32]; uint32_t imp_item_ln[32]; uint64_t imp_item_h[32]; uint32_t imp_alias_ln[32]; uint64_t imp_alias_h[32]; uint8_t imp_is_pub[32]; uint32_t imp_count; uint32_t en_name_st[8]; uint32_t en_name_ln[8]; uint64_t en_name_h[8]; uint32_t en_mod[8]; uint8_t en_is_pub[8]; uint32_t en_v_st[8]; uint32_t en_v_cnt[8]; uint8_t en_is_tagged[8]; uint8_t en_is_iface[8]; uint32_t en_count; uint32_t ev_name_st[32]; uint32_t ev_name_ln[32]; uint64_t ev_name_h[32]; uint8_t ev_has_payload[32]; uint32_t ev_pty_ln[32]; uint64_t ev_pty_h[32]; uint8_t ev_pty_is_secret[32]; uint32_t ev_count; uint32_t ifm_iface[16]; uint32_t ifm_name_st[16]; uint32_t ifm_name_ln[16]; uint64_t ifm_name_h[16]; uint32_t ifm_p_cnt[16]; uint32_t ifm_ret_ty_ln[16]; uint64_t ifm_ret_ty_h[16]; uint8_t ifm_ret_is_unit[16]; uint32_t ifm_eff_mask[16]; uint32_t ifm_count; uint32_t im_iface[16]; uint32_t im_ty_st[16]; uint32_t im_ty_ln[16]; uint64_t im_ty_h[16]; uint32_t im_count; uint32_t ma_pat_kind[32]; uint64_t ma_pat_val[32]; uint32_t ma_en_st[32]; uint32_t ma_en_ln[32]; uint64_t ma_en_h[32]; uint32_t ma_va_st[32]; uint32_t ma_va_ln[32]; uint32_t ma_bind_st[32]; uint32_t ma_bind_ln[32]; uint64_t ma_bind_h[32]; uint32_t ma_expr[32]; uint32_t ma_count; uint32_t cn_name_st[32]; uint32_t cn_name_ln[32]; uint64_t cn_name_h[32]; uint32_t cn_mod[32]; uint8_t cn_is_pub[32]; uint8_t cn_is_secret[32]; uint64_t cn_val[32]; uint32_t cn_signed[32]; uint32_t cn_ty[32]; uint32_t cn_count; uint32_t sd_name_st[8]; uint32_t sd_name_ln[8]; uint64_t sd_name_h[8]; uint32_t sd_mod[8]; uint8_t sd_is_pub[8]; uint32_t sd_f_st[8]; uint32_t sd_f_cnt[8]; uint32_t sd_tp_ln[8]; uint64_t sd_tp_h[8]; uint32_t sd_cp_ln[8]; uint64_t sd_cp_h[8]; uint32_t sd_gen_ord[8]; uint32_t sd_count; uint32_t sf_name_st[32]; uint32_t sf_name_ln[32]; uint64_t sf_name_h[32]; uint32_t sf_ty_ln[32]; uint64_t sf_ty_h[32]; uint32_t sf_arr_len[32]; uint8_t sf_is_secret[32]; uint32_t sf_count; uint32_t si_name_st[64]; uint32_t si_name_ln[64]; uint64_t si_name_h[64]; uint32_t si_expr[64]; uint32_t si_count; uint32_t fn_name_st[32]; uint32_t fn_name_ln[32]; uint64_t fn_name_h[32]; uint32_t fn_mod[32]; uint8_t fn_is_pub[32]; uint8_t fn_is_no_trap[32]; uint8_t fn_is_extern[32]; uint8_t fn_is_trusted_extern[32]; uint8_t fn_is_crypto_leaf[32]; uint8_t fn_is_allow_secret[32]; uint8_t fn_has_ret[32]; uint8_t fn_ret_is_unit[32]; uint32_t fn_ret_ty_st[32]; uint32_t fn_ret_ty_ln[32]; uint64_t fn_ret_ty_h[32]; uint32_t fn_ret_wrap[32]; uint32_t fn_ret_err[32]; uint8_t fn_has_eff[32]; uint32_t fn_eff_mask[32]; uint32_t fn_p_st[32]; uint32_t fn_p_cnt[32]; uint32_t fn_req_st[32]; uint32_t fn_req_cnt[32]; uint32_t fn_s_st[32]; uint32_t fn_s_cnt[32]; uint32_t fn_tp_ln[32]; uint64_t fn_tp_h[32]; uint32_t fn_tp_bnd_ln[32]; uint64_t fn_tp_bnd_h[32]; uint32_t fn_cp_ln[32]; uint64_t fn_cp_h[32]; uint32_t fn_gen_ord[32]; uint32_t fn_impl_if[32]; uint32_t fn_impl_ty_st[32]; uint32_t fn_impl_ty_ln[32]; uint64_t fn_impl_ty_h[32]; uint32_t fn_count; uint32_t req_cond[32]; uint32_t req_else[32]; uint8_t req_has_else[32]; uint8_t req_is_ensures[32]; uint32_t req_count; uint32_t p_name_st[64]; uint32_t p_name_ln[64]; uint64_t p_name_h[64]; uint32_t p_ty_st[64]; uint32_t p_ty_ln[64]; uint64_t p_ty_h[64]; uint32_t p_ref_kind[64]; uint32_t p_wrap[64]; uint32_t p_err[64]; uint32_t p_arr_len[64]; uint32_t p_gty_st[64]; uint32_t p_gty_ln[64]; uint64_t p_gty_h[64]; uint32_t p_gn[64]; uint32_t p_count; uint32_t st_kind[256]; uint32_t st_name_st[256]; uint32_t st_name_ln[256]; uint64_t st_name_h[256]; uint32_t st_ty_st[256]; uint32_t st_ty_ln[256]; uint64_t st_ty_h[256]; uint32_t st_wrap[256]; uint32_t st_err[256]; uint32_t st_arr_len[256]; uint32_t st_expr[256]; uint32_t st_expr2[256]; uint32_t st_count; uint32_t ex_kind[512]; uint32_t ex_op[512]; uint32_t ex_lhs[512]; uint32_t ex_rhs[512]; uint32_t ex_name_st[512]; uint32_t ex_name_ln[512]; uint64_t ex_name_h[512]; uint64_t ex_val[512]; uint32_t ex_argc[512]; uint32_t ex_count; uint32_t ca_expr[256]; uint32_t ca_count; uint32_t tc_ex[32]; uint32_t tc_ord[32]; uint32_t tc_ty_st[32]; uint32_t tc_ty_ln[32]; uint64_t tc_ty_h[32]; uint32_t tc_n[32]; uint32_t tc_gfi[32]; uint32_t tc_count; uint32_t gs_sd[16]; uint32_t gs_ty_st[16]; uint32_t gs_ty_ln[16]; uint64_t gs_ty_h[16]; uint32_t gs_n[16]; uint32_t gs_count; uint32_t gf_fn[32]; uint32_t gf_ty_st[32]; uint32_t gf_ty_ln[32]; uint64_t gf_ty_h[32]; uint32_t gf_n[32]; uint32_t gf_count; uint8_t uses_result; uint8_t uses_option; uint8_t uses_slice; uint8_t has_stored_borrow; uint8_t has_secret_container; uint32_t pos; }} srx_parse__AstBuf_t;\ntypedef struct srx_emit__OutBuf {{ uint8_t bytes[16384]; uint32_t len; uint8_t overflow; }} srx_emit__OutBuf_t;\nuint32_t sn_lex__lex_all(const srx_lex__SrcBuf_t *s, srx_lex__TokBuf_t *t);\nuint32_t sn_parse__parse_module(const srx_lex__TokBuf_t *t, srx_parse__AstBuf_t *a);\nuint32_t sn_check__check_module(srx_parse__AstBuf_t *a);\nuint32_t sn_emit__emit_c11_buf(const srx_lex__SrcBuf_t *s, const srx_parse__AstBuf_t *a, srx_emit__OutBuf_t *o);\nuint64_t sn_emit__out_digest_m61(const srx_emit__OutBuf_t *o);\n#define LEX_SRC_T srx_lex__SrcBuf_t\n#define LEX_TOK_T srx_lex__TokBuf_t\n#define PARSE_AST_T srx_parse__AstBuf_t\n#define EMIT_OUT_T srx_emit__OutBuf_t\n#define COPY_SRC(s, d, n) memcpy((s)->bytes, (d), (size_t)(n))\n{shared_main}"
+            "#define _CRT_SECURE_NO_WARNINGS 1\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\ntypedef struct srx_lex__SrcBuf {{ uint8_t bytes[4096]; uint32_t len; }} srx_lex__SrcBuf_t;\ntypedef struct srx_lex__TokBuf {{ uint32_t kinds[1024]; uint32_t starts[1024]; uint32_t lens[1024]; uint64_t hashes[1024]; uint64_t vals[1024]; uint32_t count; }} srx_lex__TokBuf_t;\ntypedef struct srx_parse__AstBuf {{ uint32_t mod_name_st[8]; uint32_t mod_name_ln[8]; uint64_t mod_name_h[8]; uint32_t mod_count; uint32_t imp_from_mod[32]; uint32_t imp_mod_ln[32]; uint64_t imp_mod_h[32]; uint32_t imp_item_ln[32]; uint64_t imp_item_h[32]; uint32_t imp_alias_ln[32]; uint64_t imp_alias_h[32]; uint8_t imp_is_pub[32]; uint32_t imp_count; uint32_t en_name_st[8]; uint32_t en_name_ln[8]; uint64_t en_name_h[8]; uint32_t en_mod[8]; uint8_t en_is_pub[8]; uint32_t en_v_st[8]; uint32_t en_v_cnt[8]; uint8_t en_is_tagged[8]; uint8_t en_is_iface[8]; uint32_t en_count; uint32_t ev_name_st[32]; uint32_t ev_name_ln[32]; uint64_t ev_name_h[32]; uint8_t ev_has_payload[32]; uint32_t ev_pty_ln[32]; uint64_t ev_pty_h[32]; uint8_t ev_pty_is_secret[32]; uint32_t ev_count; uint32_t ifm_iface[16]; uint32_t ifm_name_st[16]; uint32_t ifm_name_ln[16]; uint64_t ifm_name_h[16]; uint32_t ifm_p_cnt[16]; uint32_t ifm_ret_ty_ln[16]; uint64_t ifm_ret_ty_h[16]; uint8_t ifm_ret_is_unit[16]; uint32_t ifm_eff_mask[16]; uint32_t ifm_count; uint32_t im_iface[16]; uint32_t im_ty_st[16]; uint32_t im_ty_ln[16]; uint64_t im_ty_h[16]; uint32_t im_count; uint32_t ma_pat_kind[32]; uint64_t ma_pat_val[32]; uint32_t ma_en_st[32]; uint32_t ma_en_ln[32]; uint64_t ma_en_h[32]; uint32_t ma_va_st[32]; uint32_t ma_va_ln[32]; uint32_t ma_bind_st[32]; uint32_t ma_bind_ln[32]; uint64_t ma_bind_h[32]; uint32_t ma_expr[32]; uint32_t ma_count; uint32_t cn_name_st[32]; uint32_t cn_name_ln[32]; uint64_t cn_name_h[32]; uint32_t cn_mod[32]; uint8_t cn_is_pub[32]; uint8_t cn_is_secret[32]; uint64_t cn_val[32]; uint32_t cn_signed[32]; uint32_t cn_ty[32]; uint32_t cn_count; uint32_t sd_name_st[8]; uint32_t sd_name_ln[8]; uint64_t sd_name_h[8]; uint32_t sd_mod[8]; uint8_t sd_is_pub[8]; uint32_t sd_f_st[8]; uint32_t sd_f_cnt[8]; uint32_t sd_tp_ln[8]; uint64_t sd_tp_h[8]; uint32_t sd_cp_ln[8]; uint64_t sd_cp_h[8]; uint32_t sd_gen_ord[8]; uint32_t sd_count; uint32_t sf_name_st[32]; uint32_t sf_name_ln[32]; uint64_t sf_name_h[32]; uint32_t sf_ty_ln[32]; uint64_t sf_ty_h[32]; uint32_t sf_arr_len[32]; uint8_t sf_is_secret[32]; uint32_t sf_count; uint32_t si_name_st[64]; uint32_t si_name_ln[64]; uint64_t si_name_h[64]; uint32_t si_expr[64]; uint32_t si_count; uint32_t fn_name_st[32]; uint32_t fn_name_ln[32]; uint64_t fn_name_h[32]; uint32_t fn_mod[32]; uint8_t fn_is_pub[32]; uint8_t fn_is_no_trap[32]; uint8_t fn_is_extern[32]; uint8_t fn_is_trusted_extern[32]; uint8_t fn_is_crypto_leaf[32]; uint8_t fn_is_allow_secret[32]; uint8_t fn_has_ret[32]; uint8_t fn_ret_is_unit[32]; uint32_t fn_ret_ty_st[32]; uint32_t fn_ret_ty_ln[32]; uint64_t fn_ret_ty_h[32]; uint32_t fn_ret_wrap[32]; uint32_t fn_ret_err[32]; uint8_t fn_has_eff[32]; uint32_t fn_eff_mask[32]; uint32_t fn_p_st[32]; uint32_t fn_p_cnt[32]; uint32_t fn_req_st[32]; uint32_t fn_req_cnt[32]; uint32_t fn_s_st[32]; uint32_t fn_s_cnt[32]; uint32_t fn_tp_ln[32]; uint64_t fn_tp_h[32]; uint32_t fn_tp_bnd_ln[32]; uint64_t fn_tp_bnd_h[32]; uint32_t fn_tp2_ln[32]; uint64_t fn_tp2_h[32]; uint32_t fn_tp2_bnd_ln[32]; uint64_t fn_tp2_bnd_h[32]; uint32_t fn_cp_ln[32]; uint64_t fn_cp_h[32]; uint32_t fn_gen_ord[32]; uint32_t fn_impl_if[32]; uint32_t fn_impl_ty_st[32]; uint32_t fn_impl_ty_ln[32]; uint64_t fn_impl_ty_h[32]; uint32_t fn_count; uint32_t req_cond[32]; uint32_t req_else[32]; uint8_t req_has_else[32]; uint8_t req_is_ensures[32]; uint32_t req_count; uint32_t p_name_st[64]; uint32_t p_name_ln[64]; uint64_t p_name_h[64]; uint32_t p_ty_st[64]; uint32_t p_ty_ln[64]; uint64_t p_ty_h[64]; uint32_t p_ref_kind[64]; uint32_t p_wrap[64]; uint32_t p_err[64]; uint32_t p_arr_len[64]; uint32_t p_gty_st[64]; uint32_t p_gty_ln[64]; uint64_t p_gty_h[64]; uint32_t p_gn[64]; uint32_t p_count; uint32_t st_kind[256]; uint32_t st_name_st[256]; uint32_t st_name_ln[256]; uint64_t st_name_h[256]; uint32_t st_ty_st[256]; uint32_t st_ty_ln[256]; uint64_t st_ty_h[256]; uint32_t st_wrap[256]; uint32_t st_err[256]; uint32_t st_arr_len[256]; uint32_t st_expr[256]; uint32_t st_expr2[256]; uint32_t st_count; uint32_t ex_kind[512]; uint32_t ex_op[512]; uint32_t ex_lhs[512]; uint32_t ex_rhs[512]; uint32_t ex_name_st[512]; uint32_t ex_name_ln[512]; uint64_t ex_name_h[512]; uint64_t ex_val[512]; uint32_t ex_argc[512]; uint32_t ex_count; uint32_t ca_expr[256]; uint32_t ca_count; uint32_t tc_ex[32]; uint32_t tc_ord[32]; uint32_t tc_ty_st[32]; uint32_t tc_ty_ln[32]; uint64_t tc_ty_h[32]; uint32_t tc_ty2_st[32]; uint32_t tc_ty2_ln[32]; uint64_t tc_ty2_h[32]; uint32_t tc_n[32]; uint32_t tc_gfi[32]; uint32_t tc_count; uint32_t gs_sd[16]; uint32_t gs_ty_st[16]; uint32_t gs_ty_ln[16]; uint64_t gs_ty_h[16]; uint32_t gs_n[16]; uint32_t gs_count; uint32_t gf_fn[32]; uint32_t gf_ty_st[32]; uint32_t gf_ty_ln[32]; uint64_t gf_ty_h[32]; uint32_t gf_ty2_st[32]; uint32_t gf_ty2_ln[32]; uint64_t gf_ty2_h[32]; uint32_t gf_n[32]; uint32_t gf_count; uint8_t uses_result; uint8_t uses_option; uint8_t uses_slice; uint8_t has_stored_borrow; uint8_t has_secret_container; uint32_t pos; }} srx_parse__AstBuf_t;\ntypedef struct srx_emit__OutBuf {{ uint8_t bytes[16384]; uint32_t len; uint8_t overflow; }} srx_emit__OutBuf_t;\nuint32_t sn_lex__lex_all(const srx_lex__SrcBuf_t *s, srx_lex__TokBuf_t *t);\nuint32_t sn_parse__parse_module(const srx_lex__TokBuf_t *t, srx_parse__AstBuf_t *a);\nuint32_t sn_check__check_module(srx_parse__AstBuf_t *a);\nuint32_t sn_emit__emit_c11_buf(const srx_lex__SrcBuf_t *s, const srx_parse__AstBuf_t *a, srx_emit__OutBuf_t *o);\nuint64_t sn_emit__out_digest_m61(const srx_emit__OutBuf_t *o);\n#define LEX_SRC_T srx_lex__SrcBuf_t\n#define LEX_TOK_T srx_lex__TokBuf_t\n#define PARSE_AST_T srx_parse__AstBuf_t\n#define EMIT_OUT_T srx_emit__OutBuf_t\n#define COPY_SRC(s, d, n) memcpy((s)->bytes, (d), (size_t)(n))\n{shared_main}"
         ),
     )
     .map_err(|e| e.to_string())?;
@@ -5612,6 +5632,128 @@ int main(void) {
     Ok(())
 }
 
+/// Checks runtime parity for #416 (`None` returns, two-param turbofish, and `Bool` match).
+const ISSUE_416_SN: &str = "\
+fn helper_none() -> Option<U64> ! {} { None }
+pub fn opt_u64() -> Option<U64> ! {} { None }
+pub fn opt_u8() -> Option<U8> ! {} { None }
+pub fn opt_call() -> Option<U64> ! {} { helper_none() }
+fn first<T, U>(a: T, b: U) -> T ! {} { if b > 0 { a } else { a } }
+fn second<T, U>(a: T, b: U) -> U ! {} { if a > 0 { b } else { b } }
+pub fn pick_first(x: U8, y: U64) -> U8 ! {} { first::<U8, U64>(x, y) }
+pub fn pick_second(x: U8, y: U64) -> U64 ! {} { second::<U8, U64>(x, y) }
+pub fn bool_match(c: Bool) -> U8 ! {} { match c { true => 7, false => 3 } }
+";
+
+fn assert_issue_416_matches_stage1(
+    cc: &str,
+    is_msvc: bool,
+    host_bin: &Path,
+    out_dir: &Path,
+) -> Result<(), String> {
+    let sn = out_dir.join("issue416.sn");
+    fs::write(&sn, ISSUE_416_SN).map_err(|e| e.to_string())?;
+    let emitted = Command::new(host_bin)
+        .arg(&sn)
+        .arg(out_dir.join("issue416_self.c"))
+        .output()
+        .map_err(|e| format!("run host stage2 on issue416: {e}"))?;
+    assert!(
+        emitted.status.success(),
+        "self-compile issue416 failed: {}",
+        String::from_utf8_lossy(&emitted.stderr)
+    );
+
+    let ir = srx_sn::check_source("issue416.sn", ISSUE_416_SN)
+        .map_err(|e| format!("check issue416: {e:?}"))?;
+    let art =
+        srx_sn::c11::emit_c11(&ir, "issue416").map_err(|e| format!("emit_c11 issue416: {e:?}"))?;
+    let ref_dir = out_dir.join("issue416_ref");
+    let abi_dir = ref_dir.join("abi");
+    srx_sn::c11::write_artifacts(&art, &ref_dir, &abi_dir, "issue416")?;
+
+    let self_harness = "\
+#include <stdint.h>
+#include <stdio.h>
+typedef struct { uint8_t is_some; uint64_t val; } srx_opt_t;
+srx_opt_t sn_opt_u64(void);
+srx_opt_t sn_opt_u8(void);
+srx_opt_t sn_opt_call(void);
+uint8_t sn_pick_first(uint8_t x, uint64_t y);
+uint64_t sn_pick_second(uint8_t x, uint64_t y);
+uint8_t sn_bool_match(uint8_t c);
+int main(void) {
+    srx_opt_t a = sn_opt_u64();
+    srx_opt_t b = sn_opt_u8();
+    srx_opt_t c = sn_opt_call();
+    printf(\"%u %u %u %u %llu %u %u\\n\",
+           (unsigned)a.is_some,
+           (unsigned)b.is_some,
+           (unsigned)c.is_some,
+           (unsigned)sn_pick_first(9, 1234),
+           (unsigned long long)sn_pick_second(9, 1234),
+           (unsigned)sn_bool_match(1),
+           (unsigned)sn_bool_match(0));
+    return 0;
+}
+";
+    let ref_harness = "\
+#include \"issue416.h\"
+#include <stdio.h>
+int main(void) {
+    srx_opt_u64_t a = sn_opt_u64();
+    srx_opt_u8_t b = sn_opt_u8();
+    srx_opt_u64_t c = sn_opt_call();
+    printf(\"%u %u %u %u %llu %u %u\\n\",
+           (unsigned)a.is_some,
+           (unsigned)b.is_some,
+           (unsigned)c.is_some,
+           (unsigned)sn_pick_first(9, 1234),
+           (unsigned long long)sn_pick_second(9, 1234),
+           (unsigned)sn_bool_match(1),
+           (unsigned)sn_bool_match(0));
+    return 0;
+}
+";
+    fs::write(out_dir.join("issue416_harness.c"), self_harness).map_err(|e| e.to_string())?;
+    fs::write(ref_dir.join("issue416_harness.c"), ref_harness).map_err(|e| e.to_string())?;
+
+    let exe = if cfg!(windows) { ".exe" } else { "" };
+    let self_bin = out_dir.join(format!("issue416_self{exe}"));
+    compile_c11(
+        cc,
+        is_msvc,
+        out_dir,
+        out_dir,
+        &["issue416_self.c", "issue416_harness.c"],
+        &self_bin,
+        true,
+    )?;
+    let ref_bin = ref_dir.join(format!("issue416_ref{exe}"));
+    compile_c11(
+        cc,
+        is_msvc,
+        &ref_dir,
+        &abi_dir,
+        &["issue416.c", "issue416_harness.c"],
+        &ref_bin,
+        true,
+    )?;
+    let self_run = Command::new(&self_bin)
+        .output()
+        .map_err(|e| format!("run self issue416: {e}"))?;
+    let ref_run = Command::new(&ref_bin)
+        .output()
+        .map_err(|e| format!("run ref issue416: {e}"))?;
+    assert!(self_run.status.success(), "self issue416 failed");
+    assert!(ref_run.status.success(), "ref issue416 failed");
+    let self_out = String::from_utf8_lossy(&self_run.stdout).trim().to_owned();
+    let ref_out = String::from_utf8_lossy(&ref_run.stdout).trim().to_owned();
+    assert_eq!(self_out, "0 0 0 9 1234 7 3");
+    assert_eq!(self_out, ref_out);
+    Ok(())
+}
+
 /// `(label, source, rc)`: `rc` is the self-hosted `check` result, `0` when the
 /// source is valid, `ERR_INT_RANGE` (52), `ERR_INT_NARROW` (53), or
 /// `ERR_TYPE_MISMATCH` (54).
@@ -6121,6 +6263,98 @@ const INT_SINK_CASES: &[(&str, &str, u32)] = &[
         "turbofish_widens",
         "fn id<T>(x: T) -> T ! {} { x }\npub fn f(b: U8) -> U64 ! {} { id::<U8>(b) }\n",
         0,
+    ),
+    // Option None returns, two-param turbofish, type+const array params, and Bool match (#416).
+    (
+        "opt_none_u64",
+        "pub fn f() -> Option<U64> ! {} { None }\n",
+        0,
+    ),
+    ("opt_none_u8", "pub fn f() -> Option<U8> ! {} { None }\n", 0),
+    (
+        "opt_none_call_mismatch",
+        "fn g() -> Option<U64> ! {} { None }\npub fn f() -> Option<U8> ! {} { g() }\n",
+        54,
+    ),
+    (
+        "opt_none_call_same",
+        "fn g() -> Option<U8> ! {} { None }\npub fn f() -> Option<U8> ! {} { g() }\n",
+        0,
+    ),
+    (
+        "opt_call_mismatch",
+        "fn g() -> Option<U64> ! {} { Some(1) }\npub fn f() -> Option<U8> ! {} { g() }\n",
+        54,
+    ),
+    (
+        "opt_call_try_u8_ok",
+        "pub fn f(x: U64) -> Option<U8> ! {} { try_u8(x) }\n",
+        0,
+    ),
+    (
+        "opt_call_try_u8_mismatch",
+        "pub fn f(x: U64) -> Option<U64> ! {} { try_u8(x) }\n",
+        54,
+    ),
+    (
+        "opt_req_else_none",
+        "fn h() -> Option<U64> ! {} { None }\npub fn f(x: U64) -> Option<U64> ! {} requires x > 0 else None { Some(x) }\n",
+        0,
+    ),
+    (
+        "turbofish_two_first",
+        "fn first<T, U>(a: T, b: U) -> T ! {} { a }\npub fn f(x: U8, y: U64) -> U8 ! {} { first::<U8, U64>(x, y) }\n",
+        0,
+    ),
+    (
+        "turbofish_two_second_ok",
+        "fn second<T, U>(a: T, b: U) -> U ! {} { b }\npub fn f(x: U64, y: U8) -> U64 ! {} { second::<U64, U8>(x, y) }\n",
+        0,
+    ),
+    (
+        "turbofish_two_second_narrow_ret",
+        "fn second<T, U>(a: T, b: U) -> U ! {} { b }\npub fn f(x: U8, y: U64) -> U8 ! {} { second::<U8, U64>(x, y) }\n",
+        53,
+    ),
+    (
+        "turbofish_two_second_narrow_arg",
+        "fn second<T, U>(a: T, b: U) -> U ! {} { b }\npub fn f(x: U8, y: U64) -> U64 ! {} { second::<U8, U8>(x, y) }\n",
+        53,
+    ),
+    (
+        "turbofish_two_bool",
+        "fn second<T, U>(a: T, b: U) -> U ! {} { b }\npub fn f(x: U8, c: Bool) -> U8 ! {} { second::<U8, Bool>(x, c) }\n",
+        54,
+    ),
+    (
+        "turbofish_type_const",
+        "fn head<T, const N: U32>(a: [T; N]) -> T ! {} { a[0] }\npub fn f(a: [U8; 4]) -> U8 ! {} { head::<U8, 4>(a) }\n",
+        0,
+    ),
+    (
+        "turbofish_type_const_narrow",
+        "fn head<T, const N: U32>(a: [T; N]) -> T ! {} { a[0] }\npub fn f(a: [U64; 4]) -> U8 ! {} { head::<U64, 4>(a) }\n",
+        53,
+    ),
+    (
+        "match_bool_exhaustive",
+        "pub fn f(c: Bool) -> U8 ! {} { match c { true => 1, false => 0 } }\n",
+        0,
+    ),
+    (
+        "match_bool_wild",
+        "pub fn f(c: Bool) -> U8 ! {} { match c { true => 1, _ => 0 } }\n",
+        0,
+    ),
+    (
+        "match_bool_narrow",
+        "pub fn f(c: Bool, x: U64) -> U8 ! {} { match c { true => x, false => 0 } }\n",
+        53,
+    ),
+    (
+        "match_bool_arm_mismatch",
+        "pub fn f(c: Bool, x: U8) -> U64 ! {} { match c { true => x, false => c } }\n",
+        54,
     ),
 ];
 
@@ -6681,6 +6915,10 @@ fn selfhost_stage2_compiles_full_stdlib_crates_and_runs_parity_suites() -> Resul
             ("fn_tp_h", "U64", "0"),
             ("fn_tp_bnd_ln", "U32", "0"),
             ("fn_tp_bnd_h", "U64", "0"),
+            ("fn_tp2_ln", "U32", "0"),
+            ("fn_tp2_h", "U64", "0"),
+            ("fn_tp2_bnd_ln", "U32", "0"),
+            ("fn_tp2_bnd_h", "U64", "0"),
             ("fn_cp_ln", "U32", "0"),
             ("fn_cp_h", "U64", "0"),
             ("fn_gen_ord", "U32", "0"),
@@ -6810,6 +7048,9 @@ fn selfhost_stage2_compiles_full_stdlib_crates_and_runs_parity_suites() -> Resul
             ("tc_ty_st", "U32", "0"),
             ("tc_ty_ln", "U32", "0"),
             ("tc_ty_h", "U64", "0"),
+            ("tc_ty2_st", "U32", "0"),
+            ("tc_ty2_ln", "U32", "0"),
+            ("tc_ty2_h", "U64", "0"),
             ("tc_n", "U32", "0"),
             ("tc_gfi", "U32", "255"),
         ],
@@ -6837,6 +7078,9 @@ fn selfhost_stage2_compiles_full_stdlib_crates_and_runs_parity_suites() -> Resul
             ("gf_ty_st", "U32", "0"),
             ("gf_ty_ln", "U32", "0"),
             ("gf_ty_h", "U64", "0"),
+            ("gf_ty2_st", "U32", "0"),
+            ("gf_ty2_ln", "U32", "0"),
+            ("gf_ty2_h", "U64", "0"),
             ("gf_n", "U32", "0"),
         ],
         32,
@@ -9007,6 +9251,9 @@ int main(void) {
 
     // #399, #400: the self-hosted `check` rejects what `srx-sn` rejects.
     assert_int_sinks_match_stage1(&host_bin, &out_dir)?;
+
+    // #416: `None` returns, two-parameter turbofish, and `Bool` match parity.
+    assert_issue_416_matches_stage1(&cc, is_msvc, &host_bin, &out_dir)?;
 
     // #378: `+ - *`, unary `-`, and compound forms trap at the declared width, as `srx-sn` does.
     assert_width_traps_match_stage1(&cc, is_msvc, &host_bin, &out_dir)?;

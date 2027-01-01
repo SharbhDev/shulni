@@ -59,6 +59,7 @@ use parse::IMP_CAP
 use parse::MATCH_ARM_CAP
 use parse::MOD_CAP
 use parse::PARAM_CAP
+use parse::PAT_BOOL
 use parse::PAT_ENUM
 use parse::PAT_ERR
 use parse::PAT_INT
@@ -522,14 +523,20 @@ fn emit_expr_wrap_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64
     WRAP_NONE
 }
 
-fn put_gen_suffix(o: &mut OutBuf, s: &SrcBuf, ty_st: U32, ty_ln: U32, n: U32) -> Unit {
+fn put_gen_suffix(o: &mut OutBuf, s: &SrcBuf, ty_st: U32, ty_ln: U32, ty2_st: U32, ty2_ln: U32, n: U32) -> Unit {
     put_byte(o, 95)
     put_byte(o, 95)
     if ty_ln > 0 {
         put_slice(o, s, ty_st, ty_ln)
     }
-    if n > 0 {
+    if ty2_ln > 0 {
         if ty_ln > 0 {
+            put_byte(o, 95)
+        }
+        put_slice(o, s, ty2_st, ty2_ln)
+    }
+    if n > 0 {
+        if ty_ln > 0 || ty2_ln > 0 {
             put_byte(o, 95)
         }
         put_u32_dec(o, n)
@@ -1618,9 +1625,14 @@ pub fn join_ity(x: U32, y: U32) -> U32 ! {} {
 
 fn emit_subst_ity(a: &AstBuf, fi: U32, cur_gfi: U32, len: U32, h: U64) -> U32 {
     let fii: U32 = fi % FN_CAP
-    if cur_gfi != 255 && a.fn_tp_ln[fii] > 0 && len == a.fn_tp_ln[fii] && h == a.fn_tp_h[fii] {
+    if cur_gfi != 255 {
         let g_i: U32 = cur_gfi % GEN_FN_CAP
-        return elem_ity_code(a.gf_ty_ln[g_i], a.gf_ty_h[g_i])
+        if a.fn_tp_ln[fii] > 0 && len == a.fn_tp_ln[fii] && h == a.fn_tp_h[fii] {
+            return elem_ity_code(a.gf_ty_ln[g_i], a.gf_ty_h[g_i])
+        }
+        if a.fn_tp2_ln[fii] > 0 && len == a.fn_tp2_ln[fii] && h == a.fn_tp2_h[fii] {
+            return elem_ity_code(a.gf_ty2_ln[g_i], a.gf_ty2_h[g_i])
+        }
     }
     elem_ity_code(len, h)
 }
@@ -2996,7 +3008,7 @@ fn put_gen_structs(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
         put_bytes_u64(o, 8295758484137473139, 8)
         put_bytes_u64(o, 6256754, 3)
         put_struct_qual(o, s, a, sdii)
-        put_gen_suffix(o, s, a.gs_ty_st[g_i], a.gs_ty_ln[g_i], a.gs_n[g_i])
+        put_gen_suffix(o, s, a.gs_ty_st[g_i], a.gs_ty_ln[g_i], 0, 0, a.gs_n[g_i])
         put_bytes_u64(o, 686880, 3)
         let fst = a.sd_f_st[sdii]
         let fcnt = a.sd_f_cnt[sdii]
@@ -3027,7 +3039,7 @@ fn put_gen_structs(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf) -> Unit {
         }
         put_bytes_u64(o, 104970920861821, 6)
         put_struct_qual(o, s, a, sdii)
-        put_gen_suffix(o, s, a.gs_ty_st[g_i], a.gs_ty_ln[g_i], a.gs_n[g_i])
+        put_gen_suffix(o, s, a.gs_ty_st[g_i], a.gs_ty_ln[g_i], 0, 0, a.gs_n[g_i])
         put_bytes_u64(o, 43121341535, 5)
         gsi += 1
     }
@@ -4422,7 +4434,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                             }
                             if cgfi != 255 {
                                 let g_i: U32 = cgfi % GEN_FN_CAP
-                                put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], a.gf_n[g_i])
+                                put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], a.gf_ty2_st[g_i], a.gf_ty2_ln[g_i], a.gf_n[g_i])
                             }
                         }
                     } else {
@@ -4459,7 +4471,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                     put_struct_qual(o, s, a, lsi)
                     if a.sd_gen_ord[lsi % STRUCT_CAP] != 0 && cur_gfi != 255 {
                         let g_i: U32 = cur_gfi % GEN_FN_CAP
-                        put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], a.gf_n[g_i])
+                        put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], 0, 0, a.gf_n[g_i])
                     }
                 } else {
                     put_slice(o, s, a.ex_name_st[val], a.ex_name_ln[val])
@@ -4662,7 +4674,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                 put_byte(o, 95)
                 put_slice(o, s, a.ma_va_st[val], a.ma_va_ln[val])
             } else {
-                if a.ma_pat_kind[val] == PAT_INT {
+                if a.ma_pat_kind[val] == PAT_INT || a.ma_pat_kind[val] == PAT_BOOL {
                     put_u64(o, a.ma_pat_val[val])
                 }
             }
@@ -5178,10 +5190,17 @@ fn put_sig(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32) -> Uni
     } else {
         let rln: U32 = a.fn_ret_ty_ln[fii]
         let rh: U64 = a.fn_ret_ty_h[fii]
-        if cur_gfi != 255 && a.fn_tp_ln[fii] > 0 && rln == a.fn_tp_ln[fii] && rh == a.fn_tp_h[fii] {
+        if cur_gfi != 255 {
             let g_i: U32 = cur_gfi % GEN_FN_CAP
-            rln = a.gf_ty_ln[g_i]
-            rh = a.gf_ty_h[g_i]
+            if a.fn_tp_ln[fii] > 0 && rln == a.fn_tp_ln[fii] && rh == a.fn_tp_h[fii] {
+                rln = a.gf_ty_ln[g_i]
+                rh = a.gf_ty_h[g_i]
+            } else {
+                if a.fn_tp2_ln[fii] > 0 && rln == a.fn_tp2_ln[fii] && rh == a.fn_tp2_h[fii] {
+                    rln = a.gf_ty2_ln[g_i]
+                    rh = a.gf_ty2_h[g_i]
+                }
+            }
         }
         let emitted_gen_ret = false
         if a.fn_ret_wrap[fii] == WRAP_NONE && cur_gfi != 255 {
@@ -5190,7 +5209,7 @@ fn put_sig(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32) -> Uni
                 let g_i: U32 = cur_gfi % GEN_FN_CAP
                 put_bytes_u64(o, 1601729139, 4)
                 put_struct_qual(o, s, a, rsi % STRUCT_CAP)
-                put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], a.gf_n[g_i])
+                put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], 0, 0, a.gf_n[g_i])
                 put_bytes_u64(o, 2126943, 3)
                 emitted_gen_ret = true
             }
@@ -5219,7 +5238,7 @@ fn put_sig(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32) -> Uni
             put_slice(o, s, a.fn_name_st[fii], a.fn_name_ln[fii])
             if cur_gfi != 255 {
                 let g_i: U32 = cur_gfi % GEN_FN_CAP
-                put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], a.gf_n[g_i])
+                put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], a.gf_ty2_st[g_i], a.gf_ty2_ln[g_i], a.gf_n[g_i])
             }
         }
     }
@@ -5241,10 +5260,17 @@ fn put_sig(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32) -> Uni
             }
             let pln: U32 = a.p_ty_ln[gp]
             let ph: U64 = a.p_ty_h[gp]
-            if cur_gfi != 255 && a.fn_tp_ln[fii] > 0 && pln == a.fn_tp_ln[fii] && ph == a.fn_tp_h[fii] {
+            if cur_gfi != 255 {
                 let g_i: U32 = cur_gfi % GEN_FN_CAP
-                pln = a.gf_ty_ln[g_i]
-                ph = a.gf_ty_h[g_i]
+                if a.fn_tp_ln[fii] > 0 && pln == a.fn_tp_ln[fii] && ph == a.fn_tp_h[fii] {
+                    pln = a.gf_ty_ln[g_i]
+                    ph = a.gf_ty_h[g_i]
+                } else {
+                    if a.fn_tp2_ln[fii] > 0 && pln == a.fn_tp2_ln[fii] && ph == a.fn_tp2_h[fii] {
+                        pln = a.gf_ty2_ln[g_i]
+                        ph = a.gf_ty2_h[g_i]
+                    }
+                }
             }
             let emitted_gen_p = false
             if a.p_arr_len[gp] == 0 && a.p_wrap[gp] == WRAP_NONE && cur_gfi != 255 {
@@ -5253,7 +5279,7 @@ fn put_sig(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32) -> Uni
                     let g_i: U32 = cur_gfi % GEN_FN_CAP
                     put_bytes_u64(o, 1601729139, 4)
                     put_struct_qual(o, s, a, psi % STRUCT_CAP)
-                    put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], a.gf_n[g_i])
+                    put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], 0, 0, a.gf_n[g_i])
                     put_bytes_u64(o, 2126943, 3)
                     emitted_gen_p = true
                 }
@@ -5263,7 +5289,7 @@ fn put_sig(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32) -> Uni
                 if psi != 255 && a.sd_gen_ord[psi % STRUCT_CAP] != 0 {
                     put_bytes_u64(o, 1601729139, 4)
                     put_struct_qual(o, s, a, psi % STRUCT_CAP)
-                    put_gen_suffix(o, s, a.p_gty_st[gp], a.p_gty_ln[gp], a.p_gn[gp])
+                    put_gen_suffix(o, s, a.p_gty_st[gp], a.p_gty_ln[gp], 0, 0, a.p_gn[gp])
                     put_bytes_u64(o, 2126943, 3)
                     emitted_gen_p = true
                 }
@@ -5593,10 +5619,17 @@ fn put_yield_frame_decl(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, bi: U32, cur_gfi
         let gp: U32 = (a.fn_p_st[fii] + pi) % PARAM_CAP
         let p_tln: U32 = a.p_ty_ln[gp]
         let p_th: U64 = a.p_ty_h[gp]
-        if cur_gfi != 255 && a.fn_tp_ln[fii] > 0 && p_tln == a.fn_tp_ln[fii] && p_th == a.fn_tp_h[fii] {
+        if cur_gfi != 255 {
             let g_i: U32 = cur_gfi % GEN_FN_CAP
-            p_tln = a.gf_ty_ln[g_i]
-            p_th = a.gf_ty_h[g_i]
+            if a.fn_tp_ln[fii] > 0 && p_tln == a.fn_tp_ln[fii] && p_th == a.fn_tp_h[fii] {
+                p_tln = a.gf_ty_ln[g_i]
+                p_th = a.gf_ty_h[g_i]
+            } else {
+                if a.fn_tp2_ln[fii] > 0 && p_tln == a.fn_tp2_ln[fii] && p_th == a.fn_tp2_h[fii] {
+                    p_tln = a.gf_ty2_ln[g_i]
+                    p_th = a.gf_ty2_h[g_i]
+                }
+            }
         }
         put_indent(o, 1)
         if a.p_arr_len[gp] > 0 {
@@ -5656,10 +5689,17 @@ fn put_yield_frame_decl(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, bi: U32, cur_gfi
                         let ety: U32 = 255
                         let lt_ln: U32 = a.st_ty_ln[gs]
                         let lt_h: U64 = a.st_ty_h[gs]
-                        if cur_gfi != 255 && a.fn_tp_ln[fii] > 0 && lt_ln == a.fn_tp_ln[fii] && lt_h == a.fn_tp_h[fii] {
+                        if cur_gfi != 255 {
                             let g_i: U32 = cur_gfi % GEN_FN_CAP
-                            lt_ln = a.gf_ty_ln[g_i]
-                            lt_h = a.gf_ty_h[g_i]
+                            if a.fn_tp_ln[fii] > 0 && lt_ln == a.fn_tp_ln[fii] && lt_h == a.fn_tp_h[fii] {
+                                lt_ln = a.gf_ty_ln[g_i]
+                                lt_h = a.gf_ty_h[g_i]
+                            } else {
+                                if a.fn_tp2_ln[fii] > 0 && lt_ln == a.fn_tp2_ln[fii] && lt_h == a.fn_tp2_h[fii] {
+                                    lt_ln = a.gf_ty2_ln[g_i]
+                                    lt_h = a.gf_ty2_h[g_i]
+                                }
+                            }
                         }
                         if alen == 0 && lt_ln > 0 && wty == WRAP_NONE {
                             sty = find_struct_idx(a, a.fn_mod[fii], lt_ln, lt_h)
@@ -5732,7 +5772,7 @@ fn put_yield_frame_decl(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, bi: U32, cur_gfi
     put_slice(o, s, a.fn_name_st[fii], a.fn_name_ln[fii])
     if cur_gfi != 255 {
         let g_i: U32 = cur_gfi % GEN_FN_CAP
-        put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], a.gf_n[g_i])
+        put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], a.gf_ty2_st[g_i], a.gf_ty2_ln[g_i], a.gf_n[g_i])
     }
     put_bytes_u64(o, 43121341535, 5)
 }
@@ -5868,10 +5908,17 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     if a.p_arr_len[gp] == 0 && a.p_ty_ln[gp] > 0 {
                         let p_tln: U32 = a.p_ty_ln[gp]
                         let p_th: U64 = a.p_ty_h[gp]
-                        if cur_gfi != 255 && a.fn_tp_ln[bi] > 0 && p_tln == a.fn_tp_ln[bi] && p_th == a.fn_tp_h[bi] {
+                        if cur_gfi != 255 {
                             let g_i: U32 = cur_gfi % GEN_FN_CAP
-                            p_tln = a.gf_ty_ln[g_i]
-                            p_th = a.gf_ty_h[g_i]
+                            if a.fn_tp_ln[bi] > 0 && p_tln == a.fn_tp_ln[bi] && p_th == a.fn_tp_h[bi] {
+                                p_tln = a.gf_ty_ln[g_i]
+                                p_th = a.gf_ty_h[g_i]
+                            } else {
+                                if a.fn_tp2_ln[bi] > 0 && p_tln == a.fn_tp2_ln[bi] && p_th == a.fn_tp2_h[bi] {
+                                    p_tln = a.gf_ty2_ln[g_i]
+                                    p_th = a.gf_ty2_h[g_i]
+                                }
+                            }
                         }
                         lvsty[lvcnt] = find_struct_idx(a, a.fn_mod[bi], p_tln, p_th)
                         if a.p_wrap[gp] == WRAP_NONE {
@@ -5946,7 +5993,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                 put_slice(o, s, a.fn_name_st[bi], a.fn_name_ln[bi])
                 if cur_gfi != 255 {
                     let g_i: U32 = cur_gfi % GEN_FN_CAP
-                    put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], a.gf_n[g_i])
+                    put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], a.gf_ty2_st[g_i], a.gf_ty2_ln[g_i], a.gf_n[g_i])
                 }
                 put_bytes_u64(o, 2126943, 3)
                 put_yield_frame_var(o, a)
@@ -5989,10 +6036,17 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                 if !a.fn_ret_is_unit[bi] {
                     let rln: U32 = a.fn_ret_ty_ln[bi]
                     let rh: U64 = a.fn_ret_ty_h[bi]
-                    if cur_gfi != 255 && a.fn_tp_ln[bi] > 0 && rln == a.fn_tp_ln[bi] && rh == a.fn_tp_h[bi] {
+                    if cur_gfi != 255 {
                         let g_i: U32 = cur_gfi % GEN_FN_CAP
-                        rln = a.gf_ty_ln[g_i]
-                        rh = a.gf_ty_h[g_i]
+                        if a.fn_tp_ln[bi] > 0 && rln == a.fn_tp_ln[bi] && rh == a.fn_tp_h[bi] {
+                            rln = a.gf_ty_ln[g_i]
+                            rh = a.gf_ty_h[g_i]
+                        } else {
+                            if a.fn_tp2_ln[bi] > 0 && rln == a.fn_tp2_ln[bi] && rh == a.fn_tp2_h[bi] {
+                                rln = a.gf_ty2_ln[g_i]
+                                rh = a.gf_ty2_h[g_i]
+                            }
+                        }
                     }
                     put_indent(o, 1)
                     let emitted_yr = false
@@ -6003,7 +6057,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                             let g_i: U32 = cur_gfi % GEN_FN_CAP
                             put_bytes_u64(o, 1601729139, 4)
                             put_struct_qual(o, s, a, rsi % STRUCT_CAP)
-                            put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], a.gf_n[g_i])
+                            put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], 0, 0, a.gf_n[g_i])
                             put_bytes_u64(o, 2126943, 3)
                             emitted_yr = true
                         }
@@ -6143,10 +6197,17 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     if alen == 0 && a.st_ty_ln[gs] > 0 && wty == WRAP_NONE {
                         let l_tln: U32 = a.st_ty_ln[gs]
                         let l_th: U64 = a.st_ty_h[gs]
-                        if cur_gfi != 255 && a.fn_tp_ln[bi] > 0 && l_tln == a.fn_tp_ln[bi] && l_th == a.fn_tp_h[bi] {
+                        if cur_gfi != 255 {
                             let g_i: U32 = cur_gfi % GEN_FN_CAP
-                            l_tln = a.gf_ty_ln[g_i]
-                            l_th = a.gf_ty_h[g_i]
+                            if a.fn_tp_ln[bi] > 0 && l_tln == a.fn_tp_ln[bi] && l_th == a.fn_tp_h[bi] {
+                                l_tln = a.gf_ty_ln[g_i]
+                                l_th = a.gf_ty_h[g_i]
+                            } else {
+                                if a.fn_tp2_ln[bi] > 0 && l_tln == a.fn_tp2_ln[bi] && l_th == a.fn_tp2_h[bi] {
+                                    l_tln = a.gf_ty2_ln[g_i]
+                                    l_th = a.gf_ty2_h[g_i]
+                                }
+                            }
                         }
                         sty = find_struct_idx(a, a.fn_mod[bi], l_tln, l_th)
                         ety = find_enum_idx(a, a.fn_mod[bi], l_tln, l_th)
@@ -6232,10 +6293,17 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                         if a.st_ty_ln[gs] > 0 {
                             let ls_tln: U32 = a.st_ty_ln[gs]
                             let ls_th: U64 = a.st_ty_h[gs]
-                            if cur_gfi != 255 && a.fn_tp_ln[bi] > 0 && ls_tln == a.fn_tp_ln[bi] && ls_th == a.fn_tp_h[bi] {
+                            if cur_gfi != 255 {
                                 let g_i: U32 = cur_gfi % GEN_FN_CAP
-                                ls_tln = a.gf_ty_ln[g_i]
-                                ls_th = a.gf_ty_h[g_i]
+                                if a.fn_tp_ln[bi] > 0 && ls_tln == a.fn_tp_ln[bi] && ls_th == a.fn_tp_h[bi] {
+                                    ls_tln = a.gf_ty_ln[g_i]
+                                    ls_th = a.gf_ty_h[g_i]
+                                } else {
+                                    if a.fn_tp2_ln[bi] > 0 && ls_tln == a.fn_tp2_ln[bi] && ls_th == a.fn_tp2_h[bi] {
+                                        ls_tln = a.gf_ty2_ln[g_i]
+                                        ls_th = a.gf_ty2_h[g_i]
+                                    }
+                                }
                             }
                             let lsc = scalar_ty_code(ls_tln, ls_th)
                             if lsc >= 4 && lsc <= 7 {
@@ -6398,7 +6466,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                                             let g_i: U32 = let_gfi % GEN_FN_CAP
                                             put_bytes_u64(o, 1601729139, 4)
                                             put_struct_qual(o, s, a, sty % STRUCT_CAP)
-                                            put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], a.gf_n[g_i])
+                                            put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], 0, 0, a.gf_n[g_i])
                                             put_bytes_u64(o, 2126943, 3)
                                         } else {
                                             put_struct_ty_name(o, s, a, sty)
@@ -6409,10 +6477,17 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                                         } else {
                                             let lt_ln: U32 = a.st_ty_ln[gs]
                                             let lt_h: U64 = a.st_ty_h[gs]
-                                            if cur_gfi != 255 && a.fn_tp_ln[bi] > 0 && lt_ln == a.fn_tp_ln[bi] && lt_h == a.fn_tp_h[bi] {
+                                            if cur_gfi != 255 {
                                                 let g_i: U32 = cur_gfi % GEN_FN_CAP
-                                                lt_ln = a.gf_ty_ln[g_i]
-                                                lt_h = a.gf_ty_h[g_i]
+                                                if a.fn_tp_ln[bi] > 0 && lt_ln == a.fn_tp_ln[bi] && lt_h == a.fn_tp_h[bi] {
+                                                    lt_ln = a.gf_ty_ln[g_i]
+                                                    lt_h = a.gf_ty_h[g_i]
+                                                } else {
+                                                    if a.fn_tp2_ln[bi] > 0 && lt_ln == a.fn_tp2_ln[bi] && lt_h == a.fn_tp2_h[bi] {
+                                                        lt_ln = a.gf_ty2_ln[g_i]
+                                                        lt_h = a.gf_ty2_h[g_i]
+                                                    }
+                                                }
                                             }
                                             if lt_ln == 0 {
                                                 let le_i: U32 = a.st_expr[gs] % EXPR_CAP
@@ -6561,10 +6636,17 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                             if has_ens {
                                 let rln: U32 = a.fn_ret_ty_ln[bi]
                                 let rh: U64 = a.fn_ret_ty_h[bi]
-                                if cur_gfi != 255 && a.fn_tp_ln[bi] > 0 && rln == a.fn_tp_ln[bi] && rh == a.fn_tp_h[bi] {
+                                if cur_gfi != 255 {
                                     let g_i: U32 = cur_gfi % GEN_FN_CAP
-                                    rln = a.gf_ty_ln[g_i]
-                                    rh = a.gf_ty_h[g_i]
+                                    if a.fn_tp_ln[bi] > 0 && rln == a.fn_tp_ln[bi] && rh == a.fn_tp_h[bi] {
+                                        rln = a.gf_ty_ln[g_i]
+                                        rh = a.gf_ty_h[g_i]
+                                    } else {
+                                        if a.fn_tp2_ln[bi] > 0 && rln == a.fn_tp2_ln[bi] && rh == a.fn_tp2_h[bi] {
+                                            rln = a.gf_ty2_ln[g_i]
+                                            rh = a.gf_ty2_h[g_i]
+                                        }
+                                    }
                                 }
                                 let emitted_gr = false
                                 if a.fn_ret_wrap[bi] == WRAP_NONE && cur_gfi != 255 {
@@ -6573,7 +6655,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                                         let g_i: U32 = cur_gfi % GEN_FN_CAP
                                         put_bytes_u64(o, 1601729139, 4)
                                         put_struct_qual(o, s, a, rsi % STRUCT_CAP)
-                                        put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], a.gf_n[g_i])
+                                        put_gen_suffix(o, s, a.gf_ty_st[g_i], a.gf_ty_ln[g_i], 0, 0, a.gf_n[g_i])
                                         put_bytes_u64(o, 2126943, 3)
                                         emitted_gr = true
                                     }

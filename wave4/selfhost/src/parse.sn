@@ -218,6 +218,10 @@ pub struct AstBuf {
     fn_tp_h: [U64; 32],
     fn_tp_bnd_ln: [U32; 32],
     fn_tp_bnd_h: [U64; 32],
+    fn_tp2_ln: [U32; 32],
+    fn_tp2_h: [U64; 32],
+    fn_tp2_bnd_ln: [U32; 32],
+    fn_tp2_bnd_h: [U64; 32],
     fn_cp_ln: [U32; 32],
     fn_cp_h: [U64; 32],
     fn_gen_ord: [U32; 32],
@@ -276,6 +280,9 @@ pub struct AstBuf {
     tc_ty_st: [U32; 32],
     tc_ty_ln: [U32; 32],
     tc_ty_h: [U64; 32],
+    tc_ty2_st: [U32; 32],
+    tc_ty2_ln: [U32; 32],
+    tc_ty2_h: [U64; 32],
     tc_n: [U32; 32],
     tc_gfi: [U32; 32],
     tc_count: U32,
@@ -289,6 +296,9 @@ pub struct AstBuf {
     gf_ty_st: [U32; 32],
     gf_ty_ln: [U32; 32],
     gf_ty_h: [U64; 32],
+    gf_ty2_st: [U32; 32],
+    gf_ty2_ln: [U32; 32],
+    gf_ty2_h: [U64; 32],
     gf_n: [U32; 32],
     gf_count: U32,
     uses_result: Bool,
@@ -447,6 +457,8 @@ pub const PAT_SOME: U32 = 6
 
 pub const PAT_NONE: U32 = 7
 
+pub const PAT_BOOL: U32 = 8
+
 const OP_UNARY_BANG: U32 = 800
 
 const OP_UNARY_TILDE: U32 = 801
@@ -497,7 +509,7 @@ const BK_LET_IF_ELSE: U32 = 9
 
 @no_trap
 pub fn ast_new() -> AstBuf ! {} {
-    AstBuf { mod_name_st: [0; 8], mod_name_ln: [0; 8], mod_name_h: [0; 8], mod_count: 1, imp_from_mod: [0; 32], imp_mod_ln: [0; 32], imp_mod_h: [0; 32], imp_item_ln: [0; 32], imp_item_h: [0; 32], imp_alias_ln: [0; 32], imp_alias_h: [0; 32], imp_is_pub: [false; 32], imp_count: 0, en_name_st: [0; 8], en_name_ln: [0; 8], en_name_h: [0; 8], en_mod: [0; 8], en_is_pub: [false; 8], en_v_st: [0; 8], en_v_cnt: [0; 8], en_is_tagged: [false; 8], en_is_iface: [false; 8], en_count: 0, ev_name_st: [0; 32], ev_name_ln: [0; 32], ev_name_h: [0; 32], ev_has_payload: [false; 32], ev_pty_ln: [0; 32], ev_pty_h: [0; 32], ev_pty_is_secret: [false; 32], ev_count: 0, ifm_iface: [0; 16], ifm_name_st: [0; 16], ifm_name_ln: [0; 16], ifm_name_h: [0; 16], ifm_p_cnt: [0; 16], ifm_ret_ty_ln: [0; 16], ifm_ret_ty_h: [0; 16], ifm_ret_is_unit: [false; 16], ifm_eff_mask: [0; 16], ifm_count: 0, im_iface: [0; 16], im_ty_st: [0; 16], im_ty_ln: [0; 16], im_ty_h: [0; 16], im_count: 0, ma_pat_kind: [0; 32], ma_pat_val: [0; 32], ma_en_st: [0; 32], ma_en_ln: [0; 32], ma_en_h: [0; 32], ma_va_st: [0; 32], ma_va_ln: [0; 32], ma_bind_st: [0; 32], ma_bind_ln: [0; 32], ma_bind_h: [0; 32], ma_expr: [0; 32], ma_count: 0, cn_name_st: [0; 32], cn_name_ln: [0; 32], cn_name_h: [0; 32], cn_mod: [0; 32], cn_is_pub: [false; 32], cn_is_secret: [false; 32], cn_val: [0; 32], cn_signed: [0; 32], cn_ty: [0; 32], cn_count: 0, sd_name_st: [0; 8], sd_name_ln: [0; 8], sd_name_h: [0; 8], sd_mod: [0; 8], sd_is_pub: [false; 8], sd_f_st: [0; 8], sd_f_cnt: [0; 8], sd_tp_ln: [0; 8], sd_tp_h: [0; 8], sd_cp_ln: [0; 8], sd_cp_h: [0; 8], sd_gen_ord: [0; 8], sd_count: 0, sf_name_st: [0; 32], sf_name_ln: [0; 32], sf_name_h: [0; 32], sf_ty_ln: [0; 32], sf_ty_h: [0; 32], sf_arr_len: [0; 32], sf_is_secret: [false; 32], sf_count: 0, si_name_st: [0; 64], si_name_ln: [0; 64], si_name_h: [0; 64], si_expr: [0; 64], si_count: 0, fn_name_st: [0; 32], fn_name_ln: [0; 32], fn_name_h: [0; 32], fn_mod: [0; 32], fn_is_pub: [false; 32], fn_is_no_trap: [false; 32], fn_is_extern: [false; 32], fn_is_trusted_extern: [false; 32], fn_is_crypto_leaf: [false; 32], fn_is_allow_secret: [false; 32], fn_has_ret: [false; 32], fn_ret_is_unit: [false; 32], fn_ret_ty_st: [0; 32], fn_ret_ty_ln: [0; 32], fn_ret_ty_h: [0; 32], fn_ret_wrap: [0; 32], fn_ret_err: [0; 32], fn_has_eff: [false; 32], fn_eff_mask: [0; 32], fn_p_st: [0; 32], fn_p_cnt: [0; 32], fn_req_st: [0; 32], fn_req_cnt: [0; 32], fn_s_st: [0; 32], fn_s_cnt: [0; 32], fn_tp_ln: [0; 32], fn_tp_h: [0; 32], fn_tp_bnd_ln: [0; 32], fn_tp_bnd_h: [0; 32], fn_cp_ln: [0; 32], fn_cp_h: [0; 32], fn_gen_ord: [0; 32], fn_impl_if: [255; 32], fn_impl_ty_st: [0; 32], fn_impl_ty_ln: [0; 32], fn_impl_ty_h: [0; 32], fn_count: 0, req_cond: [0; 32], req_else: [0; 32], req_has_else: [false; 32], req_is_ensures: [false; 32], req_count: 0, p_name_st: [0; 64], p_name_ln: [0; 64], p_name_h: [0; 64], p_ty_st: [0; 64], p_ty_ln: [0; 64], p_ty_h: [0; 64], p_ref_kind: [0; 64], p_wrap: [0; 64], p_err: [0; 64], p_arr_len: [0; 64], p_gty_st: [0; 64], p_gty_ln: [0; 64], p_gty_h: [0; 64], p_gn: [0; 64], p_count: 0, st_kind: [0; 256], st_name_st: [0; 256], st_name_ln: [0; 256], st_name_h: [0; 256], st_ty_st: [0; 256], st_ty_ln: [0; 256], st_ty_h: [0; 256], st_wrap: [0; 256], st_err: [0; 256], st_arr_len: [0; 256], st_expr: [0; 256], st_expr2: [0; 256], st_count: 0, ex_kind: [0; 512], ex_op: [0; 512], ex_lhs: [0; 512], ex_rhs: [0; 512], ex_name_st: [0; 512], ex_name_ln: [0; 512], ex_name_h: [0; 512], ex_val: [0; 512], ex_argc: [0; 512], ex_count: 0, ca_expr: [0; 256], ca_count: 0, tc_ex: [0; 32], tc_ord: [0; 32], tc_ty_st: [0; 32], tc_ty_ln: [0; 32], tc_ty_h: [0; 32], tc_n: [0; 32], tc_gfi: [255; 32], tc_count: 0, gs_sd: [0; 16], gs_ty_st: [0; 16], gs_ty_ln: [0; 16], gs_ty_h: [0; 16], gs_n: [0; 16], gs_count: 0, gf_fn: [0; 32], gf_ty_st: [0; 32], gf_ty_ln: [0; 32], gf_ty_h: [0; 32], gf_n: [0; 32], gf_count: 0, uses_result: false, uses_option: false, uses_slice: false, has_stored_borrow: false, has_secret_container: false, pos: 0 }
+    AstBuf { mod_name_st: [0; 8], mod_name_ln: [0; 8], mod_name_h: [0; 8], mod_count: 1, imp_from_mod: [0; 32], imp_mod_ln: [0; 32], imp_mod_h: [0; 32], imp_item_ln: [0; 32], imp_item_h: [0; 32], imp_alias_ln: [0; 32], imp_alias_h: [0; 32], imp_is_pub: [false; 32], imp_count: 0, en_name_st: [0; 8], en_name_ln: [0; 8], en_name_h: [0; 8], en_mod: [0; 8], en_is_pub: [false; 8], en_v_st: [0; 8], en_v_cnt: [0; 8], en_is_tagged: [false; 8], en_is_iface: [false; 8], en_count: 0, ev_name_st: [0; 32], ev_name_ln: [0; 32], ev_name_h: [0; 32], ev_has_payload: [false; 32], ev_pty_ln: [0; 32], ev_pty_h: [0; 32], ev_pty_is_secret: [false; 32], ev_count: 0, ifm_iface: [0; 16], ifm_name_st: [0; 16], ifm_name_ln: [0; 16], ifm_name_h: [0; 16], ifm_p_cnt: [0; 16], ifm_ret_ty_ln: [0; 16], ifm_ret_ty_h: [0; 16], ifm_ret_is_unit: [false; 16], ifm_eff_mask: [0; 16], ifm_count: 0, im_iface: [0; 16], im_ty_st: [0; 16], im_ty_ln: [0; 16], im_ty_h: [0; 16], im_count: 0, ma_pat_kind: [0; 32], ma_pat_val: [0; 32], ma_en_st: [0; 32], ma_en_ln: [0; 32], ma_en_h: [0; 32], ma_va_st: [0; 32], ma_va_ln: [0; 32], ma_bind_st: [0; 32], ma_bind_ln: [0; 32], ma_bind_h: [0; 32], ma_expr: [0; 32], ma_count: 0, cn_name_st: [0; 32], cn_name_ln: [0; 32], cn_name_h: [0; 32], cn_mod: [0; 32], cn_is_pub: [false; 32], cn_is_secret: [false; 32], cn_val: [0; 32], cn_signed: [0; 32], cn_ty: [0; 32], cn_count: 0, sd_name_st: [0; 8], sd_name_ln: [0; 8], sd_name_h: [0; 8], sd_mod: [0; 8], sd_is_pub: [false; 8], sd_f_st: [0; 8], sd_f_cnt: [0; 8], sd_tp_ln: [0; 8], sd_tp_h: [0; 8], sd_cp_ln: [0; 8], sd_cp_h: [0; 8], sd_gen_ord: [0; 8], sd_count: 0, sf_name_st: [0; 32], sf_name_ln: [0; 32], sf_name_h: [0; 32], sf_ty_ln: [0; 32], sf_ty_h: [0; 32], sf_arr_len: [0; 32], sf_is_secret: [false; 32], sf_count: 0, si_name_st: [0; 64], si_name_ln: [0; 64], si_name_h: [0; 64], si_expr: [0; 64], si_count: 0, fn_name_st: [0; 32], fn_name_ln: [0; 32], fn_name_h: [0; 32], fn_mod: [0; 32], fn_is_pub: [false; 32], fn_is_no_trap: [false; 32], fn_is_extern: [false; 32], fn_is_trusted_extern: [false; 32], fn_is_crypto_leaf: [false; 32], fn_is_allow_secret: [false; 32], fn_has_ret: [false; 32], fn_ret_is_unit: [false; 32], fn_ret_ty_st: [0; 32], fn_ret_ty_ln: [0; 32], fn_ret_ty_h: [0; 32], fn_ret_wrap: [0; 32], fn_ret_err: [0; 32], fn_has_eff: [false; 32], fn_eff_mask: [0; 32], fn_p_st: [0; 32], fn_p_cnt: [0; 32], fn_req_st: [0; 32], fn_req_cnt: [0; 32], fn_s_st: [0; 32], fn_s_cnt: [0; 32], fn_tp_ln: [0; 32], fn_tp_h: [0; 32], fn_tp_bnd_ln: [0; 32], fn_tp_bnd_h: [0; 32], fn_tp2_ln: [0; 32], fn_tp2_h: [0; 32], fn_tp2_bnd_ln: [0; 32], fn_tp2_bnd_h: [0; 32], fn_cp_ln: [0; 32], fn_cp_h: [0; 32], fn_gen_ord: [0; 32], fn_impl_if: [255; 32], fn_impl_ty_st: [0; 32], fn_impl_ty_ln: [0; 32], fn_impl_ty_h: [0; 32], fn_count: 0, req_cond: [0; 32], req_else: [0; 32], req_has_else: [false; 32], req_is_ensures: [false; 32], req_count: 0, p_name_st: [0; 64], p_name_ln: [0; 64], p_name_h: [0; 64], p_ty_st: [0; 64], p_ty_ln: [0; 64], p_ty_h: [0; 64], p_ref_kind: [0; 64], p_wrap: [0; 64], p_err: [0; 64], p_arr_len: [0; 64], p_gty_st: [0; 64], p_gty_ln: [0; 64], p_gty_h: [0; 64], p_gn: [0; 64], p_count: 0, st_kind: [0; 256], st_name_st: [0; 256], st_name_ln: [0; 256], st_name_h: [0; 256], st_ty_st: [0; 256], st_ty_ln: [0; 256], st_ty_h: [0; 256], st_wrap: [0; 256], st_err: [0; 256], st_arr_len: [0; 256], st_expr: [0; 256], st_expr2: [0; 256], st_count: 0, ex_kind: [0; 512], ex_op: [0; 512], ex_lhs: [0; 512], ex_rhs: [0; 512], ex_name_st: [0; 512], ex_name_ln: [0; 512], ex_name_h: [0; 512], ex_val: [0; 512], ex_argc: [0; 512], ex_count: 0, ca_expr: [0; 256], ca_count: 0, tc_ex: [0; 32], tc_ord: [0; 32], tc_ty_st: [0; 32], tc_ty_ln: [0; 32], tc_ty_h: [0; 32], tc_ty2_st: [0; 32], tc_ty2_ln: [0; 32], tc_ty2_h: [0; 32], tc_n: [0; 32], tc_gfi: [255; 32], tc_count: 0, gs_sd: [0; 16], gs_ty_st: [0; 16], gs_ty_ln: [0; 16], gs_ty_h: [0; 16], gs_n: [0; 16], gs_count: 0, gf_fn: [0; 32], gf_ty_st: [0; 32], gf_ty_ln: [0; 32], gf_ty_h: [0; 32], gf_ty2_st: [0; 32], gf_ty2_ln: [0; 32], gf_ty2_h: [0; 32], gf_n: [0; 32], gf_count: 0, uses_result: false, uses_option: false, uses_slice: false, has_stored_borrow: false, has_secret_container: false, pos: 0 }
 }
 
 fn peek(t: &TokBuf, a: &AstBuf) -> U32 {
@@ -961,6 +973,89 @@ fn commit_struct_lit(t: &TokBuf, a: &mut AstBuf, node: U32, base: U32, cnt: U32,
     0
 }
 
+fn parse_turbofish_slot(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
+    a.pos += 2
+    let tord: U32 = 0
+    let tt_st: U32 = 0
+    let tt_ln: U32 = 0
+    let tt_h: U64 = 0
+    let tt2_st: U32 = 0
+    let tt2_ln: U32 = 0
+    let tt2_h: U64 = 0
+    let tn: U32 = 0
+    let ga: U32 = 0
+    while ga < 2 {
+        let gk = peek(t, a)
+        if gk == TK_IDENT {
+            let gp = a.pos % TOK_CAP
+            if tt_ln == 0 {
+                tt_st = t.starts[gp]
+                tt_ln = t.lens[gp]
+                tt_h = t.hashes[gp]
+                if tord == 0 {
+                    tord = 1
+                } else {
+                    tord = 4
+                }
+            } else {
+                if tt2_ln == 0 && tn == 0 {
+                    tt2_st = t.starts[gp]
+                    tt2_ln = t.lens[gp]
+                    tt2_h = t.hashes[gp]
+                    tord = 5
+                } else {
+                    return Err(ERR_PARSE_SYNTAX)
+                }
+            }
+            a.pos += 1
+        } else {
+            if gk == TK_INT {
+                if tn > 0 || tt2_ln > 0 || t.vals[a.pos % TOK_CAP] == 0 {
+                    return Err(ERR_PARSE_SYNTAX)
+                }
+                tn = t.vals[a.pos % TOK_CAP] & 4294967295
+                if tord == 0 {
+                    tord = 2
+                } else {
+                    tord = 3
+                }
+                a.pos += 1
+            } else {
+                return Err(ERR_PARSE_SYNTAX)
+            }
+        }
+        ga += 1
+        if peek(t, a) == TK_COMMA {
+            a.pos += 1
+            if peek(t, a) == TK_GT {
+                break
+            }
+        } else {
+            break
+        }
+    }
+    if tord == 0 || peek(t, a) != TK_GT {
+        return Err(ERR_PARSE_SYNTAX)
+    }
+    a.pos += 1
+    if a.tc_count >= TC_CAP {
+        return Err(ERR_PARSE_CAP)
+    }
+    let tci = a.tc_count
+    a.tc_ex[tci] = 0
+    a.tc_ord[tci] = tord
+    a.tc_ty_st[tci] = tt_st
+    a.tc_ty_ln[tci] = tt_ln
+    a.tc_ty_h[tci] = tt_h
+    a.tc_ty2_st[tci] = tt2_st
+    a.tc_ty2_ln[tci] = tt2_ln
+    a.tc_ty2_h[tci] = tt2_h
+    a.tc_n[tci] = tn
+    a.tc_gfi[tci] = 255
+    a.tc_count = tci + 1
+    Ok(tci)
+}
+
 fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
     let val_stk: [U32; 32] = [0; 32]
     let vsp: U32 = 0
@@ -1286,80 +1381,20 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                         continue
                     }
                     if peek_at(t, a.pos + 1) == TK_LT {
-                        a.pos += 2
-                        let tord: U32 = 0
-                        let tt_st: U32 = 0
-                        let tt_ln: U32 = 0
-                        let tt_h: U64 = 0
-                        let tn: U32 = 0
-                        let ga: U32 = 0
-                        while ga < 2 {
-                            let gk = peek(t, a)
-                            if gk == TK_IDENT {
-                                if tt_ln > 0 {
-                                    return Err(ERR_PARSE_SYNTAX)
-                                }
-                                let gp = a.pos % TOK_CAP
-                                tt_st = t.starts[gp]
-                                tt_ln = t.lens[gp]
-                                tt_h = t.hashes[gp]
-                                if tord == 0 {
-                                    tord = 1
-                                } else {
-                                    tord = 4
-                                }
-                                a.pos += 1
-                            } else {
-                                if gk == TK_INT {
-                                    if tn > 0 || t.vals[a.pos % TOK_CAP] == 0 {
-                                        return Err(ERR_PARSE_SYNTAX)
-                                    }
-                                    tn = t.vals[a.pos % TOK_CAP] & 4294967295
-                                    if tord == 0 {
-                                        tord = 2
-                                    } else {
-                                        tord = 3
-                                    }
-                                    a.pos += 1
-                                } else {
-                                    return Err(ERR_PARSE_SYNTAX)
-                                }
-                            }
-                            ga += 1
-                            if peek(t, a) == TK_COMMA {
-                                a.pos += 1
-                                if peek(t, a) == TK_GT {
-                                    break
-                                }
-                            } else {
-                                break
-                            }
+                        let tr = parse_turbofish_slot(t, a)
+                        if is_err_u32(tr) {
+                            return tr
                         }
-                        if tord == 0 || peek(t, a) != TK_GT {
-                            return Err(ERR_PARSE_SYNTAX)
-                        }
-                        a.pos += 1
                         if peek(t, a) != TK_LPAREN {
                             return Err(ERR_PARSE_SYNTAX)
                         }
                         a.pos += 1
-                        if a.tc_count >= TC_CAP {
-                            return Err(ERR_PARSE_CAP)
-                        }
                         let cr = push_expr(a, EX_CALL, 0, 0, 0, nst, nln, nh, 0, 0)
                         if is_err_u32(cr) {
                             return cr
                         }
                         let cid = unwrap_u32(cr)
-                        let tci = a.tc_count
-                        a.tc_ex[tci] = cid
-                        a.tc_ord[tci] = tord
-                        a.tc_ty_st[tci] = tt_st
-                        a.tc_ty_ln[tci] = tt_ln
-                        a.tc_ty_h[tci] = tt_h
-                        a.tc_n[tci] = tn
-                        a.tc_gfi[tci] = 255
-                        a.tc_count = tci + 1
+                        a.tc_ex[unwrap_u32(tr)] = cid
                         if peek(t, a) == TK_RPAREN {
                             a.pos += 1
                             if vsp >= 32 {
@@ -1396,60 +1431,13 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                             q_h = t.hashes[qp]
                             a.pos = qp + 1
                         }
-                        let q_tord: U32 = 0
-                        let q_tt_st: U32 = 0
-                        let q_tt_ln: U32 = 0
-                        let q_tt_h: U64 = 0
-                        let q_tn: U32 = 0
+                        let q_tci: U32 = 65535
                         if peek(t, a) == TK_COLONCOLON && peek_at(t, a.pos + 1) == TK_LT {
-                            a.pos += 2
-                            let ga: U32 = 0
-                            while ga < 2 {
-                                let gk = peek(t, a)
-                                if gk == TK_IDENT {
-                                    if q_tt_ln > 0 {
-                                        return Err(ERR_PARSE_SYNTAX)
-                                    }
-                                    let gp = a.pos % TOK_CAP
-                                    q_tt_st = t.starts[gp]
-                                    q_tt_ln = t.lens[gp]
-                                    q_tt_h = t.hashes[gp]
-                                    if q_tord == 0 {
-                                        q_tord = 1
-                                    } else {
-                                        q_tord = 4
-                                    }
-                                    a.pos += 1
-                                } else {
-                                    if gk == TK_INT {
-                                        if q_tn > 0 || t.vals[a.pos % TOK_CAP] == 0 {
-                                            return Err(ERR_PARSE_SYNTAX)
-                                        }
-                                        q_tn = t.vals[a.pos % TOK_CAP] & 4294967295
-                                        if q_tord == 0 {
-                                            q_tord = 2
-                                        } else {
-                                            q_tord = 3
-                                        }
-                                        a.pos += 1
-                                    } else {
-                                        return Err(ERR_PARSE_SYNTAX)
-                                    }
-                                }
-                                ga += 1
-                                if peek(t, a) == TK_COMMA {
-                                    a.pos += 1
-                                    if peek(t, a) == TK_GT {
-                                        break
-                                    }
-                                } else {
-                                    break
-                                }
+                            let tr = parse_turbofish_slot(t, a)
+                            if is_err_u32(tr) {
+                                return tr
                             }
-                            if q_tord == 0 || peek(t, a) != TK_GT {
-                                return Err(ERR_PARSE_SYNTAX)
-                            }
-                            a.pos += 1
+                            q_tci = unwrap_u32(tr)
                         }
                         if peek(t, a) != TK_LPAREN {
                             return Err(ERR_PARSE_SYNTAX)
@@ -1460,19 +1448,8 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                             return cr
                         }
                         let cid = unwrap_u32(cr)
-                        if q_tord != 0 {
-                            if a.tc_count >= TC_CAP {
-                                return Err(ERR_PARSE_CAP)
-                            }
-                            let tci = a.tc_count
-                            a.tc_ex[tci] = cid
-                            a.tc_ord[tci] = q_tord
-                            a.tc_ty_st[tci] = q_tt_st
-                            a.tc_ty_ln[tci] = q_tt_ln
-                            a.tc_ty_h[tci] = q_tt_h
-                            a.tc_n[tci] = q_tn
-                            a.tc_gfi[tci] = 255
-                            a.tc_count = tci + 1
+                        if q_tci != 65535 {
+                            a.tc_ex[q_tci] = cid
                         }
                         if peek(t, a) == TK_RPAREN {
                             a.pos += 1
@@ -1807,9 +1784,18 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                 m_cur_valn = 0
                 a.pos += 1
             } else {
-                if pk == TK_INT {
-                    m_cur_pk = PAT_INT
-                    m_cur_val = t.vals[a.pos]
+                if pk == TK_INT || pk == TK_KW_TRUE || pk == TK_KW_FALSE {
+                    if pk == TK_INT {
+                        m_cur_pk = PAT_INT
+                        m_cur_val = t.vals[a.pos]
+                    } else {
+                        m_cur_pk = PAT_BOOL
+                        m_cur_val = if pk == TK_KW_TRUE {
+                            1
+                        } else {
+                            0
+                        }
+                    }
                     m_cur_enst = 0
                     m_cur_enln = 0
                     m_cur_enh = 0
@@ -2041,9 +2027,18 @@ fn parse_expr_iter(t: &TokBuf, a: &mut AstBuf) -> Result<U32, U32> {
                     m_cur_valn = 0
                     a.pos += 1
                 } else {
-                    if pk == TK_INT {
-                        m_cur_pk = PAT_INT
-                        m_cur_val = t.vals[a.pos]
+                    if pk == TK_INT || pk == TK_KW_TRUE || pk == TK_KW_FALSE {
+                        if pk == TK_INT {
+                            m_cur_pk = PAT_INT
+                            m_cur_val = t.vals[a.pos]
+                        } else {
+                            m_cur_pk = PAT_BOOL
+                            m_cur_val = if pk == TK_KW_TRUE {
+                                1
+                            } else {
+                                0
+                            }
+                        }
                         m_cur_enst = 0
                         m_cur_enln = 0
                         m_cur_enh = 0
@@ -4094,6 +4089,10 @@ pub fn parse_module(t: &TokBuf, a: &mut AstBuf) -> U32 ! {} {
         let f_tp_h: U64 = 0
         let f_tp_bnd_ln: U32 = 0
         let f_tp_bnd_h: U64 = 0
+        let f_tp2_ln: U32 = 0
+        let f_tp2_h: U64 = 0
+        let f_tp2_bnd_ln: U32 = 0
+        let f_tp2_bnd_h: U64 = 0
         let f_cp_ln: U32 = 0
         let f_cp_h: U64 = 0
         let f_gord: U32 = 0
@@ -4102,7 +4101,7 @@ pub fn parse_module(t: &TokBuf, a: &mut AstBuf) -> U32 ! {} {
             let gc: U32 = 0
             while gc < 2 {
                 if peek(t, a) == TK_KW_CONST {
-                    if f_cp_ln > 0 {
+                    if f_cp_ln > 0 || f_tp2_ln > 0 {
                         return ERR_PARSE_SYNTAX
                     }
                     a.pos += 1
@@ -4127,27 +4126,45 @@ pub fn parse_module(t: &TokBuf, a: &mut AstBuf) -> U32 ! {} {
                         f_gord = 3
                     }
                 } else {
-                    if peek(t, a) != TK_IDENT || f_tp_ln > 0 {
+                    if peek(t, a) != TK_IDENT {
                         return ERR_PARSE_SYNTAX
                     }
                     let tp0 = a.pos % TOK_CAP
-                    f_tp_ln = t.lens[tp0]
-                    f_tp_h = t.hashes[tp0]
+                    let t0_ln = t.lens[tp0]
+                    let t0_h = t.hashes[tp0]
                     a.pos += 1
+                    let b0_ln: U32 = 0
+                    let b0_h: U64 = 0
                     if peek(t, a) == TK_COLON {
                         a.pos += 1
                         if peek(t, a) != TK_IDENT {
                             return ERR_PARSE_SYNTAX
                         }
                         let bp = a.pos % TOK_CAP
-                        f_tp_bnd_ln = t.lens[bp]
-                        f_tp_bnd_h = t.hashes[bp]
+                        b0_ln = t.lens[bp]
+                        b0_h = t.hashes[bp]
                         a.pos += 1
                     }
-                    if f_gord == 0 {
-                        f_gord = 1
+                    if f_tp_ln == 0 {
+                        f_tp_ln = t0_ln
+                        f_tp_h = t0_h
+                        f_tp_bnd_ln = b0_ln
+                        f_tp_bnd_h = b0_h
+                        if f_gord == 0 {
+                            f_gord = 1
+                        } else {
+                            f_gord = 4
+                        }
                     } else {
-                        f_gord = 4
+                        if f_tp2_ln == 0 && f_cp_ln == 0 {
+                            f_tp2_ln = t0_ln
+                            f_tp2_h = t0_h
+                            f_tp2_bnd_ln = b0_ln
+                            f_tp2_bnd_h = b0_h
+                            f_gord = 5
+                        } else {
+                            return ERR_PARSE_SYNTAX
+                        }
                     }
                 }
                 gc += 1
@@ -4169,6 +4186,10 @@ pub fn parse_module(t: &TokBuf, a: &mut AstBuf) -> U32 ! {} {
         a.fn_tp_h[fi] = f_tp_h
         a.fn_tp_bnd_ln[fi] = f_tp_bnd_ln
         a.fn_tp_bnd_h[fi] = f_tp_bnd_h
+        a.fn_tp2_ln[fi] = f_tp2_ln
+        a.fn_tp2_h[fi] = f_tp2_h
+        a.fn_tp2_bnd_ln[fi] = f_tp2_bnd_ln
+        a.fn_tp2_bnd_h[fi] = f_tp2_bnd_h
         a.fn_cp_ln[fi] = f_cp_ln
         a.fn_cp_h[fi] = f_cp_h
         a.fn_gen_ord[fi] = f_gord
@@ -4233,16 +4254,22 @@ pub fn parse_module(t: &TokBuf, a: &mut AstBuf) -> U32 ! {} {
                     return ERR_PARSE_SYNTAX
                 }
                 a.pos += 1
-                if peek(t, a) != TK_INT {
-                    return ERR_PARSE_SYNTAX
+                if peek(t, a) == TK_INT {
+                    let al = t.vals[a.pos]
+                    if al == 0 {
+                        return ERR_PARSE_SYNTAX
+                    }
+                    a.p_arr_len[pi] = al & 4294967295
+                    a.pos += 1
+                } else {
+                    if peek(t, a) == TK_IDENT && f_cp_ln > 0 && t.lens[a.pos % TOK_CAP] == f_cp_ln && t.hashes[a.pos % TOK_CAP] == f_cp_h {
+                        a.p_arr_len[pi] = GEN_CONST_SENTINEL
+                        a.pos += 1
+                    } else {
+                        return ERR_PARSE_SYNTAX
+                    }
                 }
-                let al = t.vals[a.pos]
-                if al == 0 {
-                    return ERR_PARSE_SYNTAX
-                }
-                a.p_arr_len[pi] = al & 4294967295
                 a.p_wrap[pi] = WRAP_NONE
-                a.pos += 1
                 if peek(t, a) != TK_RBRACKET {
                     return ERR_PARSE_SYNTAX
                 }

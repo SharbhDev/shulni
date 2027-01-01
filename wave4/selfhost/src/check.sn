@@ -53,6 +53,7 @@ use parse::EX_WRAP
 use parse::FIELD_CAP
 use parse::FN_CAP
 use parse::FN_NONE
+use parse::GEN_CONST_SENTINEL
 use parse::GEN_FN_CAP
 use parse::GEN_STRUCT_CAP
 use parse::IFM_CAP
@@ -62,6 +63,7 @@ use parse::INIT_CAP
 use parse::MATCH_ARM_CAP
 use parse::MOD_CAP
 use parse::PARAM_CAP
+use parse::PAT_BOOL
 use parse::PAT_ENUM
 use parse::PAT_ERR
 use parse::PAT_INT
@@ -1161,7 +1163,7 @@ fn intern_gs(a: &mut AstBuf, sd: U32, ty_st: U32, ty_ln: U32, ty_h: U64, n: U32)
     ni
 }
 
-fn intern_gf(a: &mut AstBuf, fi: U32, ty_st: U32, ty_ln: U32, ty_h: U64, n: U32) -> U32 {
+fn intern_gf(a: &mut AstBuf, fi: U32, ty_st: U32, ty_ln: U32, ty_h: U64, ty2_st: U32, ty2_ln: U32, ty2_h: U64, n: U32) -> U32 {
     let lim: U32 = a.gf_count
     if lim > GEN_FN_CAP {
         lim = GEN_FN_CAP
@@ -1169,7 +1171,7 @@ fn intern_gf(a: &mut AstBuf, fi: U32, ty_st: U32, ty_ln: U32, ty_h: U64, n: U32)
     let i: U32 = 0
     while i < lim {
         let gi: U32 = i % GEN_FN_CAP
-        if a.gf_fn[gi] == fi && a.gf_ty_ln[gi] == ty_ln && a.gf_ty_h[gi] == ty_h && a.gf_n[gi] == n {
+        if a.gf_fn[gi] == fi && a.gf_ty_ln[gi] == ty_ln && a.gf_ty_h[gi] == ty_h && a.gf_ty2_ln[gi] == ty2_ln && a.gf_ty2_h[gi] == ty2_h && a.gf_n[gi] == n {
             return i
         }
         i += 1
@@ -1182,18 +1184,19 @@ fn intern_gf(a: &mut AstBuf, fi: U32, ty_st: U32, ty_ln: U32, ty_h: U64, n: U32)
     a.gf_ty_st[ni] = ty_st
     a.gf_ty_ln[ni] = ty_ln
     a.gf_ty_h[ni] = ty_h
+    a.gf_ty2_st[ni] = ty2_st
+    a.gf_ty2_ln[ni] = ty2_ln
+    a.gf_ty2_h[ni] = ty2_h
     a.gf_n[ni] = n
     a.gf_count = a.gf_count + 1
     ni
 }
 
-fn impls_iface_bound(a: &AstBuf, callee: U32, ty_ln: U32, ty_h: U64) -> Bool {
-    let cfi: U32 = callee % FN_CAP
-    let b_ln: U32 = a.fn_tp_bnd_ln[cfi]
+fn impls_iface_bound_for(a: &AstBuf, mod_i: U32, b_ln: U32, b_h: U64, ty_ln: U32, ty_h: U64) -> Bool {
     if b_ln == 0 {
         return true
     }
-    let b_ei = resolve_enum(a, a.fn_mod[cfi], b_ln, a.fn_tp_bnd_h[cfi])
+    let b_ei = resolve_enum(a, mod_i, b_ln, b_h)
     if b_ei == 255 || !a.en_is_iface[b_ei % ENUM_CAP] {
         return false
     }
@@ -1205,6 +1208,11 @@ fn impls_iface_bound(a: &AstBuf, callee: U32, ty_ln: U32, ty_h: U64) -> Bool {
         imi += 1
     }
     false
+}
+
+fn impls_iface_bound(a: &AstBuf, callee: U32, ty_ln: U32, ty_h: U64) -> Bool {
+    let cfi: U32 = callee % FN_CAP
+    impls_iface_bound_for(a, a.fn_mod[cfi], a.fn_tp_bnd_ln[cfi], a.fn_tp_bnd_h[cfi], ty_ln, ty_h)
 }
 
 fn expr_uses_secret(a: &AstBuf, m: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64], vwrap: &[U32; 64], vcnt: U32, allow_ct_eq: Bool) -> Bool {
@@ -1270,7 +1278,7 @@ fn expr_uses_secret(a: &AstBuf, m: U32, root: U32, vln: &[U32; 64], vh: &[U64; 6
             }
             continue
         }
-        if k == EX_UNARY || k == EX_BORROW || k == EX_FIELD || k == EX_TRY || k == EX_WRAP {
+        if k == EX_UNARY || k == EX_BORROW || k == EX_FIELD || k == EX_TRY || k == EX_WRAP && a.ex_argc[id] >= 1 {
             if sp < 64 {
                 stk[sp] = a.ex_lhs[id]
                 sp += 1
@@ -1738,6 +1746,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
             }
             let has_wild = false
             let cov_mask: U32 = 0
+            let bool_mask: U32 = 0
             let ai: U32 = 0
             while ai < ac {
                 let gi = arm_st + ai
@@ -1820,8 +1829,16 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                                 let vbit: U32 = 1 << vi
                                 cov_mask = cov_mask | vbit
                             } else {
-                                if pk == PAT_INT && sei != 255 {
-                                    return ERR_UNKNOWN_ENUM
+                                if pk == PAT_BOOL {
+                                    if sei != 255 {
+                                        return ERR_UNKNOWN_ENUM
+                                    }
+                                    let bbit: U32 = 1 << (a.ma_pat_val[gi] & 1)
+                                    bool_mask = bool_mask | bbit
+                                } else {
+                                    if pk == PAT_INT && sei != 255 {
+                                        return ERR_UNKNOWN_ENUM
+                                    }
                                 }
                             }
                         }
@@ -1836,12 +1853,15 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                     }
                 } else {
                     if sei == 255 {
-                        return ERR_NON_EXHAUSTIVE_MATCH
-                    }
-                    let need_cnt = a.en_v_cnt[sei]
-                    let full_mask: U32 = (1 << need_cnt) - 1
-                    if cov_mask != full_mask {
-                        return ERR_NON_EXHAUSTIVE_MATCH
+                        if bool_mask != 3 {
+                            return ERR_NON_EXHAUSTIVE_MATCH
+                        }
+                    } else {
+                        let need_cnt = a.en_v_cnt[sei]
+                        let full_mask: U32 = (1 << need_cnt) - 1
+                        if cov_mask != full_mask {
+                            return ERR_NON_EXHAUSTIVE_MATCH
+                        }
                     }
                 }
             }
@@ -2309,10 +2329,14 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                     return ERR_ARITY
                 }
                 if f_gord == 0 {
-                    if a.fn_tp_bnd_ln[callee % FN_CAP] > 0 && !impls_iface_bound(a, callee, a.tc_ty_ln[ti2], a.tc_ty_h[ti2]) {
+                    let cfi_t: U32 = callee % FN_CAP
+                    if a.fn_tp_bnd_ln[cfi_t] > 0 && !impls_iface_bound(a, callee, a.tc_ty_ln[ti2], a.tc_ty_h[ti2]) {
                         return ERR_IFACE_MISMATCH
                     }
-                    let gfi = intern_gf(a, callee, a.tc_ty_st[ti2], a.tc_ty_ln[ti2], a.tc_ty_h[ti2], a.tc_n[ti2])
+                    if a.fn_tp2_bnd_ln[cfi_t] > 0 && !impls_iface_bound_for(a, a.fn_mod[cfi_t], a.fn_tp2_bnd_ln[cfi_t], a.fn_tp2_bnd_h[cfi_t], a.tc_ty2_ln[ti2], a.tc_ty2_h[ti2]) {
+                        return ERR_IFACE_MISMATCH
+                    }
+                    let gfi = intern_gf(a, callee, a.tc_ty_st[ti2], a.tc_ty_ln[ti2], a.tc_ty_h[ti2], a.tc_ty2_st[ti2], a.tc_ty2_ln[ti2], a.tc_ty2_h[ti2], a.tc_n[ti2])
                     if gfi == 255 {
                         return ERR_PARSE_CAP
                     }
@@ -2374,7 +2398,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                         if a.fn_tp_bnd_ln[callee % FN_CAP] > 0 && !impls_iface_bound(a, callee, inf_ln, inf_h) {
                             return ERR_IFACE_MISMATCH
                         }
-                        let gfi = intern_gf(a, callee, inf_st, inf_ln, inf_h, inf_n)
+                        let gfi = intern_gf(a, callee, inf_st, inf_ln, inf_h, 0, 0, 0, inf_n)
                         if gfi == 255 || a.tc_count >= TC_CAP {
                             return ERR_PARSE_CAP
                         }
@@ -2384,6 +2408,9 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                         a.tc_ty_st[nt] = 0
                         a.tc_ty_ln[nt] = 0
                         a.tc_ty_h[nt] = 0
+                        a.tc_ty2_st[nt] = 0
+                        a.tc_ty2_ln[nt] = 0
+                        a.tc_ty2_h[nt] = 0
                         a.tc_n[nt] = 0
                         a.tc_gfi[nt] = gfi
                         a.tc_count = a.tc_count + 1
@@ -3045,12 +3072,25 @@ fn int_kid_ty(a: &AstBuf, m: U32, ei: U32, j: U32, t: U32, rd: U32) -> U32 {
         if ck / 65536 == 1 {
             let cal: U32 = (ck & 65535) % FN_CAP
             let gp: U32 = (a.fn_p_st[cal] + j) % PARAM_CAP
-            if j < a.fn_p_cnt[cal] && a.fn_tp_ln[cal] > 0 && a.p_ty_ln[gp] == a.fn_tp_ln[cal] && a.p_ty_h[gp] == a.fn_tp_h[cal] {
+            if j < a.fn_p_cnt[cal] && a.fn_gen_ord[cal] != 0 {
                 let tk: U32 = 0
                 while tk < a.tc_count && tk < TC_CAP {
                     let ti: U32 = tk % TC_CAP
                     if a.tc_ex[ti] == id {
-                        return decl_code(a, m, a.tc_ty_ln[ti], a.tc_ty_h[ti], a.p_wrap[gp], a.p_arr_len[gp], a.p_err[gp])
+                        let al: U32 = if a.p_arr_len[gp] == GEN_CONST_SENTINEL {
+                            a.tc_n[ti]
+                        } else {
+                            a.p_arr_len[gp]
+                        }
+                        if a.fn_tp_ln[cal] > 0 && a.p_ty_ln[gp] == a.fn_tp_ln[cal] && a.p_ty_h[gp] == a.fn_tp_h[cal] {
+                            return decl_code(a, m, a.tc_ty_ln[ti], a.tc_ty_h[ti], a.p_wrap[gp], al, a.p_err[gp])
+                        }
+                        if a.fn_tp2_ln[cal] > 0 && a.p_ty_ln[gp] == a.fn_tp2_ln[cal] && a.p_ty_h[gp] == a.fn_tp2_h[cal] {
+                            return decl_code(a, m, a.tc_ty2_ln[ti], a.tc_ty2_h[ti], a.p_wrap[gp], al, a.p_err[gp])
+                        }
+                        if a.p_arr_len[gp] == GEN_CONST_SENTINEL {
+                            return decl_code(a, m, a.p_ty_ln[gp], a.p_ty_h[gp], a.p_wrap[gp], al, a.p_err[gp])
+                        }
                     }
                     tk += 1
                 }
@@ -3359,6 +3399,17 @@ fn int_node(a: &AstBuf, fi: U32, ei: U32, sd: &[U32; 512], sf: &[U32; 512], slo:
                         return iv_of(decl_code(a, m, a.tc_ty_ln[ti], a.tc_ty_h[ti], a.fn_ret_wrap[cal], 0, a.fn_ret_err[cal]))
                     }
                     tk += 1
+                }
+            } else {
+                if a.fn_tp2_ln[cal] > 0 && a.fn_ret_ty_ln[cal] == a.fn_tp2_ln[cal] && a.fn_ret_ty_h[cal] == a.fn_tp2_h[cal] {
+                    let tk: U32 = 0
+                    while tk < a.tc_count && tk < TC_CAP {
+                        let ti: U32 = tk % TC_CAP
+                        if a.tc_ex[ti] == id {
+                            return iv_of(decl_code(a, m, a.tc_ty2_ln[ti], a.tc_ty2_h[ti], a.fn_ret_wrap[cal], 0, a.fn_ret_err[cal]))
+                        }
+                        tk += 1
+                    }
                 }
             }
             return iv_of(ret_code(a, cal))
@@ -4053,6 +4104,12 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                 return ERR_IFACE_MISMATCH
             }
         }
+        if a.fn_tp2_bnd_ln[fi % FN_CAP] > 0 {
+            let b_ei2 = resolve_enum(a, cur_mod, a.fn_tp2_bnd_ln[fi % FN_CAP], a.fn_tp2_bnd_h[fi % FN_CAP])
+            if b_ei2 == 255 || !a.en_is_iface[b_ei2 % ENUM_CAP] {
+                return ERR_IFACE_MISMATCH
+            }
+        }
         let vln: [U32; 64] = [0; 64]
         let vh: [U64; 64] = [0; 64]
         let vsty: [U32; 64] = [255; 64]
@@ -4093,11 +4150,16 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                         vsty[vcnt] = 255
                         vety[vcnt] = resolve_enum(a, cur_mod, a.fn_tp_bnd_ln[fi % FN_CAP], a.fn_tp_bnd_h[fi % FN_CAP])
                     } else {
-                        vsty[vcnt] = resolve_struct(a, cur_mod, a.p_ty_ln[gp], a.p_ty_h[gp])
-                        if a.p_wrap[gp] == WRAP_NONE {
-                            vety[vcnt] = resolve_enum(a, cur_mod, a.p_ty_ln[gp], a.p_ty_h[gp])
+                        if a.fn_tp2_ln[fi % FN_CAP] > 0 && a.fn_tp2_bnd_ln[fi % FN_CAP] > 0 && a.p_ty_ln[gp] == a.fn_tp2_ln[fi % FN_CAP] && a.p_ty_h[gp] == a.fn_tp2_h[fi % FN_CAP] {
+                            vsty[vcnt] = 255
+                            vety[vcnt] = resolve_enum(a, cur_mod, a.fn_tp2_bnd_ln[fi % FN_CAP], a.fn_tp2_bnd_h[fi % FN_CAP])
                         } else {
-                            vety[vcnt] = 255
+                            vsty[vcnt] = resolve_struct(a, cur_mod, a.p_ty_ln[gp], a.p_ty_h[gp])
+                            if a.p_wrap[gp] == WRAP_NONE {
+                                vety[vcnt] = resolve_enum(a, cur_mod, a.p_ty_ln[gp], a.p_ty_h[gp])
+                            } else {
+                                vety[vcnt] = 255
+                            }
                         }
                     }
                 } else {
@@ -4262,7 +4324,7 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                                 fbs[fsp + 1] = a.ex_rhs[fei]
                                 fsp += 2
                             } else {
-                                if (fk == EX_UNARY || fk == EX_FIELD || fk == EX_WRAP) && fsp < 16 {
+                                if (fk == EX_UNARY || fk == EX_FIELD || fk == EX_WRAP && a.ex_argc[fei] >= 1) && fsp < 16 {
                                     fbs[fsp] = a.ex_lhs[fei]
                                     fsp += 1
                                 }
@@ -4363,8 +4425,13 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                         sty = 255
                         ety = resolve_enum(a, cur_mod, a.fn_tp_bnd_ln[fi % FN_CAP], a.fn_tp_bnd_h[fi % FN_CAP])
                     } else {
-                        sty = resolve_struct(a, cur_mod, a.st_ty_ln[gs], a.st_ty_h[gs])
-                        ety = resolve_enum(a, cur_mod, a.st_ty_ln[gs], a.st_ty_h[gs])
+                        if a.fn_tp2_ln[fi % FN_CAP] > 0 && a.fn_tp2_bnd_ln[fi % FN_CAP] > 0 && a.st_ty_ln[gs] == a.fn_tp2_ln[fi % FN_CAP] && a.st_ty_h[gs] == a.fn_tp2_h[fi % FN_CAP] {
+                            sty = 255
+                            ety = resolve_enum(a, cur_mod, a.fn_tp2_bnd_ln[fi % FN_CAP], a.fn_tp2_bnd_h[fi % FN_CAP])
+                        } else {
+                            sty = resolve_struct(a, cur_mod, a.st_ty_ln[gs], a.st_ty_h[gs])
+                            ety = resolve_enum(a, cur_mod, a.st_ty_ln[gs], a.st_ty_h[gs])
+                        }
                     }
                 } else {
                     if alen == 0 && wty == WRAP_NONE {
@@ -4772,6 +4839,9 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
         let g_ty_st: U32 = a.gf_ty_st[gii]
         let g_ty_ln: U32 = a.gf_ty_ln[gii]
         let g_ty_h: U64 = a.gf_ty_h[gii]
+        let g_ty2_st: U32 = a.gf_ty2_st[gii]
+        let g_ty2_ln: U32 = a.gf_ty2_ln[gii]
+        let g_ty2_h: U64 = a.gf_ty2_h[gii]
         let g_n: U32 = a.gf_n[gii]
         let gm: U32 = a.fn_mod[gfn]
         if a.fn_ret_ty_ln[gfn] > 0 {
@@ -4880,28 +4950,57 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                             }
                             if tci != 255 {
                                 let ti3: U32 = tci % TC_CAP
-                                if a.fn_tp_ln[gfn] > 0 && a.tc_ty_ln[ti3] == a.fn_tp_ln[gfn] && a.tc_ty_h[ti3] == a.fn_tp_h[gfn] {
-                                    if a.fn_tp_bnd_ln[cal % FN_CAP] > 0 && !impls_iface_bound(a, cal, g_ty_ln, g_ty_h) {
-                                        return ERR_IFACE_MISMATCH
-                                    }
-                                    if intern_gf(a, cal, g_ty_st, g_ty_ln, g_ty_h, g_n) == 255 {
-                                        return ERR_PARSE_CAP
-                                    }
+                                let cfi3: U32 = cal % FN_CAP
+                                let s1_st: U32 = a.tc_ty_st[ti3]
+                                let s1_ln: U32 = a.tc_ty_ln[ti3]
+                                let s1_h: U64 = a.tc_ty_h[ti3]
+                                if a.fn_tp_ln[gfn] > 0 && s1_ln == a.fn_tp_ln[gfn] && s1_h == a.fn_tp_h[gfn] {
+                                    s1_st = g_ty_st
+                                    s1_ln = g_ty_ln
+                                    s1_h = g_ty_h
                                 } else {
-                                    if a.fn_tp_bnd_ln[cal % FN_CAP] > 0 && !impls_iface_bound(a, cal, a.tc_ty_ln[ti3], a.tc_ty_h[ti3]) {
-                                        return ERR_IFACE_MISMATCH
+                                    if a.fn_tp2_ln[gfn] > 0 && s1_ln == a.fn_tp2_ln[gfn] && s1_h == a.fn_tp2_h[gfn] {
+                                        s1_st = g_ty2_st
+                                        s1_ln = g_ty2_ln
+                                        s1_h = g_ty2_h
                                     }
-                                    let gfi3 = intern_gf(a, cal, a.tc_ty_st[ti3], a.tc_ty_ln[ti3], a.tc_ty_h[ti3], a.tc_n[ti3])
-                                    if gfi3 == 255 {
-                                        return ERR_PARSE_CAP
+                                }
+                                let s2_st: U32 = a.tc_ty2_st[ti3]
+                                let s2_ln: U32 = a.tc_ty2_ln[ti3]
+                                let s2_h: U64 = a.tc_ty2_h[ti3]
+                                if a.fn_tp_ln[gfn] > 0 && s2_ln == a.fn_tp_ln[gfn] && s2_h == a.fn_tp_h[gfn] {
+                                    s2_st = g_ty_st
+                                    s2_ln = g_ty_ln
+                                    s2_h = g_ty_h
+                                } else {
+                                    if a.fn_tp2_ln[gfn] > 0 && s2_ln == a.fn_tp2_ln[gfn] && s2_h == a.fn_tp2_h[gfn] {
+                                        s2_st = g_ty2_st
+                                        s2_ln = g_ty2_ln
+                                        s2_h = g_ty2_h
                                     }
+                                }
+                                if a.fn_tp_bnd_ln[cfi3] > 0 && !impls_iface_bound(a, cal, s1_ln, s1_h) {
+                                    return ERR_IFACE_MISMATCH
+                                }
+                                if a.fn_tp2_bnd_ln[cfi3] > 0 && !impls_iface_bound_for(a, a.fn_mod[cfi3], a.fn_tp2_bnd_ln[cfi3], a.fn_tp2_bnd_h[cfi3], s2_ln, s2_h) {
+                                    return ERR_IFACE_MISMATCH
+                                }
+                                let gfi3 = intern_gf(a, cal, s1_st, s1_ln, s1_h, s2_st, s2_ln, s2_h, a.tc_n[ti3])
+                                if gfi3 == 255 {
+                                    return ERR_PARSE_CAP
+                                }
+                                if s1_ln != g_ty_ln || s1_h != g_ty_h || s2_ln != g_ty2_ln || s2_h != g_ty2_h {
                                     a.tc_gfi[ti3] = gfi3
                                 }
                             } else {
-                                if a.fn_tp_bnd_ln[cal % FN_CAP] > 0 && !impls_iface_bound(a, cal, g_ty_ln, g_ty_h) {
+                                let cfi3: U32 = cal % FN_CAP
+                                if a.fn_tp_bnd_ln[cfi3] > 0 && !impls_iface_bound(a, cal, g_ty_ln, g_ty_h) {
                                     return ERR_IFACE_MISMATCH
                                 }
-                                if intern_gf(a, cal, g_ty_st, g_ty_ln, g_ty_h, g_n) == 255 {
+                                if a.fn_tp2_bnd_ln[cfi3] > 0 && !impls_iface_bound_for(a, a.fn_mod[cfi3], a.fn_tp2_bnd_ln[cfi3], a.fn_tp2_bnd_h[cfi3], g_ty2_ln, g_ty2_h) {
+                                    return ERR_IFACE_MISMATCH
+                                }
+                                if intern_gf(a, cal, g_ty_st, g_ty_ln, g_ty_h, g_ty2_st, g_ty2_ln, g_ty2_h, g_n) == 255 {
                                     return ERR_PARSE_CAP
                                 }
                             }
