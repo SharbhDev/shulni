@@ -1,6 +1,7 @@
 //! Native self-hosted `srx-sn` CLI driver and `cargo xtask compiler build-native` (`ADR-0009`).
 
 use crate::cc_driver::{CStd, CcDriver, CcToolchain};
+use crate::compiler_native_budget::BUDGET_C_SRC;
 use crate::compiler_native_cas::{CAS_C_SRC, smoke_test_native_cas};
 use crate::compiler_native_cas_scan::CAS_SCAN_C_SRC;
 use crate::compiler_native_depot::DEPOT_C_SRC;
@@ -84,6 +85,7 @@ const CLI_MAIN_C_SRC: &str = concat!(
     "    if (strcmp(cmd, \"map-trap\") == 0) return s0_cmd_map_trap(argc, argv);\n",
     "    if (strcmp(cmd, \"cas-index\") == 0) return s0_cmd_cas_index(argc, argv);\n",
     "    if (strcmp(cmd, \"cas-patch\") == 0) return s0_cmd_cas_patch(argc, argv);\n",
+    "    if (strcmp(cmd, \"budget\") == 0) return s0_cmd_budget(argc, argv);\n",
     "    if (strcmp(cmd, \"check\") == 0) {\n",
     "        is_pkg = 0; is_emit = 0; is_lock = 0;\n",
     "    } else if (strcmp(cmd, \"emit-c11\") == 0 || strcmp(cmd, \"emit-c23\") == 0) {\n",
@@ -197,8 +199,8 @@ const CLI_MAIN_C_SRC: &str = concat!(
 ///
 /// Supports `--version`/`-V`, `check`, `emit-c11`/`emit-c23`, `pkg-check`,
 /// `pkg-emit-c11`/`pkg-emit-c23`, `pkg-lock`, `stdlib-index`, `grammar-ebnf`,
-/// `guide`, `inspect-wave`, `map-trap`, `cas-index`, and `cas-patch`, with cryptographic `sn.lock`
-/// SHA-256 verification and `SRX_SN_BACKEND=rust` exit code `4`.
+/// `guide`, `inspect-wave`, `map-trap`, `cas-index`, `cas-patch`, and `budget`, with cryptographic
+/// `sn.lock` SHA-256 verification and `SRX_SN_BACKEND=rust` exit code `4`.
 pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
     static DRIVER: OnceLock<String> = OnceLock::new();
     DRIVER.get_or_init(|| {
@@ -214,6 +216,7 @@ pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
                 + MAP_TRAP_C_SRC.len()
                 + CAS_SCAN_C_SRC.len()
                 + CAS_C_SRC.len()
+                + BUDGET_C_SRC.len()
                 + CLI_MAIN_C_SRC.len(),
         );
         s.push_str(PKG_AND_FS_C_SRC);
@@ -226,6 +229,7 @@ pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
         s.push_str(MAP_TRAP_C_SRC);
         s.push_str(CAS_SCAN_C_SRC);
         s.push_str(CAS_C_SRC);
+        s.push_str(BUDGET_C_SRC);
         s.push_str(CLI_MAIN_C_SRC);
         s
     })
@@ -453,6 +457,7 @@ fn smoke_test_native_compiler(
     smoke_test_native_inspect_wave(repo_root, bin_path)?;
     smoke_test_native_map_trap(bin_path, oracle_bin)?;
     smoke_test_native_cas(repo_root, bin_path)?;
+    smoke_test_native_budget(repo_root, bin_path, oracle_bin)?;
     let retired = Command::new(bin_path)
         .env("SRX_SN_BACKEND", "rust")
         .arg("--version")
@@ -968,6 +973,200 @@ fn smoke_test_native_map_trap(bin_path: &Path, oracle_bin: Option<&Path>) -> Res
     res
 }
 
+fn json_raw_field<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("\"{key}\":");
+    let start = json.find(&needle)? + needle.len();
+    let rest = &json[start..];
+    let end = rest.find([',', '}']).unwrap_or(rest.len());
+    Some(rest[..end].trim())
+}
+
+fn smoke_test_native_budget(
+    repo_root: &Path,
+    bin_path: &Path,
+    oracle_bin: Option<&Path>,
+) -> Result<(), String> {
+    let rules = repo_root.join("wave1/lint/rules.sn");
+    let rules_s = rules.to_string_lossy().into_owned();
+    let out = run_map_trap_case(bin_path, &["budget", &rules_s], 0, None, "budget rules.sn")?;
+    for needle in [
+        "\"schema_version\":1",
+        "\"file_count\":1",
+        "\"no_trap_fns\":10",
+        "\"stack_bounded\":true",
+        "\"within_budget\":true",
+    ] {
+        if !out.contains(needle) {
+            return Err(format!("native budget rules.sn missing {needle}: {out}"));
+        }
+    }
+    if let Some(oracle) = oracle_bin {
+        let o_out = run_map_trap_case(oracle, &["budget", &rules_s], 0, None, "oracle budget")?;
+        for key in [
+            "total_loc",
+            "total_bytes",
+            "total_estimated_tokens",
+            "total_struct_bytes",
+            "total_frame_bytes",
+            "max_fn_frame_bytes",
+            "no_trap_fns",
+            "requires_guard_fns",
+            "max_stack_path_bytes",
+            "stack_bounded",
+            "within_budget",
+        ] {
+            let nv = json_raw_field(&out, key);
+            let ov = json_raw_field(&o_out, key);
+            if nv != ov {
+                return Err(format!(
+                    "budget oracle mismatch for '{key}': native={nv:?}, oracle={ov:?}"
+                ));
+            }
+        }
+    }
+    let sharbh = repo_root.join("stdlib/sharbh-core/sn.toml");
+    let sharbh_s = sharbh.to_string_lossy().into_owned();
+    let pkg_out = run_map_trap_case(
+        bin_path,
+        &["budget", &sharbh_s],
+        0,
+        None,
+        "budget sharbh-core",
+    )?;
+    if !pkg_out.contains("\"within_budget\":true") {
+        return Err(format!("native budget sharbh-core unexpected: {pkg_out}"));
+    }
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!(
+        "sn-xtask-native-budget-{}-{nanos}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    crate::ensure_safe_dir_nofollow(&tmp)?;
+    let res = (|| -> Result<(), String> {
+        let a_sn = tmp.join("a.sn");
+        let b_sn = tmp.join("b.sn");
+        let rec_sn = tmp.join("rec.sn");
+        let mut_sn = tmp.join("mutual.sn");
+        crate::write_atomic_nofollow(&a_sn, b"pub fn a() -> U64 ! {} { let x: U64 = 1\n x }\n")?;
+        crate::write_atomic_nofollow(&b_sn, b"pub fn b() -> U64 ! {} { 2 }\n")?;
+        crate::write_atomic_nofollow(
+            &rec_sn,
+            b"pub fn r(n: U64) -> U64 ! {} { if n == 0 { 0 } else { r(n - 1) } }\n",
+        )?;
+        crate::write_atomic_nofollow(
+            &mut_sn,
+            b"pub fn p(n: U64) -> U64 ! {} { if n == 0 { 0 } else { q(n - 1) } }\npub fn q(n: U64) -> U64 ! {} { if n == 0 { 1 } else { p(n - 1) } }\n",
+        )?;
+        let a_s = a_sn.to_string_lossy().into_owned();
+        let b_s = b_sn.to_string_lossy().into_owned();
+        let rec_s = rec_sn.to_string_lossy().into_owned();
+        let mut_s = mut_sn.to_string_lossy().into_owned();
+
+        let multi = run_map_trap_case(bin_path, &["budget", &a_s, &b_s], 0, None, "budget multi")?;
+        if !multi.contains("\"file_count\":2") || !multi.contains("\"total_frame_bytes\":8") {
+            return Err(format!("native budget multi unexpected: {multi}"));
+        }
+        let _ = run_map_trap_case(
+            bin_path,
+            &["budget", "--max-frame-bytes", "8", &a_s],
+            0,
+            None,
+            "budget max-frame pass",
+        )?;
+        let mf_fail = run_map_trap_case(
+            bin_path,
+            &["budget", "--max-frame-bytes", "4", &a_s],
+            1,
+            None,
+            "budget max-frame fail",
+        )?;
+        if !mf_fail.contains("\"within_budget\":false") {
+            return Err(format!("budget max-frame fail missing false: {mf_fail}"));
+        }
+        let _ = run_map_trap_case(
+            bin_path,
+            &["budget", "--max-sram-bytes", "8", &a_s],
+            0,
+            None,
+            "budget max-sram pass",
+        )?;
+        let _ = run_map_trap_case(
+            bin_path,
+            &["budget", "--max-sram-bytes", "4", &a_s],
+            1,
+            None,
+            "budget max-sram fail",
+        )?;
+
+        let rec_host = run_map_trap_case(bin_path, &["budget", &rec_s], 0, None, "budget rec")?;
+        if !rec_host.contains("\"stack_bounded\":false")
+            || !rec_host.contains("\"recursive_sccs\":[[\"r\"]]")
+        {
+            return Err(format!("native budget rec unexpected: {rec_host}"));
+        }
+        let _ = run_map_trap_case(
+            bin_path,
+            &["budget", "--max-frame-bytes", "1024", &rec_s],
+            1,
+            None,
+            "budget rec limit",
+        )?;
+        let mut_host = run_map_trap_case(bin_path, &["budget", &mut_s], 0, None, "budget mutual")?;
+        if !mut_host.contains("\"stack_bounded\":false")
+            || !mut_host.contains("\"recursive_sccs\":[[\"p\",\"q\"]]")
+        {
+            return Err(format!("native budget mutual unexpected: {mut_host}"));
+        }
+        let mcu_rec = Command::new(bin_path)
+            .args(["budget", "--profile", "rp2350", &rec_s])
+            .output()
+            .map_err(|e| format!("Failed spawning budget rp2350 rec: {e}"))?;
+        if mcu_rec.status.code() != Some(1)
+            || !String::from_utf8_lossy(&mcu_rec.stderr).contains("MCU_REC")
+        {
+            return Err(format!(
+                "native budget rp2350 rec unexpected ({:?}): {}",
+                mcu_rec.status.code(),
+                crate::verify::sanitize_stderr_snippet(&mcu_rec.stderr)
+            ));
+        }
+
+        // Fail-closed CLI validation.
+        for bad_args in [
+            ["budget", "--json", "--json", &a_s].as_slice(),
+            &["budget", "--profile", "host", "--profile", "host", &a_s],
+            &[
+                "budget",
+                "--max-frame-bytes",
+                "1",
+                "--max-frame-bytes",
+                "2",
+                &a_s,
+            ],
+            &["budget", "--max-frame-bytes", "01", &a_s],
+            &["budget", "bad\u{202E}.sn"],
+        ] {
+            let _ = run_map_trap_case(bin_path, bad_args, 3, None, "budget bad arg")?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let sym = tmp.join("sym.sn");
+            symlink(&a_sn, &sym).map_err(|e| e.to_string())?;
+            let sym_s = sym.to_string_lossy().into_owned();
+            let _ = run_map_trap_case(bin_path, &["budget", &sym_s], 3, None, "budget symlink")?;
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&tmp);
+    res
+}
+
 #[cfg(test)]
 mod tests {
     use super::stage0_selfhost_cli_driver_c_source;
@@ -1012,6 +1211,9 @@ mod tests {
         assert!(src.contains("AddOverflow"));
         assert!(src.contains("s0_cmd_cas_index"));
         assert!(src.contains("s0_cmd_cas_patch"));
+        assert!(src.contains("s0_cmd_budget"));
+        assert!(src.contains("s0_analyze_stack_closure"));
+        assert!(src.contains("rp2350_estimated_sram_bytes"));
     }
 
     #[test]
