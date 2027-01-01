@@ -539,3 +539,66 @@ fn shared_unicode_filter_rejects_tag_scalars() {
     assert!(sn_shader::types::is_disallowed_unicode('\u{FFF9}'));
     assert!(!sn_shader::types::is_disallowed_unicode('a'));
 }
+
+fn rewrite_target_payload(pack: &[u8], target_idx: usize, new_payload: &[u8]) -> Vec<u8> {
+    let mut pos = first_target_offset(pack);
+    for slot in 0..4 {
+        let model_len = u16::from_le_bytes([pack[pos + 1], pack[pos + 2]]) as usize;
+        let digest_off = pos + 1 + 2 + model_len;
+        let len_off = digest_off + 32;
+        let data_off = len_off + 4;
+        let old_len = u32::from_le_bytes([
+            pack[len_off],
+            pack[len_off + 1],
+            pack[len_off + 2],
+            pack[len_off + 3],
+        ]) as usize;
+        if slot == target_idx {
+            let mut out = Vec::with_capacity(pack.len());
+            out.extend_from_slice(&pack[..digest_off]);
+            let digest = *blake3::hash(new_payload).as_bytes();
+            out.extend_from_slice(&digest);
+            let new_len = u32::try_from(new_payload.len()).unwrap_or(0);
+            out.extend_from_slice(&new_len.to_le_bytes());
+            out.extend_from_slice(new_payload);
+            out.extend_from_slice(&pack[data_off + old_len..]);
+            resign_pack(&mut out);
+            return out;
+        }
+        pos = data_off + old_len;
+    }
+    panic!("target_idx {target_idx} out of range")
+}
+
+#[test]
+fn reject_empty_payload_and_invalid_spirv_header() {
+    let base = build_layer0_pack();
+
+    // Empty WGSL payload (slot 0) with valid BLAKE3 digests must fail E_FX_PARSE.
+    let empty_wgsl = rewrite_target_payload(&base, 0, &[]);
+    let err = verify_shader_pack(&empty_wgsl)
+        .err()
+        .unwrap_or_else(|| panic!("expected E_FX_PARSE for empty WGSL payload"));
+    assert_eq!(err.diagnostic.code, DiagnosticCode::Parse);
+
+    // Corrupted SPIR-V magic (slot 3) with valid BLAKE3 digests must fail E_FX_PARSE.
+    let bad_magic = [
+        0xFF, 0x02, 0x23, 0x07, 0x00, 0x03, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+    let bad_magic_pack = rewrite_target_payload(&base, 3, &bad_magic);
+    let err = verify_shader_pack(&bad_magic_pack)
+        .err()
+        .unwrap_or_else(|| panic!("expected E_FX_PARSE for bad SPIR-V magic"));
+    assert_eq!(err.diagnostic.code, DiagnosticCode::Parse);
+
+    // Unaligned 21-byte SPIR-V payload (slot 3) with valid magic and digests must fail E_FX_PARSE.
+    let mut unaligned = bad_magic.to_vec();
+    unaligned[0] = 0x03;
+    unaligned.push(0x00);
+    let unaligned_pack = rewrite_target_payload(&base, 3, &unaligned);
+    let err = verify_shader_pack(&unaligned_pack)
+        .err()
+        .unwrap_or_else(|| panic!("expected E_FX_PARSE for unaligned SPIR-V payload"));
+    assert_eq!(err.diagnostic.code, DiagnosticCode::Parse);
+}

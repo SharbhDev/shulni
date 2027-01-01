@@ -198,6 +198,25 @@ pub(crate) fn read_targets(
             ));
         }
         let payload = cursor.read_slice(payload_len_usize, "target.payload_bytes")?;
+        if payload.is_empty() {
+            return Err(verify_parse_err(
+                cursor.label,
+                format!("empty payload for target '{}'", target.as_str()),
+            ));
+        }
+        if target == ShaderTarget::Spirv {
+            const SPIRV_MAGIC_LE: [u8; 4] = [0x03, 0x02, 0x23, 0x07];
+            const MIN_SPIRV_BYTES: usize = 20;
+            if payload.len() < MIN_SPIRV_BYTES
+                || !payload.len().is_multiple_of(4)
+                || !payload.starts_with(&SPIRV_MAGIC_LE)
+            {
+                return Err(verify_parse_err(
+                    cursor.label,
+                    "spirv payload has invalid header or alignment",
+                ));
+            }
+        }
         if blake3::hash(payload) != blake3::Hash::from_bytes(payload_blake3) {
             return Err(verify_parse_err(
                 cursor.label,

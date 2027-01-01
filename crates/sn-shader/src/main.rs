@@ -274,6 +274,71 @@ fn read_bounded_utf8_stdin(args: &CliArgs) -> Result<String, ExitCode> {
     })
 }
 
+fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+#[cfg(unix)]
+const fn unix_o_nofollow() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "ios"
+    ))]
+    {
+        0x0100
+    }
+    #[cfg(all(
+        target_os = "linux",
+        any(
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "powerpc",
+            target_arch = "powerpc64"
+        )
+    ))]
+    {
+        0o100000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "powerpc",
+            target_arch = "powerpc64"
+        ))
+    ))]
+    {
+        0o400000
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "ios",
+        target_os = "linux"
+    )))]
+    {
+        compile_error!("unsupported unix target: add the fcntl.h O_NOFOLLOW value")
+    }
+}
+
 fn write_file_atomic_no_symlink(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if path.as_os_str().is_empty() {
         return Err("output path must not be empty".to_owned());
@@ -281,11 +346,11 @@ fn write_file_atomic_no_symlink(path: &Path, bytes: &[u8]) -> Result<(), String>
     let display = sanitize_stderr(&path.display().to_string());
     match fs::symlink_metadata(path) {
         Ok(meta) => {
-            if meta.file_type().is_symlink() {
+            if is_symlink_or_reparse(&meta) {
                 return Err(format!("refusing to write symlink target '{display}'"));
             }
-            if meta.is_dir() {
-                return Err(format!("refusing to write directory target '{display}'"));
+            if !meta.file_type().is_file() {
+                return Err(format!("refusing to write non-regular target '{display}'"));
             }
         }
         Err(err) if err.kind() == io::ErrorKind::NotFound => {}
@@ -301,7 +366,6 @@ fn write_file_atomic_no_symlink(path: &Path, bytes: &[u8]) -> Result<(), String>
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
-    #[cfg(unix)]
     reject_symlink_ancestors(parent, &display)?;
 
     let pid = std::process::id();
@@ -318,7 +382,7 @@ fn write_file_atomic_no_symlink(path: &Path, bytes: &[u8]) -> Result<(), String>
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt as _;
-            opts.mode(0o600);
+            opts.mode(0o600).custom_flags(unix_o_nofollow());
         }
         match opts.open(&candidate) {
             Ok(file) => {
@@ -368,11 +432,13 @@ fn write_file_atomic_no_symlink(path: &Path, bytes: &[u8]) -> Result<(), String>
     Ok(())
 }
 
-#[cfg(unix)]
 fn reject_symlink_ancestors(parent: &Path, display: &str) -> Result<(), String> {
     let mut current = PathBuf::new();
     for component in parent.components() {
         current.push(component);
+        if matches!(component, Component::Prefix(_) | Component::RootDir) {
+            continue;
+        }
         let meta = match fs::symlink_metadata(&current) {
             Ok(m) => m,
             Err(err) => {
@@ -382,9 +448,15 @@ fn reject_symlink_ancestors(parent: &Path, display: &str) -> Result<(), String> 
                 ));
             }
         };
-        if meta.file_type().is_symlink() && !is_macos_system_root_symlink(&current) {
+        if is_symlink_or_reparse(&meta) {
+            if !is_macos_system_root_symlink(&current) {
+                return Err(format!(
+                    "refusing symlink ancestor in output path '{display}'"
+                ));
+            }
+        } else if !meta.file_type().is_dir() {
             return Err(format!(
-                "refusing symlink ancestor in output path '{display}'"
+                "output parent ancestor is not a directory for '{display}'"
             ));
         }
     }
@@ -405,7 +477,7 @@ fn is_macos_system_root_symlink(path: &Path) -> bool {
     )
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(not(target_os = "macos"))]
 fn is_macos_system_root_symlink(_path: &Path) -> bool {
     false
 }
@@ -460,22 +532,21 @@ fn is_windows_reserved_device_name(seg: &str) -> bool {
     )
 }
 
-fn validate_file_label(raw: &str) -> Result<String, String> {
+fn validate_path_segments(flag: &str, raw: &str) -> Result<(), String> {
     if raw.trim().is_empty()
         || raw != raw.trim()
         || raw.starts_with('-')
         || raw.len() > MAX_CLI_ARG_BYTES
         || has_control_or_invisible(raw)
     {
-        return Err(
-            "invalid --file value: empty, untrimmed, flag-like, oversized, or disallowed characters"
-                .to_owned(),
-        );
+        return Err(format!(
+            "invalid {flag} value: empty, untrimmed, flag-like, oversized, or disallowed characters"
+        ));
     }
     for comp in Path::new(raw).components() {
         if let Component::Normal(os) = comp {
             let Some(seg) = os.to_str() else {
-                return Err("invalid --file value: non-UTF-8 path segment".to_owned());
+                return Err(format!("invalid {flag} value: non-UTF-8 path segment"));
             };
             if seg.split(['/', '\\']).any(|sub| {
                 sub.contains(':')
@@ -484,13 +555,29 @@ fn validate_file_label(raw: &str) -> Result<String, String> {
                     || is_windows_reserved_device_name(sub)
             }) {
                 return Err(format!(
-                    "invalid --file value '{}': unsafe path segment",
+                    "invalid {flag} value '{}': unsafe path segment",
                     sanitize_stderr(raw)
                 ));
             }
         }
     }
+    Ok(())
+}
+
+fn validate_file_label(raw: &str) -> Result<String, String> {
+    validate_path_segments("--file", raw)?;
     Ok(raw.to_owned())
+}
+
+fn validate_out_path(raw: &str) -> Result<PathBuf, String> {
+    validate_path_segments("--out", raw)?;
+    if raw.ends_with(['/', '\\']) || Path::new(raw).file_name().is_none() {
+        return Err(format!(
+            "invalid --out value '{}': expected a file path",
+            sanitize_stderr(raw)
+        ));
+    }
+    Ok(PathBuf::from(raw))
 }
 
 fn set_once<T>(slot: &mut Option<T>, flag: &str, value: T) -> Result<(), String> {
@@ -572,7 +659,8 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
             "--out" => {
                 i += 1;
                 let val = next_slice_value(args, i, "--out")?;
-                set_once(&mut out_path, "--out", PathBuf::from(val))?;
+                let validated = validate_out_path(val)?;
+                set_once(&mut out_path, "--out", validated)?;
             }
             "--target" => {
                 i += 1;
@@ -602,7 +690,8 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
             }
             other => {
                 if let Some(val) = other.strip_prefix("--out=") {
-                    set_once(&mut out_path, "--out", PathBuf::from(val))?;
+                    let validated = validate_out_path(val)?;
+                    set_once(&mut out_path, "--out", validated)?;
                 } else if let Some(val) = other.strip_prefix("--target=") {
                     parse_target_value(&mut target, val)?;
                 } else if let Some(val) = other.strip_prefix("--profile=") {
@@ -759,5 +848,67 @@ mod tests {
         assert!(!out.contains("chain_tok"), "leaked chain_tok: {out:?}");
         assert!(!out.contains('\x1b'));
         assert!(!out.contains('\u{202E}'));
+    }
+
+    #[test]
+    fn parse_args_validates_out_path_segments() -> Result<(), String> {
+        let rel = parse_args(&s(&["--pack", "--out", "out/shader.spk"]))?;
+        assert_eq!(rel.out_path, Some(PathBuf::from("out/shader.spk")));
+        let abs = parse_args(&s(&["--pack", "--out=/tmp/shader.spk"]))?;
+        assert_eq!(abs.out_path, Some(PathBuf::from("/tmp/shader.spk")));
+
+        for bad_out in [
+            "",
+            "   ",
+            " a.spk",
+            "a.spk ",
+            "-flag.spk",
+            "dir/",
+            "bad\x1b.spk",
+            "bad\u{202E}.spk",
+            "CON.spk",
+            "dir/COM0.spk",
+            "dir/out:ads",
+            "dir/out.",
+            r"dir\CON",
+            r"dir\out.\a.spk",
+            r"dir\sub \a.spk",
+            r"dir\out:ads",
+        ] {
+            assert!(
+                parse_args(&s(&["--pack", "--out", bad_out])).is_err(),
+                "expected --out rejection for {bad_out:?}"
+            );
+            let eq = format!("--out={bad_out}");
+            assert!(
+                parse_args(&s(&["--pack", &eq])).is_err(),
+                "expected --out= rejection for {bad_out:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn is_symlink_or_reparse_distinguishes_regular_dir_and_symlink() -> Result<(), String> {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("sn-shader-reparse-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let file = dir.join("reg.spk");
+        let link = dir.join("link.spk");
+        fs::write(&file, b"ok").map_err(|e| e.to_string())?;
+        std::os::unix::fs::symlink(&file, &link).map_err(|e| e.to_string())?;
+        let ok_dir =
+            !is_symlink_or_reparse(&fs::symlink_metadata(&dir).map_err(|e| e.to_string())?);
+        let ok_file =
+            !is_symlink_or_reparse(&fs::symlink_metadata(&file).map_err(|e| e.to_string())?);
+        let ok_link =
+            is_symlink_or_reparse(&fs::symlink_metadata(&link).map_err(|e| e.to_string())?);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(ok_dir && ok_file && ok_link);
+        Ok(())
     }
 }
