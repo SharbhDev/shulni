@@ -2953,3 +2953,182 @@ pub fn compound_shift_u32(x: U32, cnt: U32) -> U32 ! {} {
     }
     Ok(())
 }
+
+#[test]
+fn g10_specialized_index_and_arith_helpers_preserve_semantics_and_traps() -> Result<(), String> {
+    let src = "\
+struct Buf {
+    u32a: [U32; 16],
+    u32b: [U32; 16],
+    u64a: [U64; 16],
+    u8a: [U8; 16],
+}
+pub fn run_spec(i: U32, x: U32) -> U64 ! {} {
+    let b = Buf { u32a: [1; 16], u32b: [2; 16], u64a: [3; 16], u8a: [4; 16] }
+    b.u32a[i] = x + 1
+    b.u32a[i] = x + 1
+    b.u32a[i] = x + 1
+    b.u32a[i] = x + 1
+    b.u32a[i] = x + 1
+    b.u32a[i] = x + 1
+    b.u32a[i] = x + 1
+    b.u32a[i] = x + 1
+    let r: U64 = 0
+    r += b.u32a[i]
+    r += b.u32a[i]
+    r += b.u32a[i]
+    r += b.u32a[i]
+    r += b.u32a[i]
+    r += b.u32a[i]
+    r += b.u32a[i]
+    r += b.u32a[i]
+    r += b.u32b[i]
+    r += b.u32b[i]
+    r += b.u32b[i]
+    r += b.u32b[i]
+    r += b.u64a[i]
+    r += b.u64a[i]
+    r += b.u64a[i]
+    r += b.u64a[i]
+    r += b.u64a[i]
+    r += b.u64a[i]
+    r += b.u64a[i]
+    r += b.u64a[i]
+    r += b.u8a[i]
+    r += b.u8a[i]
+    r += b.u8a[i]
+    r += b.u8a[i]
+    r += b.u8a[i]
+    r += b.u8a[i]
+    r += b.u8a[i]
+    r += b.u8a[i]
+    let d: U32 = x
+    d = d - 1
+    d = d - 1
+    d = d - 1
+    d = d - 1
+    d = d - 1
+    d = d - 1
+    d = d - 1
+    d = d - 1
+    r + d
+}
+pub fn add_one_spec(x: U32) -> U32 ! {} {
+    let v: U32 = x
+    v = v + 1
+    v
+}
+pub fn sub_one_spec(x: U32) -> U32 ! {} {
+    let v: U32 = x
+    v = v - 1
+    v
+}
+pub fn read_u32_oob(i: U32) -> U32 ! {} {
+    let b = Buf { u32a: [7; 16], u32b: [0; 16], u64a: [0; 16], u8a: [0; 16] }
+    b.u32a[i]
+}
+pub fn read_u64_oob(i: U32) -> U64 ! {} {
+    let b = Buf { u32a: [0; 16], u32b: [0; 16], u64a: [9; 16], u8a: [0; 16] }
+    b.u64a[i]
+}
+pub fn read_u8_oob(i: U32) -> U8 ! {} {
+    let b = Buf { u32a: [0; 16], u32b: [0; 16], u64a: [0; 16], u8a: [5; 16] }
+    b.u8a[i]
+}
+";
+    let ir = check_source("spec_helpers.sn", src).map_err(|e| format!("{e:?}"))?;
+    let w_art = wasm::emit_wasm(&ir, "spec_helpers").map_err(|e| format!("{e:?}"))?;
+    validate_wasm_framing(&w_art.wasm_bytes)?;
+    if !has_node() {
+        return Ok(());
+    }
+    // 6 user fns + base helpers + specialized wrappers (IdxAddr, IdxLoadOff x3, IntArithConst x2).
+    let mut fn_count = 0u64;
+    let mut p = 8usize;
+    while p < w_art.wasm_bytes.len() {
+        let id = w_art.wasm_bytes[p];
+        p += 1;
+        let mut sz = 0usize;
+        let mut sh = 0u32;
+        loop {
+            let byte = w_art.wasm_bytes[p];
+            p += 1;
+            sz |= usize::from(byte & 0x7F) << sh;
+            if byte & 0x80 == 0 {
+                break;
+            }
+            sh += 7;
+        }
+        if id == 3 {
+            let mut q = p;
+            let mut sh2 = 0u32;
+            loop {
+                let byte = w_art.wasm_bytes[q];
+                q += 1;
+                fn_count |= u64::from(byte & 0x7F) << sh2;
+                if byte & 0x80 == 0 {
+                    break;
+                }
+                sh2 += 7;
+            }
+            break;
+        }
+        p += sz;
+    }
+    assert!(
+        fn_count >= 14,
+        "expected specialized helper functions in spec_helpers.wasm, got {fn_count}"
+    );
+    // 8*(10+1) + 4*2 + 8*3 + 8*4 + (10-8) = 88 + 8 + 24 + 32 + 2 = 154
+    assert_c11_wasm_results(
+        "spec_helpers_ok",
+        src,
+        &[
+            ("run_spec", "3u, 10u", "3, 10", 154, true),
+            ("add_one_spec", "41u", "41", 42, true),
+            ("sub_one_spec", "42u", "42", 41, true),
+            ("read_u32_oob", "0u", "0", 7, true),
+            ("read_u64_oob", "15u", "15", 9, true),
+            ("read_u8_oob", "1u", "1", 5, true),
+        ],
+    )?;
+
+    let tmp = TempDir::new("spec_helpers_trap")?;
+    let abi_dir = tmp.path.join("abi");
+    let out_dir = tmp.path.join("out");
+    let c_art = c11::emit_c11(&ir, "spec_helpers").map_err(|e| format!("{e:?}"))?;
+    c11::write_artifacts(&c_art, &out_dir, &abi_dir, "spec_helpers")?;
+    wasm::write_wasm_artifacts(&w_art, &out_dir, "spec_helpers")?;
+    let wasm_path = out_dir.join("spec_helpers.wasm");
+    let c_path = out_dir.join("spec_helpers.c");
+
+    let trap_cases: &[(&str, &str, &str, &str)] = &[
+        ("u32_oob", "read_u32_oob", "16u", "16"),
+        ("u64_oob", "read_u64_oob", "16u", "16"),
+        ("u8_oob", "read_u8_oob", "16u", "16"),
+        ("add_ovf", "add_one_spec", "4294967295u", "-1"),
+        ("sub_unf", "sub_one_spec", "0u", "0"),
+        ("run_oob", "run_spec", "16u, 10u", "16, 10"),
+        ("run_unf", "run_spec", "0u, 7u", "0, 7"),
+    ];
+    for (label, f, c_args, js_args) in trap_cases {
+        let drv_c = format!(
+            "#include \"spec_helpers.h\"\nint main(void) {{ (void)sn_{f}({c_args}); return 0; }}\n"
+        );
+        let drv_path = out_dir.join(format!("drv_{label}.c"));
+        fs::write(&drv_path, drv_c).map_err(|e| e.to_string())?;
+        let c_res = compile_and_run_c11(&out_dir, &abi_dir, &[&c_path, &drv_path], label)?;
+        assert!(!c_res.status.success(), "{label}: expected C11 trap");
+        let js = format!(
+            "const fs = require('fs');\n\
+             const e = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync('{}'))).exports;\n\
+             let trapped = false;\n\
+             try {{ e.{f}({js_args}); }} catch (err) {{ trapped = err instanceof WebAssembly.RuntimeError; }}\n\
+             console.log(trapped ? 'TRAP' : 'NO_TRAP');\n",
+            js_path(&wasm_path)
+        );
+        let w_out = run_node_bounded(&js)?;
+        assert_eq!(w_out, "TRAP", "{label}: expected WASM trap");
+    }
+    Ok(())
+}
