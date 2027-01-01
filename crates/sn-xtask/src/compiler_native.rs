@@ -381,6 +381,20 @@ fn smoke_test_native_compiler(repo_root: &Path, bin_path: &Path) -> Result<(), S
             .arg(&compiler_manifest),
         "native srx-sn pkg-check --locked compiler/srx-sn",
     )?;
+    let selfhost_manifest = repo_root.join("wave4/selfhost/sn.toml");
+    crate::compiler::run_checked_cmd(
+        Command::new(bin_path)
+            .args(["pkg-check", "--profile", "host", "--locked"])
+            .arg(&selfhost_manifest),
+        "native srx-sn pkg-check --profile host --locked wave4/selfhost",
+    )?;
+    let worker_manifest = repo_root.join("tools/sn-verify-worker/sn.toml");
+    crate::compiler::run_checked_cmd(
+        Command::new(bin_path)
+            .args(["pkg-check", "--profile", "host", "--locked"])
+            .arg(&worker_manifest),
+        "native srx-sn pkg-check --profile host --locked tools/sn-verify-worker",
+    )?;
     let sharbh_manifest = repo_root.join("stdlib/sharbh-core/sn.toml");
     crate::compiler::run_checked_cmd(
         Command::new(bin_path)

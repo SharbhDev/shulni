@@ -27,6 +27,7 @@ use lex::scalar_ty_code
 use parse::AstBuf
 use parse::CALL_ARG_CAP
 use parse::CONST_CAP
+use parse::CONST_NONE
 use parse::ENUM_CAP
 use parse::ERR_PARSE_CAP
 use parse::ERR_PARSE_SYNTAX
@@ -51,6 +52,7 @@ use parse::EX_VAR
 use parse::EX_WRAP
 use parse::FIELD_CAP
 use parse::FN_CAP
+use parse::FN_NONE
 use parse::GEN_FN_CAP
 use parse::GEN_STRUCT_CAP
 use parse::IFM_CAP
@@ -307,7 +309,7 @@ fn find_const_in_mod(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
         }
         i += 1
     }
-    255
+    CONST_NONE
 }
 
 fn resolve_const(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
@@ -321,7 +323,7 @@ fn resolve_const(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
     let hop: U32 = 0
     while hop < 4 {
         let direct = find_const_in_mod(a, cur_m, cur_ln, cur_h)
-        if direct != 255 {
+        if direct != CONST_NONE {
             return direct
         }
         let found = false
@@ -331,7 +333,7 @@ fn resolve_const(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
             if a.imp_from_mod[ki] == cur_m && a.imp_alias_ln[ki] == cur_ln && a.imp_alias_h[ki] == cur_h && (hop == 0 || a.imp_is_pub[ki]) {
                 let tm = find_mod(a, a.imp_mod_ln[ki], a.imp_mod_h[ki])
                 if tm == 255 {
-                    return 255
+                    return CONST_NONE
                 }
                 cur_m = tm
                 cur_ln = a.imp_item_ln[ki]
@@ -346,7 +348,7 @@ fn resolve_const(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
         }
         hop += 1
     }
-    255
+    CONST_NONE
 }
 
 fn find_struct_in_mod(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
@@ -429,7 +431,7 @@ fn find_fn_in_mod(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
         }
         i += 1
     }
-    255
+    FN_NONE
 }
 
 fn resolve_fn(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
@@ -443,7 +445,7 @@ fn resolve_fn(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
     let hop: U32 = 0
     while hop < 4 {
         let direct = find_fn_in_mod(a, cur_m, cur_ln, cur_h)
-        if direct != 255 {
+        if direct != FN_NONE {
             return direct
         }
         let found = false
@@ -453,7 +455,7 @@ fn resolve_fn(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
             if a.imp_from_mod[ki] == cur_m && a.imp_alias_ln[ki] == cur_ln && a.imp_alias_h[ki] == cur_h && (hop == 0 || a.imp_is_pub[ki]) {
                 let tm = find_mod(a, a.imp_mod_ln[ki], a.imp_mod_h[ki])
                 if tm == 255 {
-                    return 255
+                    return FN_NONE
                 }
                 cur_m = tm
                 cur_ln = a.imp_item_ln[ki]
@@ -468,7 +470,7 @@ fn resolve_fn(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
         }
         hop += 1
     }
-    255
+    FN_NONE
 }
 
 fn var_defined(ln_arr: &[U32; 64], h_arr: &[U64; 64], cnt: U32, ln: U32, h: U64) -> Bool {
@@ -512,7 +514,7 @@ fn scrut_wrapped_struct_ty(a: &AstBuf, m: U32, scrut: U32, vln: &[U32; 64], vh: 
         return var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[sc], a.ex_name_h[sc])
     }
     if a.ex_kind[sc] == EX_CALL {
-        let cal: U32 = 255
+        let cal: U32 = FN_NONE
         if a.ex_op[sc] == 2 {
             let tm = find_mod(a, a.ex_rhs[sc], a.ex_val[sc])
             if tm != 255 {
@@ -521,7 +523,7 @@ fn scrut_wrapped_struct_ty(a: &AstBuf, m: U32, scrut: U32, vln: &[U32; 64], vh: 
         } else {
             cal = resolve_fn(a, m, a.ex_name_ln[sc], a.ex_name_h[sc])
         }
-        if cal != 255 && a.fn_ret_wrap[cal % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[cal % FN_CAP] > 0 {
+        if cal != FN_NONE && a.fn_ret_wrap[cal % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[cal % FN_CAP] > 0 {
             return resolve_struct(a, a.fn_mod[cal % FN_CAP], a.fn_ret_ty_ln[cal % FN_CAP], a.fn_ret_ty_h[cal % FN_CAP])
         }
     }
@@ -564,7 +566,7 @@ fn expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], 
             bsi = var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[ci], a.ex_name_h[ci])
         } else {
             if k == EX_CALL {
-                let callee: U32 = 255
+                let callee: U32 = FN_NONE
                 if a.ex_op[ci] == 2 {
                     let tm = find_mod(a, a.ex_rhs[ci], a.ex_val[ci])
                     if tm != 255 {
@@ -632,14 +634,14 @@ fn expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], 
                         callee = resolve_fn(a, m, a.ex_name_ln[ci], a.ex_name_h[ci])
                     }
                 }
-                if callee != 255 && a.fn_ret_wrap[callee % FN_CAP] == WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
+                if callee != FN_NONE && a.fn_ret_wrap[callee % FN_CAP] == WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
                     bsi = resolve_struct(a, a.fn_mod[callee % FN_CAP], a.fn_ret_ty_ln[callee % FN_CAP], a.fn_ret_ty_h[callee % FN_CAP])
                 }
             } else {
                 if k == EX_TRY {
                     let ti: U32 = a.ex_lhs[ci] % EXPR_CAP
                     if ti < EXPR_CAP && a.ex_kind[ti] == EX_CALL {
-                        let callee: U32 = 255
+                        let callee: U32 = FN_NONE
                         if a.ex_op[ti] == 2 {
                             let tm = find_mod(a, a.ex_rhs[ti], a.ex_val[ti])
                             if tm != 255 {
@@ -648,7 +650,7 @@ fn expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], 
                         } else {
                             callee = resolve_fn(a, m, a.ex_name_ln[ti], a.ex_name_h[ti])
                         }
-                        if callee != 255 && a.fn_ret_wrap[callee % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
+                        if callee != FN_NONE && a.fn_ret_wrap[callee % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
                             bsi = resolve_struct(a, a.fn_mod[callee % FN_CAP], a.fn_ret_ty_ln[callee % FN_CAP], a.fn_ret_ty_h[callee % FN_CAP])
                         }
                     }
@@ -666,7 +668,7 @@ fn expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], 
                                         bsi = resolve_struct(a, m, a.ex_name_ln[ae0], a.ex_name_h[ae0])
                                     } else {
                                         if a.ex_kind[ae0] == EX_CALL {
-                                            let cal: U32 = 255
+                                            let cal: U32 = FN_NONE
                                             if a.ex_op[ae0] == 2 {
                                                 let tm = find_mod(a, a.ex_rhs[ae0], a.ex_val[ae0])
                                                 if tm != 255 {
@@ -675,7 +677,7 @@ fn expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], 
                                             } else {
                                                 cal = resolve_fn(a, m, a.ex_name_ln[ae0], a.ex_name_h[ae0])
                                             }
-                                            if cal != 255 && a.fn_ret_wrap[cal % FN_CAP] == WRAP_NONE && a.fn_ret_ty_ln[cal % FN_CAP] > 0 {
+                                            if cal != FN_NONE && a.fn_ret_wrap[cal % FN_CAP] == WRAP_NONE && a.fn_ret_ty_ln[cal % FN_CAP] > 0 {
                                                 bsi = resolve_struct(a, a.fn_mod[cal % FN_CAP], a.fn_ret_ty_ln[cal % FN_CAP], a.fn_ret_ty_h[cal % FN_CAP])
                                             }
                                         }
@@ -846,7 +848,7 @@ fn req_proves_bound(a: &AstBuf, fi: U32, rhs_id: U32, want_lt64: Bool) -> Bool {
                     } else {
                         if a.ex_kind[li] == EX_VAR {
                             let lci = resolve_const(a, cur_mod, a.ex_name_ln[li], a.ex_name_h[li])
-                            if lci != 255 {
+                            if lci != CONST_NONE {
                                 lhs_is_c = true
                                 lhs_c = a.cn_val[lci % CONST_CAP]
                             }
@@ -859,7 +861,7 @@ fn req_proves_bound(a: &AstBuf, fi: U32, rhs_id: U32, want_lt64: Bool) -> Bool {
                     } else {
                         if a.ex_kind[rii] == EX_VAR {
                             let rci = resolve_const(a, cur_mod, a.ex_name_ln[rii], a.ex_name_h[rii])
-                            if rci != 255 {
+                            if rci != CONST_NONE {
                                 rhs_is_c = true
                                 rhs_c = a.cn_val[rci % CONST_CAP]
                             }
@@ -956,7 +958,7 @@ fn expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vs
         return resolve_unqualified_variant_enum(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
     }
     if k == EX_CALL {
-        let callee: U32 = 255
+        let callee: U32 = FN_NONE
         if a.ex_op[ei] == 2 {
             let tm = find_mod(a, a.ex_rhs[ei], a.ex_val[ei])
             if tm != 255 {
@@ -1027,7 +1029,7 @@ fn expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vs
                 }
             } else {
                 callee = resolve_fn(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
-                if callee == 255 {
+                if callee == FN_NONE {
                     let uei = resolve_unqualified_variant_enum(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
                     if uei != 255 && a.en_is_tagged[uei % ENUM_CAP] {
                         return uei
@@ -1035,14 +1037,14 @@ fn expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vs
                 }
             }
         }
-        if callee != 255 && a.fn_ret_wrap[callee % FN_CAP] == WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
+        if callee != FN_NONE && a.fn_ret_wrap[callee % FN_CAP] == WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
             return resolve_enum(a, a.fn_mod[callee % FN_CAP], a.fn_ret_ty_ln[callee % FN_CAP], a.fn_ret_ty_h[callee % FN_CAP])
         }
     }
     if k == EX_TRY {
         let ti: U32 = a.ex_lhs[ei] % EXPR_CAP
         if ti < EXPR_CAP && a.ex_kind[ti] == EX_CALL {
-            let callee: U32 = 255
+            let callee: U32 = FN_NONE
             if a.ex_op[ti] == 2 {
                 let tm = find_mod(a, a.ex_rhs[ti], a.ex_val[ti])
                 if tm != 255 {
@@ -1051,7 +1053,7 @@ fn expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vs
             } else {
                 callee = resolve_fn(a, m, a.ex_name_ln[ti], a.ex_name_h[ti])
             }
-            if callee != 255 && a.fn_ret_wrap[callee % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
+            if callee != FN_NONE && a.fn_ret_wrap[callee % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
                 return resolve_enum(a, a.fn_mod[callee % FN_CAP], a.fn_ret_ty_ln[callee % FN_CAP], a.fn_ret_ty_h[callee % FN_CAP])
             }
         }
@@ -1111,7 +1113,7 @@ fn expr_wrap_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vw
         return var_wrap_ty(vln, vh, vwrap, vcnt, a.ex_name_ln[ei], a.ex_name_h[ei])
     }
     if k == EX_CALL {
-        let callee: U32 = 255
+        let callee: U32 = FN_NONE
         if a.ex_op[ei] == 2 {
             let tm = find_mod(a, a.ex_rhs[ei], a.ex_val[ei])
             if tm != 255 {
@@ -1120,7 +1122,7 @@ fn expr_wrap_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64], vw
         } else {
             callee = resolve_fn(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
         }
-        if callee != 255 {
+        if callee != FN_NONE {
             return a.fn_ret_wrap[callee % FN_CAP]
         }
         if a.ex_op[ei] == 0 {
@@ -1230,7 +1232,7 @@ fn expr_uses_secret(a: &AstBuf, m: U32, root: U32, vln: &[U32; 64], vh: &[U64; 6
                 continue
             }
             if a.ex_op[id] != 1 && a.ex_op[id] != 3 {
-                let cal: U32 = 255
+                let cal: U32 = FN_NONE
                 if a.ex_op[id] == 2 {
                     let tm = find_mod(a, a.ex_rhs[id], a.ex_val[id])
                     if tm != 255 {
@@ -1239,7 +1241,7 @@ fn expr_uses_secret(a: &AstBuf, m: U32, root: U32, vln: &[U32; 64], vh: &[U64; 6
                 } else {
                     cal = resolve_fn(a, m, a.ex_name_ln[id], a.ex_name_h[id])
                 }
-                if cal != 255 {
+                if cal != FN_NONE {
                     if a.fn_ret_wrap[cal % FN_CAP] == WRAP_SECRET {
                         return true
                     }
@@ -1334,7 +1336,7 @@ fn expr_is_float(a: &AstBuf, m: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64],
             continue
         }
         if k == EX_CALL {
-            let cal: U32 = 255
+            let cal: U32 = FN_NONE
             if a.ex_op[id] == 2 {
                 let tm = find_mod(a, a.ex_rhs[id], a.ex_val[id])
                 if tm != 255 {
@@ -1345,7 +1347,7 @@ fn expr_is_float(a: &AstBuf, m: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64],
                     cal = resolve_fn(a, m, a.ex_name_ln[id], a.ex_name_h[id])
                 }
             }
-            if cal != 255 && a.fn_ret_wrap[cal % FN_CAP] == WRAP_NONE {
+            if cal != FN_NONE && a.fn_ret_wrap[cal % FN_CAP] == WRAP_NONE {
                 let sc = scalar_ty_code(a.fn_ret_ty_ln[cal % FN_CAP], a.fn_ret_ty_h[cal % FN_CAP])
                 if sc == 8 || sc == 9 {
                     return true
@@ -1421,7 +1423,7 @@ fn check_contract_expr(a: &AstBuf, fi: U32, root: U32, is_ens: Bool, vln: &[U32;
             }
             if !matched_p {
                 let rci = resolve_const(a, cur_mod, a.ex_name_ln[ri0], a.ex_name_h[ri0])
-                if rci != 255 && a.cn_val[rci % CONST_CAP] > 1 {
+                if rci != CONST_NONE && a.cn_val[rci % CONST_CAP] > 1 {
                     return ERR_CONTRACT_INVALID
                 }
             }
@@ -1490,7 +1492,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
         }
         if k == EX_VAR {
             let is_bound = cur_bln > 0 && a.ex_name_ln[idx] == cur_bln && a.ex_name_h[idx] == cur_bh
-            if !is_bound && !var_defined(vln, vh, vcnt, a.ex_name_ln[idx], a.ex_name_h[idx]) && resolve_const(a, cur_mod, a.ex_name_ln[idx], a.ex_name_h[idx]) == 255 {
+            if !is_bound && !var_defined(vln, vh, vcnt, a.ex_name_ln[idx], a.ex_name_h[idx]) && resolve_const(a, cur_mod, a.ex_name_ln[idx], a.ex_name_h[idx]) == CONST_NONE {
                 let uei = resolve_unqualified_variant_enum(a, cur_mod, a.ex_name_ln[idx], a.ex_name_h[idx])
                 if uei == 255 {
                     return ERR_UNDEF_VAR
@@ -1877,7 +1879,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                             }
                         } else {
                             if flhs_k == EX_CALL {
-                                let fcal: U32 = 255
+                                let fcal: U32 = FN_NONE
                                 if a.ex_op[flhs] == 2 {
                                     let ftm = find_mod(a, a.ex_rhs[flhs], a.ex_val[flhs])
                                     if ftm != 255 {
@@ -1888,7 +1890,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                                         fcal = resolve_fn(a, cur_mod, a.ex_name_ln[flhs], a.ex_name_h[flhs])
                                     }
                                 }
-                                if fcal != 255 && a.fn_ret_wrap[fcal % FN_CAP] == WRAP_NONE && scalar_ty_code(a.fn_ret_ty_ln[fcal % FN_CAP], a.fn_ret_ty_h[fcal % FN_CAP]) == 10 {
+                                if fcal != FN_NONE && a.fn_ret_wrap[fcal % FN_CAP] == WRAP_NONE && scalar_ty_code(a.fn_ret_ty_ln[fcal % FN_CAP], a.fn_ret_ty_h[fcal % FN_CAP]) == 10 {
                                     is_slice_len = true
                                 }
                             }
@@ -1959,7 +1961,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                     let is_nz_const = a.ex_kind[ri] == EX_INT && a.ex_val[ri] != 0
                     if !is_nz_const && a.ex_kind[ri] == EX_VAR {
                         let rci = resolve_const(a, cur_mod, a.ex_name_ln[ri], a.ex_name_h[ri])
-                        if rci != 255 && a.cn_val[rci % CONST_CAP] != 0 {
+                        if rci != CONST_NONE && a.cn_val[rci % CONST_CAP] != 0 {
                             is_nz_const = true
                         }
                     }
@@ -1973,7 +1975,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                     let is_lt64_const = a.ex_kind[ri] == EX_INT && a.ex_val[ri] < 64
                     if !is_lt64_const && a.ex_kind[ri] == EX_VAR {
                         let rci = resolve_const(a, cur_mod, a.ex_name_ln[ri], a.ex_name_h[ri])
-                        if rci != 255 && a.cn_val[rci % CONST_CAP] < 64 {
+                        if rci != CONST_NONE && a.cn_val[rci % CONST_CAP] < 64 {
                             is_lt64_const = true
                         }
                     }
@@ -2073,7 +2075,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                 }
                 continue
             }
-            let callee: U32 = 255
+            let callee: U32 = FN_NONE
             if a.ex_op[idx % EXPR_CAP] == 3 {
                 let ac3 = a.ex_argc[idx % EXPR_CAP]
                 let ca3 = a.ex_lhs[idx % EXPR_CAP]
@@ -2096,7 +2098,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                         }
                         mfi += 1
                     }
-                    if callee == 255 {
+                    if callee == FN_NONE {
                         return ERR_UNDEF_FN
                     }
                 } else {
@@ -2172,7 +2174,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                             mfi += 1
                         }
                     }
-                    if callee == 255 {
+                    if callee == FN_NONE {
                         return ERR_UNDEF_FN
                     }
                 }
@@ -2206,7 +2208,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                         return ERR_MOD_UNRESOLVED
                     }
                     callee = find_fn_in_mod(a, tm, a.ex_name_ln[idx], a.ex_name_h[idx])
-                    if callee == 255 {
+                    if callee == FN_NONE {
                         return ERR_UNDEF_FN
                     }
                     if tm != cur_mod && !a.fn_is_pub[callee % FN_CAP] {
@@ -2214,7 +2216,7 @@ fn check_expr(a: &mut AstBuf, fi: U32, root: U32, vln: &[U32; 64], vh: &[U64; 64
                     }
                 } else {
                     callee = resolve_fn(a, cur_mod, a.ex_name_ln[idx], a.ex_name_h[idx])
-                    if callee == 255 {
+                    if callee == FN_NONE {
                         let uei = resolve_unqualified_variant_enum(a, cur_mod, a.ex_name_ln[idx], a.ex_name_h[idx])
                         if uei != 255 && a.en_is_tagged[uei % ENUM_CAP] {
                             let vi = find_enum_variant(a, uei, a.ex_name_ln[idx], a.ex_name_h[idx])
@@ -2944,7 +2946,7 @@ fn call_kind(a: &AstBuf, m: U32, ei: U32) -> U32 {
         }
     }
     let cal = emit_callee_idx(a, m, id)
-    if cal != 255 {
+    if cal != FN_NONE {
         return 65536 + cal
     }
     let ei2 = if op == 0 {
@@ -3425,9 +3427,9 @@ fn int_find(vln: &[U32; 64], vh: &[U64; 64], vcnt: U32, ln: U32, h: U64) -> U32 
 
 fn int_eval(a: &AstBuf, fi: U32, root: U32, tgt: U32, vln: &[U32; 64], vh: &[U64; 64], vd: &[U32; 64], vf: &[U32; 64], vlo: &[U64; 64], vhi: &[U64; 64], vcnt: U32) -> IVal {
     let m = a.fn_mod[fi % FN_CAP]
-    let wk: [U32; 512] = [1; 512]
-    let wn: [U32; 512] = [0; 512]
-    let wt: [U32; 512] = [0; 512]
+    let wk: [U32; 2048] = [1; 2048]
+    let wn: [U32; 2048] = [0; 2048]
+    let wt: [U32; 2048] = [0; 2048]
     let sd: [U32; 512] = [0; 512]
     let sf: [U32; 512] = [0; 512]
     let slo: [U64; 512] = [0; 512]
@@ -3441,9 +3443,9 @@ fn int_eval(a: &AstBuf, fi: U32, root: U32, tgt: U32, vln: &[U32; 64], vh: &[U64
     wt[0] = tgt
     while sp > 0 {
         sp -= 1
-        let step = wk[sp & 511]
-        let ei: U32 = wn[sp & 511] % EXPR_CAP
-        let t = wt[sp & 511]
+        let step = wk[sp & 2047]
+        let ei: U32 = wn[sp & 2047] % EXPR_CAP
+        let t = wt[sp & 2047]
         if step == 3 {
             mn[mc & 7] = ei
             md[mc & 7] = sd[vsp - 1 & 511]
@@ -3470,7 +3472,7 @@ fn int_eval(a: &AstBuf, fi: U32, root: U32, tgt: U32, vln: &[U32; 64], vh: &[U64
         }
         if step & 7 == 5 {
             let j = step >> 3
-            if sp + 3 > 512 {
+            if sp + 3 > 2048 {
                 return iv_err(ERR_PARSE_CAP)
             }
             if j < n {
@@ -3481,29 +3483,29 @@ fn int_eval(a: &AstBuf, fi: U32, root: U32, tgt: U32, vln: &[U32; 64], vh: &[U64
                 if kt == 0 && k == EX_ARR_LIT && j > 0 && vsp > 0 {
                     kt = sd[vsp - 1 & 511]
                 }
-                wk[sp & 511] = 5 + 8 * (j + 1)
+                wk[sp & 2047] = 5 + 8 * (j + 1)
                 sp += 1
                 if j >= keep {
-                    wk[sp & 511] = 4
+                    wk[sp & 2047] = 4
                     sp += 1
                 }
-                wk[sp & 511] = 1
-                wn[sp & 511] = int_kid(a, ei, j)
-                wt[sp & 511] = kt
+                wk[sp & 2047] = 1
+                wn[sp & 2047] = int_kid(a, ei, j)
+                wt[sp & 2047] = kt
                 sp += 1
             }
             continue
         }
         if step == 1 && n > 0 {
-            if sp + n + 2 > 512 {
+            if !wide && sp + n + 2 > 2048 || wide && sp + 2 > 2048 {
                 return iv_err(ERR_PARSE_CAP)
             }
-            wk[sp & 511] = 2
+            wk[sp & 2047] = 2
             sp += 1
             if wide {
-                wk[sp & 511] = 5
-                wn[sp & 511] = ei
-                wt[sp & 511] = t
+                wk[sp & 2047] = 5
+                wn[sp & 2047] = ei
+                wt[sp & 2047] = t
                 sp += 1
                 continue
             }
@@ -3511,13 +3513,13 @@ fn int_eval(a: &AstBuf, fi: U32, root: U32, tgt: U32, vln: &[U32; 64], vh: &[U64
             while j > 0 {
                 j -= 1
                 if j == 0 && k == EX_MATCH {
-                    wk[sp & 511] = 3
-                    wn[sp & 511] = a.ex_lhs[ei]
+                    wk[sp & 2047] = 3
+                    wn[sp & 2047] = a.ex_lhs[ei]
                     sp += 1
                 }
-                wk[sp & 511] = 1
-                wn[sp & 511] = int_kid(a, ei, j)
-                wt[sp & 511] = int_kid_ty(a, m, ei, j, t, rd)
+                wk[sp & 2047] = 1
+                wn[sp & 2047] = int_kid(a, ei, j)
+                wt[sp & 2047] = int_kid_ty(a, m, ei, j, t, rd)
                 sp += 1
             }
             continue
@@ -3571,7 +3573,7 @@ fn int_eval(a: &AstBuf, fi: U32, root: U32, tgt: U32, vln: &[U32; 64], vh: &[U64
                     r = iv(vd[at & 63], vf[at & 63], vlo[at & 63], vhi[at & 63])
                 } else {
                     let ci = resolve_const(a, m, ln, h)
-                    if ci != 255 {
+                    if ci != CONST_NONE {
                         r = iv_of(a.cn_ty[ci % CONST_CAP])
                     }
                 }
@@ -3853,7 +3855,7 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
         let hop: U32 = 0
         while hop < 4 {
             let tfi = find_fn_in_mod(a, cur_tm, cur_ln, cur_h)
-            if tfi != 255 {
+            if tfi != FN_NONE {
                 if !a.fn_is_pub[tfi] {
                     return ERR_MOD_PRIVATE
                 }
@@ -3861,7 +3863,7 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                 break
             }
             let tci = find_const_in_mod(a, cur_tm, cur_ln, cur_h)
-            if tci != 255 {
+            if tci != CONST_NONE {
                 if !a.cn_is_pub[tci] {
                     return ERR_MOD_PRIVATE
                 }
@@ -3949,7 +3951,7 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
         let ifmi: U32 = 0
         while ifmi < a.ifm_count && ifmi < IFM_CAP {
             if a.ifm_iface[ifmi] == if_ei {
-                let mfi: U32 = 255
+                let mfi: U32 = FN_NONE
                 let s_fi: U32 = 0
                 while s_fi < a.fn_count && s_fi < FN_CAP {
                     if a.fn_impl_if[s_fi] == if_ei && a.fn_impl_ty_ln[s_fi] == t_ln && a.fn_impl_ty_h[s_fi] == t_h && a.fn_name_ln[s_fi] == a.ifm_name_ln[ifmi] && a.fn_name_h[s_fi] == a.ifm_name_h[ifmi] {
@@ -3958,7 +3960,7 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                     }
                     s_fi += 1
                 }
-                if mfi == 255 {
+                if mfi == FN_NONE {
                     return ERR_IFACE_MISMATCH
                 }
                 if a.fn_p_cnt[mfi] != a.ifm_p_cnt[ifmi] {
@@ -4232,7 +4234,7 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                         let fk = a.ex_kind[fei]
                         if fk == EX_CALL {
                             let fop = a.ex_op[fei]
-                            let fcal: U32 = 255
+                            let fcal: U32 = FN_NONE
                             if fop == 0 {
                                 fcal = resolve_fn(a, cur_mod, a.ex_name_ln[fei], a.ex_name_h[fei])
                             } else {
@@ -4253,7 +4255,7 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                                     }
                                 }
                             }
-                            if fcal != 255 && a.fn_eff_mask[fcal % FN_CAP] != 0 {
+                            if fcal != FN_NONE && a.fn_eff_mask[fcal % FN_CAP] != 0 {
                                 return ERR_CONTRACT_INVALID
                             }
                             let fai: U32 = 0
@@ -4392,7 +4394,7 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                             let w_ei: U32 = w_cur % EXPR_CAP
                             let w_k = a.ex_kind[w_ei]
                             if w_k == EX_CALL {
-                                let w_cal: U32 = 255
+                                let w_cal: U32 = FN_NONE
                                 if a.ex_op[w_ei] == 2 {
                                     let w_tm = find_mod(a, a.ex_rhs[w_ei], a.ex_val[w_ei])
                                     if w_tm != 255 {
@@ -4401,7 +4403,7 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                                 } else {
                                     w_cal = resolve_fn(a, cur_mod, a.ex_name_ln[w_ei], a.ex_name_h[w_ei])
                                 }
-                                if w_cal != 255 && a.fn_ret_wrap[w_cal % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[w_cal % FN_CAP] > 0 {
+                                if w_cal != FN_NONE && a.fn_ret_wrap[w_cal % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[w_cal % FN_CAP] > 0 {
                                     sty = resolve_struct(a, a.fn_mod[w_cal % FN_CAP], a.fn_ret_ty_ln[w_cal % FN_CAP], a.fn_ret_ty_h[w_cal % FN_CAP])
                                 }
                             } else {
@@ -4511,7 +4513,7 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                             }
                         } else {
                             if rhs_k == EX_CALL && a.st_ty_ln[gs] == 0 {
-                                let lrc: U32 = 255
+                                let lrc: U32 = FN_NONE
                                 let lre: U32 = rhs_ex % EXPR_CAP
                                 if a.ex_op[lre] == 2 {
                                     let ltm = find_mod(a, a.ex_rhs[lre], a.ex_val[lre])
@@ -4523,7 +4525,7 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                                         lrc = resolve_fn(a, cur_mod, a.ex_name_ln[lre], a.ex_name_h[lre])
                                     }
                                 }
-                                if lrc != 255 && a.fn_ret_wrap[lrc % FN_CAP] == WRAP_NONE {
+                                if lrc != FN_NONE && a.fn_ret_wrap[lrc % FN_CAP] == WRAP_NONE {
                                     if scalar_ty_code(a.fn_ret_ty_ln[lrc % FN_CAP], a.fn_ret_ty_h[lrc % FN_CAP]) == 10 {
                                         is_sl = true
                                     }
@@ -4860,7 +4862,7 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
             } else {
                 if wk == EX_CALL {
                     if a.ex_op[wx] != 1 && a.ex_op[wx] != 3 {
-                        let cal: U32 = 255
+                        let cal: U32 = FN_NONE
                         if a.ex_op[wx] == 2 {
                             let tm = find_mod(a, a.ex_rhs[wx], a.ex_val[wx])
                             if tm != 255 {
@@ -4869,7 +4871,7 @@ pub fn check_module(a: &mut AstBuf) -> U32 ! {} {
                         } else {
                             cal = resolve_fn(a, gm, a.ex_name_ln[wx], a.ex_name_h[wx])
                         }
-                        if cal != 255 && a.fn_gen_ord[cal % FN_CAP] != 0 {
+                        if cal != FN_NONE && a.fn_gen_ord[cal % FN_CAP] != 0 {
                             let tci: U32 = 255
                             let tlim3: U32 = a.tc_count
                             if tlim3 > TC_CAP {

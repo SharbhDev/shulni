@@ -315,6 +315,8 @@ pub const MATCH_ARM_CAP: U32 = 32
 
 pub const CONST_CAP: U32 = 32
 
+pub const CONST_NONE: U32 = 65535
+
 pub const STRUCT_CAP: U32 = 8
 
 pub const FIELD_CAP: U32 = 32
@@ -322,6 +324,8 @@ pub const FIELD_CAP: U32 = 32
 pub const INIT_CAP: U32 = 64
 
 pub const FN_CAP: U32 = 32
+
+pub const FN_NONE: U32 = 65535
 
 pub const PARAM_CAP: U32 = 64
 

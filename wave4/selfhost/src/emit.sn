@@ -26,6 +26,7 @@ use lex::scalar_ty_code
 use parse::AstBuf
 use parse::CALL_ARG_CAP
 use parse::CONST_CAP
+use parse::CONST_NONE
 use parse::ENUM_CAP
 use parse::EXPR_CAP
 use parse::EX_ARR_LIT
@@ -48,6 +49,7 @@ use parse::EX_VAR
 use parse::EX_WRAP
 use parse::FIELD_CAP
 use parse::FN_CAP
+use parse::FN_NONE
 use parse::GEN_CONST_SENTINEL
 use parse::GEN_FN_CAP
 use parse::GEN_STRUCT_CAP
@@ -256,7 +258,7 @@ pub fn emit_callee_idx(a: &AstBuf, m: U32, ei: U32) -> U32 ! {} {
     if a.ex_op[id] == 2 {
         let tm = emit_find_mod(a, a.ex_rhs[id], a.ex_val[id])
         if tm == 255 {
-            return 255
+            return FN_NONE
         }
         return emit_find_fn_in_mod(a, tm, a.ex_name_ln[id], a.ex_name_h[id])
     }
@@ -478,7 +480,7 @@ fn emit_expr_wrap_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64
     }
     if k == EX_CALL {
         let callee: U32 = emit_callee_idx(a, m, ei)
-        if callee != 255 {
+        if callee != FN_NONE {
             return a.fn_ret_wrap[callee % FN_CAP]
         }
         if a.ex_op[ei] == 0 {
@@ -760,7 +762,7 @@ fn emit_find_fn_in_mod(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
         }
         i += 1
     }
-    255
+    FN_NONE
 }
 
 fn find_fn_idx(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
@@ -770,7 +772,7 @@ fn find_fn_idx(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
     let hop: U32 = 0
     while hop < 4 {
         let direct = emit_find_fn_in_mod(a, cur_m, cur_ln, cur_h)
-        if direct != 255 {
+        if direct != FN_NONE {
             return direct
         }
         let ki: U32 = emit_find_reexport(a, cur_m, cur_ln, cur_h, hop)
@@ -786,7 +788,7 @@ fn find_fn_idx(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
         cur_h = a.imp_item_h[ki]
         hop += 1
     }
-    255
+    FN_NONE
 }
 
 fn emit_find_const_in_mod(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
@@ -801,7 +803,7 @@ fn emit_find_const_in_mod(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
         }
         i += 1
     }
-    255
+    CONST_NONE
 }
 
 fn emit_resolve_const(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
@@ -811,7 +813,7 @@ fn emit_resolve_const(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
     let hop: U32 = 0
     while hop < 4 {
         let direct = emit_find_const_in_mod(a, cur_m, cur_ln, cur_h)
-        if direct != 255 {
+        if direct != CONST_NONE {
             return direct
         }
         let ki: U32 = emit_find_reexport(a, cur_m, cur_ln, cur_h, hop)
@@ -827,7 +829,7 @@ fn emit_resolve_const(a: &AstBuf, m: U32, ln: U32, h: U64) -> U32 {
         cur_h = a.imp_item_h[ki]
         hop += 1
     }
-    255
+    CONST_NONE
 }
 
 fn fn_var_is_arr(a: &AstBuf, fi: U32, ln: U32, h: U64) -> Bool {
@@ -963,7 +965,7 @@ fn emit_expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 
             bsi = emit_var_struct_ty(vln, vh, vsty, vcnt, a.ex_name_ln[ci], a.ex_name_h[ci])
         } else {
             if k == EX_CALL {
-                let callee: U32 = 255
+                let callee: U32 = FN_NONE
                 if a.ex_op[ci] == 2 {
                     let tm = emit_find_mod(a, a.ex_rhs[ci], a.ex_val[ci])
                     if tm != 255 {
@@ -1031,7 +1033,7 @@ fn emit_expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 
                         callee = find_fn_idx(a, m, a.ex_name_ln[ci], a.ex_name_h[ci])
                     }
                 }
-                if callee != 255 && a.fn_ret_wrap[callee % FN_CAP] == WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
+                if callee != FN_NONE && a.fn_ret_wrap[callee % FN_CAP] == WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
                     bsi = emit_fn_ret_struct(a, callee)
                 }
             } else {
@@ -1039,7 +1041,7 @@ fn emit_expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 
                     let ti: U32 = a.ex_lhs[ci] % EXPR_CAP
                     if ti < EXPR_CAP && a.ex_kind[ti] == EX_CALL {
                         let callee: U32 = emit_callee_idx(a, m, ti)
-                        if callee != 255 && a.fn_ret_wrap[callee % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
+                        if callee != FN_NONE && a.fn_ret_wrap[callee % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
                             bsi = emit_fn_ret_struct(a, callee)
                         }
                     }
@@ -1058,7 +1060,7 @@ fn emit_expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 
                                         } else {
                                             if a.ex_kind[sc] == EX_CALL {
                                                 let cal: U32 = emit_callee_idx(a, m, sc)
-                                                if cal != 255 && a.fn_ret_wrap[cal % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[cal % FN_CAP] > 0 {
+                                                if cal != FN_NONE && a.fn_ret_wrap[cal % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[cal % FN_CAP] > 0 {
                                                     bsi = emit_fn_ret_struct(a, cal)
                                                 }
                                             }
@@ -1070,7 +1072,7 @@ fn emit_expr_struct_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 
                                     } else {
                                         if a.ex_kind[ae0] == EX_CALL {
                                             let cal: U32 = emit_callee_idx(a, m, ae0)
-                                            if cal != 255 && a.fn_ret_wrap[cal % FN_CAP] == WRAP_NONE && a.fn_ret_ty_ln[cal % FN_CAP] > 0 {
+                                            if cal != FN_NONE && a.fn_ret_wrap[cal % FN_CAP] == WRAP_NONE && a.fn_ret_ty_ln[cal % FN_CAP] > 0 {
                                                 bsi = emit_fn_ret_struct(a, cal)
                                             }
                                         }
@@ -1288,7 +1290,7 @@ fn emit_expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64
         return emit_find_unqualified_variant_enum(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
     }
     if k == EX_CALL {
-        let callee: U32 = 255
+        let callee: U32 = FN_NONE
         if a.ex_op[ei] == 2 {
             let tm = emit_find_mod(a, a.ex_rhs[ei], a.ex_val[ei])
             if tm != 255 {
@@ -1359,7 +1361,7 @@ fn emit_expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64
                 }
             } else {
                 callee = find_fn_idx(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
-                if callee == 255 {
+                if callee == FN_NONE {
                     let uei = emit_find_unqualified_variant_enum(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
                     if uei != 255 && a.en_is_tagged[uei % ENUM_CAP] {
                         return uei
@@ -1367,7 +1369,7 @@ fn emit_expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64
                 }
             }
         }
-        if callee != 255 && a.fn_ret_wrap[callee % FN_CAP] == WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
+        if callee != FN_NONE && a.fn_ret_wrap[callee % FN_CAP] == WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
             return emit_fn_ret_enum(a, callee)
         }
     }
@@ -1375,7 +1377,7 @@ fn emit_expr_enum_ty(a: &AstBuf, m: U32, ex: U32, vln: &[U32; 64], vh: &[U64; 64
         let ti: U32 = a.ex_lhs[ei] % EXPR_CAP
         if ti < EXPR_CAP && a.ex_kind[ti] == EX_CALL {
             let callee: U32 = emit_callee_idx(a, m, ti)
-            if callee != 255 && a.fn_ret_wrap[callee % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
+            if callee != FN_NONE && a.fn_ret_wrap[callee % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
                 return emit_fn_ret_enum(a, callee)
             }
         }
@@ -1395,7 +1397,7 @@ fn emit_expr_num_kind(a: &AstBuf, m: U32, root: U32, lvln: &[U32; 64], lvh: &[U6
         let k = a.ex_kind[ei]
         if k == EX_VAR {
             let rci = emit_resolve_const(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
-            if rci != 255 {
+            if rci != CONST_NONE {
                 if a.cn_signed[rci] != 0 {
                     saw_signed = true
                 }
@@ -1439,7 +1441,7 @@ fn emit_expr_num_kind(a: &AstBuf, m: U32, root: U32, lvln: &[U32; 64], lvh: &[U6
             continue
         }
         if k == EX_CALL {
-            let cal: U32 = 255
+            let cal: U32 = FN_NONE
             if a.ex_op[ei] == 2 {
                 let tm = emit_find_mod(a, a.ex_rhs[ei], a.ex_val[ei])
                 if tm != 255 {
@@ -1450,7 +1452,7 @@ fn emit_expr_num_kind(a: &AstBuf, m: U32, root: U32, lvln: &[U32; 64], lvh: &[U6
                     cal = find_fn_idx(a, m, a.ex_name_ln[ei], a.ex_name_h[ei])
                 }
             }
-            if cal != 255 && a.fn_ret_wrap[cal % FN_CAP] == WRAP_NONE {
+            if cal != FN_NONE && a.fn_ret_wrap[cal % FN_CAP] == WRAP_NONE {
                 let rsc = scalar_ty_code(a.fn_ret_ty_ln[cal % FN_CAP], a.fn_ret_ty_h[cal % FN_CAP])
                 if rsc == 8 || rsc == 9 {
                     return 2
@@ -1666,7 +1668,7 @@ fn emit_err_ity(s: &SrcBuf, a: &AstBuf, m: U32, scrut: U32, lvln: &[U32; 64], lv
     }
     if a.ex_kind[ei] == EX_CALL {
         let cal: U32 = emit_callee_idx(a, m, ei)
-        if cal != 255 {
+        if cal != FN_NONE {
             return src_ity_after(s, a.fn_ret_ty_st[cal % FN_CAP] + a.fn_ret_ty_ln[cal % FN_CAP], 44)
         }
     }
@@ -1676,7 +1678,7 @@ fn emit_err_ity(s: &SrcBuf, a: &AstBuf, m: U32, scrut: U32, lvln: &[U32; 64], lv
 fn emit_call_ity(a: &AstBuf, fi: U32, cur_gfi: U32, ei: U32, lvln: &[U32; 64], lvh: &[U64; 64], lvsty: &[U32; 64], lvety: &[U32; 64], lvcnt: U32) -> U32 {
     let m: U32 = a.fn_mod[fi % FN_CAP]
     let id: U32 = ei % EXPR_CAP
-    let cal: U32 = 255
+    let cal: U32 = FN_NONE
     if a.ex_op[id] == 0 || a.ex_op[id] == 2 {
         cal = emit_callee_idx(a, m, id)
     }
@@ -1717,7 +1719,7 @@ fn emit_call_ity(a: &AstBuf, fi: U32, cur_gfi: U32, ei: U32, lvln: &[U32; 64], l
             fk += 1
         }
     }
-    if cal == 255 {
+    if cal == FN_NONE {
         return 0
     }
     let ci: U32 = cal % FN_CAP
@@ -1811,7 +1813,7 @@ fn emit_expr_ity(s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root: U32, lvln:
                 }
             } else {
                 let rci = emit_resolve_const(a, m, ln, h)
-                if rci != 255 {
+                if rci != CONST_NONE {
                     leaf = src_ity_after(s, a.cn_name_st[rci] + a.cn_name_ln[rci], 58)
                 } else {
                     if cur_gfi == 255 || a.fn_cp_ln[fii] != ln || a.fn_cp_h[fii] != h {
@@ -1849,7 +1851,7 @@ fn emit_expr_ity(s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root: U32, lvln:
                     let sc: U32 = bsc % 65536 % EXPR_CAP
                     if a.ex_kind[sc] == EX_CALL && a.ex_op[sc] != 3 {
                         let cal: U32 = emit_callee_idx(a, m, sc)
-                        if cal != 255 {
+                        if cal != FN_NONE {
                             fsi = emit_fn_ret_struct(a, cal)
                         }
                     } else {
@@ -2223,7 +2225,7 @@ fn emit_idx_in_bounds(a: &AstBuf, m: U32, idx: U32, arr_len: U32, lvln: &[U32; 6
     }
     if k == EX_VAR {
         let rci = emit_resolve_const(a, m, a.ex_name_ln[ii], a.ex_name_h[ii])
-        if rci != 255 && a.cn_signed[rci] == 0 {
+        if rci != CONST_NONE && a.cn_signed[rci] == 0 {
             return a.cn_val[rci] < arr_len
         }
         return false
@@ -2243,7 +2245,7 @@ fn emit_idx_in_bounds(a: &AstBuf, m: U32, idx: U32, arr_len: U32, lvln: &[U32; 6
                 }
                 if a.ex_kind[ri] == EX_VAR {
                     let rci = emit_resolve_const(a, m, a.ex_name_ln[ri], a.ex_name_h[ri])
-                    if rci != 255 && a.cn_signed[rci] == 0 && a.cn_val[rci] > 0 && a.cn_val[rci] <= arr_len {
+                    if rci != CONST_NONE && a.cn_signed[rci] == 0 && a.cn_val[rci] > 0 && a.cn_val[rci] <= arr_len {
                         return true
                     }
                 }
@@ -4267,13 +4269,13 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                     }
                     continue
                 }
-                let callee: U32 = 255
+                let callee: U32 = FN_NONE
                 let ctor_ei: U32 = 255
                 if a.ex_op[val % EXPR_CAP] == 3 {
                     let ca_st_m = a.ex_lhs[val % EXPR_CAP]
                     let recv_m = a.ca_expr[ca_st_m % CALL_ARG_CAP]
                     let m_mod = a.fn_mod[fi]
-                    let m_callee: U32 = 255
+                    let m_callee: U32 = FN_NONE
                     let m_iface: U32 = 255
                     let r_si = emit_expr_struct_ty(a, m_mod, recv_m, lvln, lvh, lvsty, lvety, lvcnt)
                     if r_si != 255 {
@@ -4302,7 +4304,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                             }
                         }
                     }
-                    if m_callee != 255 {
+                    if m_callee != FN_NONE {
                         let if_ei_m: U32 = a.fn_impl_if[m_callee] % ENUM_CAP
                         put_bytes_u64(o, 6254195, 3)
                         put_enum_qual(o, s, a, if_ei_m)
@@ -4380,7 +4382,7 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                     }
                 } else {
                     callee = find_fn_idx(a, a.fn_mod[fi], a.ex_name_ln[val], a.ex_name_h[val])
-                    if callee == 255 {
+                    if callee == FN_NONE {
                         let uei = emit_find_unqualified_variant_enum(a, a.fn_mod[fi], a.ex_name_ln[val], a.ex_name_h[val])
                         if uei != 255 && a.en_is_tagged[uei % ENUM_CAP] {
                             ctor_ei = uei
@@ -4410,11 +4412,11 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                     }
                     continue
                 }
-                if callee != 255 && a.fn_is_extern[callee] {
+                if callee != FN_NONE && a.fn_is_extern[callee] {
                     put_slice(o, s, a.fn_name_st[callee], a.fn_name_ln[callee])
                 } else {
                     put_bytes_u64(o, 6254195, 3)
-                    if callee != 255 {
+                    if callee != FN_NONE {
                         put_mod_prefix(o, s, a, a.fn_mod[callee])
                         put_slice(o, s, a.fn_name_st[callee], a.fn_name_ln[callee])
                         if a.fn_gen_ord[callee % FN_CAP] != 0 {
@@ -4702,17 +4704,17 @@ fn put_expr(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, fi: U32, cur_gfi: U32, root:
                 continue
             }
             let rci = emit_resolve_const(a, a.fn_mod[fi], a.ex_name_ln[val], a.ex_name_h[val])
-            if rci != 255 && a.cn_mod[rci] > 0 {
+            if rci != CONST_NONE && a.cn_mod[rci] > 0 {
                 put_bytes_u64(o, 1599623763, 4)
                 put_mod_prefix(o, s, a, a.cn_mod[rci])
                 put_slice(o, s, a.cn_name_st[rci], a.cn_name_ln[rci])
                 continue
             }
-            if rci != 255 {
+            if rci != CONST_NONE {
                 put_slice(o, s, a.cn_name_st[rci], a.cn_name_ln[rci])
                 continue
             }
-            if rci == 255 && !fn_has_var(a, fi, a.ex_name_ln[val], a.ex_name_h[val]) {
+            if rci == CONST_NONE && !fn_has_var(a, fi, a.ex_name_ln[val], a.ex_name_h[val]) {
                 let uei = emit_find_unqualified_variant_enum(a, a.fn_mod[fi], a.ex_name_ln[val], a.ex_name_h[val])
                 if uei != 255 {
                     if a.en_is_tagged[uei % ENUM_CAP] {
@@ -4886,7 +4888,7 @@ fn call_ret_wrap_struct_idx(a: &AstBuf, cur_mod: U32, ex: U32) -> U32 {
     if a.ex_kind[ei] != EX_CALL {
         return 255
     }
-    let callee: U32 = 255
+    let callee: U32 = FN_NONE
     if a.ex_op[ei] == 2 {
         let tm = emit_find_mod(a, a.ex_rhs[ei], a.ex_val[ei])
         if tm != 255 {
@@ -4895,7 +4897,7 @@ fn call_ret_wrap_struct_idx(a: &AstBuf, cur_mod: U32, ex: U32) -> U32 {
     } else {
         callee = find_fn_idx(a, cur_mod, a.ex_name_ln[ei], a.ex_name_h[ei])
     }
-    if callee != 255 && a.fn_ret_wrap[callee % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
+    if callee != FN_NONE && a.fn_ret_wrap[callee % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[callee % FN_CAP] > 0 {
         return emit_fn_ret_struct(a, callee)
     }
     255
@@ -5474,7 +5476,7 @@ fn expr_has_yield(a: &AstBuf, cur_mod: U32, root: U32) -> Bool {
             let op = a.ex_op[ei]
             if op == 0 {
                 let cal = find_fn_idx(a, cur_mod, a.ex_name_ln[ei], a.ex_name_h[ei])
-                if cal != 255 && a.fn_eff_mask[cal % FN_CAP] & 202 != 0 {
+                if cal != FN_NONE && a.fn_eff_mask[cal % FN_CAP] & 202 != 0 {
                     return true
                 }
             } else {
@@ -5482,7 +5484,7 @@ fn expr_has_yield(a: &AstBuf, cur_mod: U32, root: U32) -> Bool {
                     let tm = emit_find_mod(a, a.ex_rhs[ei], a.ex_val[ei])
                     if tm != 255 {
                         let cal = emit_find_fn_in_mod(a, tm, a.ex_name_ln[ei], a.ex_name_h[ei])
-                        if cal != 255 && a.fn_eff_mask[cal % FN_CAP] & 202 != 0 {
+                        if cal != FN_NONE && a.fn_eff_mask[cal % FN_CAP] & 202 != 0 {
                             return true
                         }
                     }
@@ -5697,7 +5699,7 @@ fn put_yield_frame_decl(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, bi: U32, cur_gfi
                                             put_scalar_ty(o, 3, 1439673)
                                         } else {
                                             if lt_ln == 0 && a.ex_kind[le_i] == EX_CALL {
-                                                let lcal: U32 = 255
+                                                let lcal: U32 = FN_NONE
                                                 if a.ex_op[le_i] == 2 {
                                                     let ltm = emit_find_mod(a, a.ex_rhs[le_i], a.ex_val[le_i])
                                                     if ltm != 255 {
@@ -5708,7 +5710,7 @@ fn put_yield_frame_decl(o: &mut OutBuf, s: &SrcBuf, a: &AstBuf, bi: U32, cur_gfi
                                                         lcal = find_fn_idx(a, a.fn_mod[fii], a.ex_name_ln[le_i], a.ex_name_h[le_i])
                                                     }
                                                 }
-                                                if lcal != 255 && a.fn_ret_wrap[lcal % FN_CAP] == WRAP_NONE && scalar_ty_code(a.fn_ret_ty_ln[lcal % FN_CAP], a.fn_ret_ty_h[lcal % FN_CAP]) >= 8 {
+                                                if lcal != FN_NONE && a.fn_ret_wrap[lcal % FN_CAP] == WRAP_NONE && scalar_ty_code(a.fn_ret_ty_ln[lcal % FN_CAP], a.fn_ret_ty_h[lcal % FN_CAP]) >= 8 {
                                                     lt_ln = a.fn_ret_ty_ln[lcal % FN_CAP]
                                                     lt_h = a.fn_ret_ty_h[lcal % FN_CAP]
                                                 }
@@ -6176,7 +6178,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                                 let w_ei: U32 = w_cur % EXPR_CAP
                                 let w_k = a.ex_kind[w_ei]
                                 if w_k == EX_CALL {
-                                    let w_cal: U32 = 255
+                                    let w_cal: U32 = FN_NONE
                                     if a.ex_op[w_ei] == 2 {
                                         let w_tm = emit_find_mod(a, a.ex_rhs[w_ei], a.ex_val[w_ei])
                                         if w_tm != 255 {
@@ -6185,7 +6187,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                                     } else {
                                         w_cal = find_fn_idx(a, a.fn_mod[bi], a.ex_name_ln[w_ei], a.ex_name_h[w_ei])
                                     }
-                                    if w_cal != 255 && a.fn_ret_wrap[w_cal % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[w_cal % FN_CAP] > 0 {
+                                    if w_cal != FN_NONE && a.fn_ret_wrap[w_cal % FN_CAP] != WRAP_NONE && a.fn_ret_ty_ln[w_cal % FN_CAP] > 0 {
                                         sty = emit_fn_ret_struct(a, w_cal)
                                     }
                                 } else {
@@ -6427,7 +6429,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                                                     put_bytes_u64(o, 544497509, 4)
                                                 } else {
                                                     if a.ex_kind[le_i] == EX_CALL {
-                                                        let lcal: U32 = 255
+                                                        let lcal: U32 = FN_NONE
                                                         if a.ex_op[le_i] == 2 {
                                                             let ltm = emit_find_mod(a, a.ex_rhs[le_i], a.ex_val[le_i])
                                                             if ltm != 255 {
@@ -6438,7 +6440,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                                                                 lcal = find_fn_idx(a, a.fn_mod[bi], a.ex_name_ln[le_i], a.ex_name_h[le_i])
                                                             }
                                                         }
-                                                        if lcal != 255 && a.fn_ret_wrap[lcal % FN_CAP] == WRAP_NONE && scalar_ty_code(a.fn_ret_ty_ln[lcal % FN_CAP], a.fn_ret_ty_h[lcal % FN_CAP]) >= 8 {
+                                                        if lcal != FN_NONE && a.fn_ret_wrap[lcal % FN_CAP] == WRAP_NONE && scalar_ty_code(a.fn_ret_ty_ln[lcal % FN_CAP], a.fn_ret_ty_h[lcal % FN_CAP]) >= 8 {
                                                             lt_ln = a.fn_ret_ty_ln[lcal % FN_CAP]
                                                             lt_h = a.fn_ret_ty_h[lcal % FN_CAP]
                                                         }
@@ -6614,7 +6616,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                     let is_unit_call = false
                     let ce_id = a.st_expr[gs]
                     if a.ex_kind[ce_id] == EX_CALL {
-                        let cfi: U32 = 255
+                        let cfi: U32 = FN_NONE
                         if a.ex_op[ce_id] == 2 {
                             let c_tm = emit_find_mod(a, a.ex_rhs[ce_id], a.ex_val[ce_id])
                             if c_tm != 255 {
@@ -6623,7 +6625,7 @@ pub fn emit_c11_buf(s: &SrcBuf, a: &AstBuf, o: &mut OutBuf) -> U32 ! {} {
                         } else {
                             cfi = find_fn_idx(a, a.fn_mod[bi], a.ex_name_ln[ce_id], a.ex_name_h[ce_id])
                         }
-                        if cfi != 255 && a.fn_ret_is_unit[cfi] {
+                        if cfi != FN_NONE && a.fn_ret_is_unit[cfi] {
                             is_unit_call = true
                         }
                     }

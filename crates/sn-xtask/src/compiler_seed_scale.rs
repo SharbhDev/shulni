@@ -522,18 +522,10 @@ pub fn scale_wave4_selfhost_to_host(
         "out_new",
     )?;
 
-    let mut host_check = check_src.to_owned();
-    replace_exact_once(
-        &mut host_check,
-        "if sp + n + 2 > 512 {",
-        "if (!wide && sp + n + 2 > 512) || (wide && sp + 2 > 512) {",
-        "check_wide_stack_guard",
-    )?;
-
     Ok(HostScaledSources {
         lex: host_lex,
         parse: host_parse,
-        check: host_check,
+        check: check_src.to_owned(),
         emit: host_emit,
     })
 }
@@ -656,11 +648,7 @@ mod tests {
                 .contains("let arr_elems: [U32; 4096] = [0; 4096]")
         );
         assert!(scaled.emit.contains("pub const OUT_CAP: U32 = 3145728"));
-        assert!(
-            scaled
-                .check
-                .contains("if (!wide && sp + n + 2 > 512) || (wide && sp + 2 > 512) {")
-        );
+        assert_eq!(scaled.check, check);
         let lpce = bundle_host_lpce_sources(&scaled);
         for expected in ["mod lex {", "mod parse {", "mod check {", "mod emit {"] {
             assert!(lpce.contains(expected), "missing {expected}");
