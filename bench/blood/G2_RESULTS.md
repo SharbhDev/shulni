@@ -731,10 +731,10 @@ Run 30 evaluated ONLY tuning tasks (`T-01`–`T-30`) and `edit-xyz` (`E-01`–`E
 
 ## 38. Run 31: Wildcard, `Handle`, `yield_io`, and Arity Repair Hints
 
-Run 31 measured commit `7657521d` on `llama-server 1.2.0` (`build 13368`) with `--grammar-sn` and `max_repair_turns = 1`.
+Run 31 measured commit `16707ba2` on `llama-server 1.2.0` (`build 13368`) with `--grammar-sn` and `max_repair_turns = 1`.
 The run evaluated only tuning tasks (`T-01`–`T-30`) and `edit-xyz` (`E-01`–`E-10`).
 It did not run held-out tasks (`H-01`–`H-10`).
-The remeasure used the rebased tree after origin closed silent narrowing-check escapes.
+The remeasure used the tree after origin added aggregate type-mismatch and narrowing checks.
 
 * The compiler hints cover `_` reads, `Handle` values, `yield_io` declarations, Bool-to-int repairs, `slab_acquire` arity, and `*` dereference.
 * Local Ollama has `qwen2.5-coder:14b` only. The `7B` model is absent, so this run leaves `7B` unmeasured.
@@ -743,22 +743,24 @@ The remeasure used the rebased tree after origin closed silent narrowing-check e
 
 | Model / Suite / Arm (`srx-sn`, `--grammar-sn`) | Trials | Verifier `pass@1` / `repair` | Compiler `pass@1` / `repair` | Combined `pass@1` (95% CI) | Combined `pass@repair` (95% CI) | `pqc_opacity` `pass@1` / `repair` | Total Tokens | Wall Time |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `14B` `tuning` `shulni_with_guide_pull` | `90` | `81.11%` / `81.11%` | `47.44%` / `65.38%` | `45.56%` `[30.00%, 61.11%]` | `61.11%` `[45.56%, 75.56%]` | **`93.33%` / `100.00%`** | `303,516` | `1,475.1 s` |
-| `14B` `edit-xyz` `shulni_with_guide_pull` | `30` | **`100.00%` / `100.00%`** | **`83.33%` / `93.33%`** | **`83.33%`** `[60.00%, 100.00%]` | **`93.33%`** `[80.00%, 100.00%]` | **`100.00%` / `100.00%`** | `71,009` | `213.0 s` |
-| `14B` `edit-xyz` `shulni_minimal` | `30` | `100.00%` / `100.00%` | `46.67%` / `53.33%` | `46.67%` `[20.00%, 76.67%]` | `53.33%` `[23.33%, 83.33%]` | `83.33%` / **`100.00%`** | `82,956` | `273.8 s` |
+| `14B` `tuning` `shulni_with_guide_pull` | `90` | `81.11%` / `81.11%` | `42.31%` / `56.41%` | `43.33%` `[27.78%, 58.89%]` | `54.44%` `[38.89%, 68.89%]` | **`93.33%` / `100.00%`** | `310,353` | `1,833.9 s` |
+| `14B` `edit-xyz` `shulni_with_guide_pull` | `30` | **`100.00%` / `100.00%`** | **`83.33%` / `90.00%`** | **`83.33%`** `[60.00%, 100.00%]` | **`90.00%`** `[76.67%, 100.00%]` | **`100.00%` / `100.00%`** | `71,009` | `214.6 s` |
+| `14B` `edit-xyz` `shulni_minimal` | `30` | `100.00%` / `100.00%` | `46.67%` / `53.33%` | `46.67%` `[20.00%, 76.67%]` | `53.33%` `[23.33%, 83.33%]` | `83.33%` / **`100.00%`** | `82,962` | `284.4 s` |
 | `7B` `tuning` `shulni_with_guide_pull` | `0` | unmeasured | unmeasured | unmeasured | unmeasured | unmeasured | n/a | n/a |
 
-* **`14B` `tuning`:** Combined `pass@repair` held **`61.11%`** (`55 / 90`) vs Run 30. Combined `pass@1` fell `46.67%` to **`45.56%`**. `compiler_pass_1` fell `48.72%` to **`47.44%`**. `compiler_pass_repair` held **`65.38%`**. `pqc_opacity` held **`93.33% / 100.00%`**. `T-30` fell to `0/3` at `pass@1` and held `1/3` at `pass@repair`.
-* `guide:base` tasks (`T-11`–`T-18`) scored `14 / 24` at `pass@repair`. `T-07`, `T-08`, `T-10`, `T-14`, `T-15`, and `T-26` stayed `0/3` at `pass@repair`.
-* **Run 31 exact diagnostic counts (`14B` `tuning`):** `16` `[IR_UNKNOWN_IDENT]` (`4` `requires`, `4` `_`, `2` `return`, `2` `SliceError::InvalidData`, `1` `ensures`, `1` `len` pattern, `1` `len`, `1` `TrapKind::InvalidHandle`), `7` `[MOD_NOT_FOUND]` (`2` `Handle::invalid`, `2` `E::InvalidOperation`, `1` `U32::from_zeroed_const`, `1` `Fixed::Passing`, `1` `Fix::Add`), `4` `[IR_CALL_ARITY]` (`3` `slab_acquire`, `1` `arena_write_byte`), `3` `[SN_MEM_02]`, `2` `[SYN_EXPR]`, `2` `[SYN_EXPECTED]`, `2` `[IR_UNKNOWN_FN]` (`1` `returnOk`, `1` `reactor_complete_io`), `2` `[IR_INT_NARROW]`, `2` `[MOD_UNRESOLVED]` (`1` `wrap_add_u32_wrap_u`, `1` `try_u32`), `1` `[SN_CONTRACT_FALLBACK_TYPE]`, `1` `[LEX_INT_RANGE]`, `1` `[IR_BOOL_TO_INT]`, `1` `[GEN_UNRESOLVED_TYPE]`, `0` `[SN_INV_01]`, `0` `[SN_MEM_01]`.
-* **`14B` `edit-xyz`:** `shulni_with_guide_pull` held **`93.33%`**. `E-03` held `3/3` at `pass@1`. `E-08` stayed `0/3` at `pass@1` and held `1/3` at `pass@repair`. `E-10` held `1/3` at `pass@1` and held `3/3` at `pass@repair`. `shulni_minimal` fell `56.67%` to **`53.33%`**.
+* **`14B` `tuning`:** Combined `pass@repair` fell `61.11%` to **`54.44%`** (`49 / 90`) vs Run 30. Combined `pass@1` fell `46.67%` to **`43.33%`**. `compiler_pass_1` fell `48.72%` to **`42.31%`**. `compiler_pass_repair` fell `65.38%` to **`56.41%`**. `pqc_opacity` held **`93.33% / 100.00%`**. `T-18` fell to `0/3` at `pass@repair`.
+* `guide:base` tasks (`T-11`–`T-18`) scored `12 / 24` at `pass@repair`. `T-07`, `T-08`, `T-10`, `T-14`, `T-15`, `T-18`, and `T-26` stayed `0/3` at `pass@repair`.
+* **Run 31 exact diagnostic counts (`14B` `tuning`):** `16` `[IR_UNKNOWN_IDENT]` (`4` `requires`, `4` `_`, `2` `SliceError::InvalidData`, `1` `return`, `1` `ensures`, `1` `len` pattern, `1` `len`, `1` `continue`, `1` `TrapKind::InvalidHandle`), `13` `[MOD_NOT_FOUND]` (`4` `Fix::Add`, `2` `Fixed::arena_write_byte`, `2` `Fixed::arena_read_byte`, `2` `E::InvalidOperation`, `1` `U32::from_zeroed_const`, `1` `Handle::invalid`, `1` `Fixed::arena_new`), `7` `[IR_TYPE_MISMATCH]`, `3` `[IR_CALL_ARITY]` (`3` `slab_acquire`), `3` `[SN_MEM_02]`, `3` `[SYN_EXPECTED]`, `2` `[IR_UNKNOWN_FN]` (`1` `returnOk`, `1` `reactor_complete_io`), `2` `[MOD_UNRESOLVED]` (`1` `wrap_add_u32_wrap_u`, `1` `try_u32`), `1` `[SYN_EXPR]`, `1` `[SN_CONTRACT_FALLBACK_TYPE]`, `1` `[LEX_INT_RANGE]`, `1` `[IR_INT_NARROW]`, `1` `[IR_BOOL_TO_INT]`, `1` `[IR_BAD_TRY]`, `1` `[GEN_UNRESOLVED_TYPE]`, `0` `[SN_INV_01]`, `0` `[SN_MEM_01]`.
+* **`14B` `edit-xyz`:** `shulni_with_guide_pull` fell `93.33%` to **`90.00%`**. `E-03` held `3/3` at `pass@1`. `E-08` stayed `0/3` at `pass@1` and held `1/3` at `pass@repair`. `E-10` held `1/3` at `pass@1` and fell to `2/3` at `pass@repair` (`IR_TYPE_MISMATCH` on seed `43`). `shulni_minimal` fell `56.67%` to **`53.33%`**.
 
 ## 39. Remaining Follow-Up Actions
 
 * Run the `#334` frozen `G2` cohort (`max_repair_turns = 0`, all five arms when `blood` is installed, tuning and held-out split).
 * Reduce 2,048-token truncations on `14B` `tuning` `T-26` (`0/3`) and `T-30` (`1/3` at `pass@repair`).
 * Reduce body-placed contracts (`4` `requires`, `1` `ensures`), wildcard `_` uses (`4`), and `slab_acquire` 2-arg calls (`3`) on `14B` `tuning`.
+* Reduce `IR_TYPE_MISMATCH` (`7`) and `Fix::Add` / `Fixed::arena_*` imports on `14B` `tuning`.
 * Prevent `sn_sys::reactor::yield_io` import and EOF truncation on `14B` `edit-xyz` `E-08` (`1/3`).
+* Repair `IR_TYPE_MISMATCH` on `14B` `edit-xyz` `E-10` seed `43`.
 * Remeasure `7B` after `qwen2.5-coder:7b` is local.
 * Run the physical Raspberry Pi Zero 2 W (`512 MiB` RAM) `G14` probe under `t-v01-hw-probes`.
 
