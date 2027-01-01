@@ -17,7 +17,7 @@ pulldown-cmark = { version = "0.13.0", default-features = false }
 flate2 = { version = "1.1.0", default-features = false, features = ["rust_backend"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
-pn-web = { git = "https://github.com/Tantrh/prangri", rev = "e68cce50dd7943d4878b84778acbde34cc9b650b" }
+pn-web = { git = "https://github.com/Tantrh/prangri", rev = "800107e02f32d89f40a5040d1168324ca9a0446d" }
 
 [lints.rust]
 unsafe_code = "forbid"
