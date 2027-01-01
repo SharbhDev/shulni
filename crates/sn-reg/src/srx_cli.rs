@@ -14,6 +14,29 @@ const MAX_CLI_PATH_BYTES: usize = 4_096;
 
 static SRX_SN_BIN: OnceLock<PathBuf> = OnceLock::new();
 
+fn sanitize_path_display(path: &Path) -> String {
+    scrub::sanitize_error_output(&path.display().to_string(), 256)
+}
+
+fn has_unsafe_path_segment(path: &Path) -> bool {
+    for comp in path.components() {
+        if let std::path::Component::Normal(os) = comp {
+            let Some(seg) = os.to_str() else {
+                return true;
+            };
+            if seg.split(['/', '\\']).any(|sub| {
+                sub.contains(':')
+                    || sub.ends_with(' ')
+                    || (sub.ends_with('.') && sub != "." && sub != "..")
+                    || crate::bundle::is_windows_reserved_device_name(sub)
+            }) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn validate_explicit_bin_path(raw: &OsStr) -> Result<PathBuf, String> {
     if raw.is_empty() {
         return Err("SRX_SN_BIN must not be empty.".to_owned());
@@ -21,20 +44,31 @@ fn validate_explicit_bin_path(raw: &OsStr) -> Result<PathBuf, String> {
     let Some(s) = raw.to_str() else {
         return Err("SRX_SN_BIN must be valid UTF-8.".to_owned());
     };
-    if s.len() > MAX_CLI_PATH_BYTES || s.trim().is_empty() || crate::has_control_or_invisible(s) {
+    if s.len() > MAX_CLI_PATH_BYTES
+        || s.trim().is_empty()
+        || s != s.trim()
+        || s.starts_with('-')
+        || crate::has_control_or_invisible(s)
+    {
         return Err(
-            "SRX_SN_BIN exceeds max length or contains whitespace-only, control, or invisible characters."
+            "SRX_SN_BIN exceeds max length or contains whitespace-only, untrimmed, flag-like, control, or invisible characters."
                 .to_owned(),
         );
     }
     let path = PathBuf::from(s);
+    if has_unsafe_path_segment(&path) {
+        return Err(format!(
+            "SRX_SN_BIN path '{}' contains an unsafe Windows device name, ADS colon, or trailing dot/space.",
+            sanitize_path_display(&path)
+        ));
+    }
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         crate::reject_symlink_dir(parent)?;
     }
     if !is_regular_file(&path) {
         return Err(format!(
             "SRX_SN_BIN path '{}' is not an existing regular file.",
-            path.display()
+            sanitize_path_display(&path)
         ));
     }
     Ok(path)
@@ -42,10 +76,14 @@ fn validate_explicit_bin_path(raw: &OsStr) -> Result<PathBuf, String> {
 
 fn safe_cli_path_arg(path: &Path) -> Result<OsString, String> {
     if let Some(s) = path.to_str() {
-        if s.trim().is_empty() || s.len() > MAX_CLI_PATH_BYTES || crate::has_control_or_invisible(s)
+        if s.trim().is_empty()
+            || s != s.trim()
+            || s.len() > MAX_CLI_PATH_BYTES
+            || crate::has_control_or_invisible(s)
+            || has_unsafe_path_segment(path)
         {
             return Err(
-                "CLI path argument is empty, oversized, or contains disallowed characters."
+                "CLI path argument is empty, untrimmed, oversized, or contains disallowed characters."
                     .to_owned(),
             );
         }
@@ -206,7 +244,7 @@ fn run_cli(subcmd: &str, args: &[OsString]) -> Result<(), String> {
         .arg(subcmd)
         .args(args)
         .output()
-        .map_err(|e| format!("Failed spawning '{}': {e}", bin.display()))?;
+        .map_err(|e| format!("Failed spawning '{}': {e}", sanitize_path_display(&bin)))?;
     if output.status.success() {
         return Ok(());
     }
@@ -420,5 +458,55 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
         Ok(())
+    }
+
+    #[test]
+    fn explicit_bin_and_cli_path_reject_untrimmed_reserved_ads_mixed_separators_and_scrub_secrets()
+    {
+        for bad in [
+            " /tmp/srx-sn",
+            "/tmp/srx-sn ",
+            "-srx-sn",
+            "dir/CON",
+            "dir/COM0",
+            "dir/out:ads",
+            "dir/out.",
+            "dir/sub /bin",
+            r"dir\CON",
+            r"dir\COM0",
+            r"dir\out.\bin",
+            r"dir\sub \bin",
+            r"dir\out:ads",
+        ] {
+            assert!(
+                validate_explicit_bin_path(OsStr::new(bad)).is_err(),
+                "expected validate_explicit_bin_path rejection for {bad:?}"
+            );
+        }
+
+        let err = validate_explicit_bin_path(OsStr::new("/nonexistent/SRX-SECRET:reg_cli_canary"))
+            .err()
+            .unwrap_or_default();
+        assert!(err.contains("[REDACTED:K-INV-12]"), "unexpected: {err}");
+        assert!(!err.contains("reg_cli_canary"), "leaked secret: {err}");
+
+        for bad in [
+            " dir/sn.toml",
+            "dir/sn.toml ",
+            "dir/CON.toml",
+            "dir/out:ads",
+            "dir/out.",
+            "dir/sub /sn.toml",
+            r"dir\CON.toml",
+            r"dir\COM0",
+            r"dir\out.\sn.toml",
+            r"dir\sub \sn.toml",
+            r"dir\out:ads",
+        ] {
+            assert!(
+                safe_cli_path_arg(Path::new(bad)).is_err(),
+                "expected safe_cli_path_arg rejection for {bad:?}"
+            );
+        }
     }
 }

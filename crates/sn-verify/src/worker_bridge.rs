@@ -116,18 +116,22 @@ fn is_windows_reserved_device_name(seg: &str) -> bool {
 
 pub(crate) fn has_unsafe_path_segment(path: &Path) -> bool {
     for comp in path.components() {
-        if let std::path::Component::Normal(os) = comp
-            && let Some(seg) = os.to_str()
-            && (seg.contains(':')
-                || seg.starts_with(' ')
-                || seg.ends_with(' ')
-                || seg.ends_with('.')
-                || seg
-                    .chars()
-                    .any(|c| matches!(c, '<' | '>' | '|' | '?' | '*' | '"'))
-                || is_windows_reserved_device_name(seg))
-        {
-            return true;
+        if let std::path::Component::Normal(os) = comp {
+            let Some(seg) = os.to_str() else {
+                return true;
+            };
+            if seg.split(['/', '\\']).any(|sub| {
+                sub.contains(':')
+                    || sub.starts_with(' ')
+                    || sub.ends_with(' ')
+                    || (sub.ends_with('.') && sub != "." && sub != "..")
+                    || sub
+                        .chars()
+                        .any(|c| matches!(c, '<' | '>' | '|' | '?' | '*' | '"'))
+                    || is_windows_reserved_device_name(sub)
+            }) {
+                return true;
+            }
         }
     }
     false
@@ -940,6 +944,12 @@ mod tests {
             "dir/file|a.sn",
             "dir/file.sn.",
             "dir/ads:stream.sn",
+            r"dir\CON.sn",
+            r"dir\COM0.sn",
+            r"dir\file.sn.",
+            r"dir\sub \file.sn",
+            r"dir\ sub\file.sn",
+            r"dir\ads:stream.sn",
         ] {
             assert!(
                 validate_wire_path(bad, "path").is_err(),

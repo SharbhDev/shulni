@@ -186,6 +186,59 @@ fn has_control_or_invisible(s: &str) -> bool {
         .any(|c| c.is_control() || crate::scrub::is_disallowed_invisible(c))
 }
 
+fn is_windows_reserved_device_name(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg).trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
+            | "COM0"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT0"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn has_unsafe_path_segment(path: &Path) -> bool {
+    for comp in path.components() {
+        if let std::path::Component::Normal(os) = comp {
+            let Some(seg) = os.to_str() else {
+                return true;
+            };
+            if seg.split(['/', '\\']).any(|sub| {
+                sub.contains(':')
+                    || sub.ends_with(' ')
+                    || (sub.ends_with('.') && sub != "." && sub != "..")
+                    || is_windows_reserved_device_name(sub)
+            }) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn validate_overlay_path(path: &str) -> Result<(), String> {
     if path.trim().is_empty()
         || path.len() > MAX_WORKER_PATH_BYTES
@@ -206,13 +259,24 @@ fn validate_env_bin(val: &std::ffi::OsStr) -> Result<PathBuf, String> {
     let Some(s) = val.to_str() else {
         return Err("SRX_SN_BIN must be valid UTF-8.".to_owned());
     };
-    if s.len() > MAX_WORKER_PATH_BYTES || s.trim().is_empty() || has_control_or_invisible(s) {
+    if s.len() > MAX_WORKER_PATH_BYTES
+        || s.trim().is_empty()
+        || s != s.trim()
+        || s.starts_with('-')
+        || has_control_or_invisible(s)
+    {
         return Err(
-            "SRX_SN_BIN exceeds max length or contains whitespace-only, control, or invisible chars."
+            "SRX_SN_BIN exceeds max length or contains whitespace-only, untrimmed, flag-like, control, or invisible chars."
                 .to_owned(),
         );
     }
     let path = PathBuf::from(s);
+    if has_unsafe_path_segment(&path) {
+        return Err(format!(
+            "SRX_SN_BIN path '{}' contains an unsafe Windows device name, ADS colon, or trailing dot/space.",
+            sanitize_path_display(&path)
+        ));
+    }
     crate::manifest_local::check_safe_ancestors_nofollow(&path)?;
     if !is_regular_file(&path) {
         return Err(format!(
@@ -231,12 +295,20 @@ fn resolve_worker_bin(config: &WorkerClientConfig) -> Result<PathBuf, String> {
         if s.is_empty()
             || s.len() > MAX_WORKER_PATH_BYTES
             || s.trim().is_empty()
+            || s != s.trim()
+            || s.starts_with('-')
             || has_control_or_invisible(s)
         {
             return Err(
                 "Worker binary path is empty, oversized, or contains invalid characters."
                     .to_owned(),
             );
+        }
+        if has_unsafe_path_segment(b) {
+            return Err(format!(
+                "Worker binary path '{}' contains an unsafe Windows device name, ADS colon, or trailing dot/space.",
+                sanitize_path_display(b)
+            ));
         }
         crate::manifest_local::check_safe_ancestors_nofollow(b)?;
         if !is_regular_file(b) {
@@ -948,5 +1020,37 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
         Ok(())
+    }
+
+    #[test]
+    fn validate_env_bin_and_config_bin_reject_untrimmed_dash_reserved_ads_and_mixed_separators() {
+        for bad in [
+            " /tmp/srx-sn",
+            "/tmp/srx-sn ",
+            "-srx-sn",
+            "dir/CON",
+            "dir/COM0",
+            "dir/out:ads",
+            "dir/out.",
+            "dir/sub /bin",
+            r"dir\CON",
+            r"dir\COM0",
+            r"dir\out.\bin",
+            r"dir\sub \bin",
+            r"dir\out:ads",
+        ] {
+            assert!(
+                validate_env_bin(std::ffi::OsStr::new(bad)).is_err(),
+                "expected validate_env_bin rejection for {bad:?}"
+            );
+            let cfg = WorkerClientConfig {
+                bin: Some(PathBuf::from(bad)),
+                ..WorkerClientConfig::default()
+            };
+            assert!(
+                resolve_worker_bin(&cfg).is_err(),
+                "expected resolve_worker_bin rejection for {bad:?}"
+            );
+        }
     }
 }
