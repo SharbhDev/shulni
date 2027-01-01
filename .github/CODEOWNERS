@@ -5,6 +5,9 @@
 /TRADEMARKS.md @sarvex
 /REUSE.toml @sarvex
 /Cargo.toml @sarvex
+/Cargo.lock @sarvex
+/deny.toml @sarvex
+/.srx/ratchet.toml @sarvex
 /.srx/allowed_signers @sarvex
 /.github/workflows/ @sarvex
 * @sarvex

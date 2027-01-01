@@ -1,0 +1,49 @@
+schema_version = 1
+repo = "shulni"
+aggregation = "dedup_union"
+
+[manifests]
+locked = [
+  "Cargo.toml",
+  "bench/llguidance/Cargo.toml",
+  "crates/sn-arcade/Cargo.toml",
+  "crates/sn-arcade-sys/Cargo.toml",
+  "crates/sn-asset-gen/Cargo.toml",
+  "crates/sn-flagship/Cargo.toml",
+  "crates/sn-flagship-sys/Cargo.toml",
+  "crates/sn-island/Cargo.toml",
+  "crates/sn-island-sys/Cargo.toml",
+  "crates/sn-shader/Cargo.toml",
+  "crates/sn-site/Cargo.toml",
+  "crates/sn-verify/Cargo.toml",
+  "crates/sn-xtask/Cargo.toml",
+  "tests/compiler/Cargo.toml",
+]
+unlocked = [
+  "fuzz/Cargo.toml",
+]
+
+[static_graph.runtime_default]
+transitive_crates = 163
+native_build_crates = 44
+
+[static_graph.optional]
+transitive_crates = 163
+native_build_crates = 44
+
+[dynamic_artifact]
+shipped_binary_kib = 0
+cold_compile_secs = 0
+srxd_idle_rss_mib = 0
+
+[zone2]
+code_paths = []
+
+[exit_class_overrides]
+ring = "Custody"
+rustls = "Custody"
+subtle = "Custody"
+zeroize = "Custody"
+getrandom = "Custody"
+libc = "OsAbi"
+windows-sys = "OsAbi"
