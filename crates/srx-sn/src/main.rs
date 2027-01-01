@@ -1265,7 +1265,7 @@ fn validate_cli_path_arg(
     reject_leading_dash: bool,
     reject_reserved_filename: bool,
 ) -> Result<PathBuf, (u8, String)> {
-    if raw.is_empty()
+    if raw.trim().is_empty()
         || raw.len() > MAX_FRONTIER_PATH_ARG_BYTES
         || (reject_leading_dash && raw.starts_with('-'))
         || has_worker_arg_control(raw)
@@ -1318,7 +1318,7 @@ fn validate_cli_input_path_arg(
 }
 
 fn validate_cli_value_arg(label: &str, raw: &str) -> Result<String, (u8, String)> {
-    if raw.is_empty()
+    if raw.trim().is_empty()
         || raw.starts_with('-')
         || raw.len() > MAX_FRONTIER_PATH_ARG_BYTES
         || has_worker_arg_control(raw)

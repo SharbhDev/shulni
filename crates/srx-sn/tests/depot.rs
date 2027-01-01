@@ -1885,3 +1885,31 @@ fn cli_input_paths_reject_blank_and_windows_reserved_segments() -> Result<(), St
     }
     Ok(())
 }
+
+#[test]
+fn cli_path_and_value_flags_reject_whitespace_only_arguments() -> Result<(), String> {
+    use std::process::Command;
+
+    let bin = env!("CARGO_BIN_EXE_srx-sn");
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["emit-c11", "main.sn", "--out-dir", "   "],
+        vec!["pkg-check", "sn.toml", "--depot", "   "],
+        vec!["frontier-encode", "input.toml", "--out", "   "],
+        vec!["check", "main.sn", "--cache-dir", "   "],
+        vec!["cas-patch", "--handle", "   "],
+    ];
+    for args in &cases {
+        let out = Command::new(bin)
+            .args(args)
+            .output()
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            out.status.code(),
+            Some(3),
+            "expected exit code 3 for args {args:?}, got {:?}: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    Ok(())
+}
