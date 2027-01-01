@@ -629,7 +629,11 @@ fn parse_bootstrap_receipt(path: &Path, raw: &str) -> Result<BootstrapReceipt, S
         let key = key.trim();
         let val = val.trim();
         if val.is_empty() {
-            return Err(format!("Empty value for '{key}' in {}.", path.display()));
+            return Err(format!(
+                "Empty value for '{}' in {}.",
+                crate::scrub_terminal_text(key, 64, false),
+                path.display()
+            ));
         }
         let slot = match key {
             "schema_version" => &mut schema_version,
@@ -643,14 +647,16 @@ fn parse_bootstrap_receipt(path: &Path, raw: &str) -> Result<BootstrapReceipt, S
             "unscaled_2b_sha256" => &mut unscaled_2b_sha256,
             other => {
                 return Err(format!(
-                    "Unknown key '{other}' in bootstrap receipt {}.",
+                    "Unknown key '{}' in bootstrap receipt {}.",
+                    crate::scrub_terminal_text(other, 64, false),
                     path.display()
                 ));
             }
         };
         if slot.is_some() {
             return Err(format!(
-                "Duplicate key '{key}' in bootstrap receipt {}.",
+                "Duplicate key '{}' in bootstrap receipt {}.",
+                crate::scrub_terminal_text(key, 64, false),
                 path.display()
             ));
         }
@@ -664,7 +670,8 @@ fn parse_bootstrap_receipt(path: &Path, raw: &str) -> Result<BootstrapReceipt, S
         "2" => 2,
         other => {
             return Err(format!(
-                "Unsupported bootstrap receipt schema_version '{other}' in {}.",
+                "Unsupported bootstrap receipt schema_version '{}' in {}.",
+                crate::scrub_terminal_text(other, 64, false),
                 path.display()
             ));
         }
@@ -691,7 +698,8 @@ fn parse_bootstrap_receipt(path: &Path, raw: &str) -> Result<BootstrapReceipt, S
         })?;
         if !is_safe_compiler_token(comp) {
             return Err(format!(
-                "Invalid 'compiler' token '{comp}' in {}.",
+                "Invalid 'compiler' token '{}' in {}.",
+                crate::scrub_terminal_text(comp, 64, false),
                 path.display()
             ));
         }
@@ -707,11 +715,16 @@ fn parse_bootstrap_receipt(path: &Path, raw: &str) -> Result<BootstrapReceipt, S
     let os = os.ok_or_else(|| format!("Missing 'os' in {}.", path.display()))?;
     let arch = arch.ok_or_else(|| format!("Missing 'arch' in {}.", path.display()))?;
     if !is_safe_receipt_token(&os) {
-        return Err(format!("Invalid 'os' token '{os}' in {}.", path.display()));
+        return Err(format!(
+            "Invalid 'os' token '{}' in {}.",
+            crate::scrub_terminal_text(&os, 64, false),
+            path.display()
+        ));
     }
     if !is_safe_receipt_token(&arch) {
         return Err(format!(
-            "Invalid 'arch' token '{arch}' in {}.",
+            "Invalid 'arch' token '{}' in {}.",
+            crate::scrub_terminal_text(&arch, 64, false),
             path.display()
         ));
     }
@@ -1447,6 +1460,72 @@ gates:
             symlink(&target, sym_dir.join("bootstrap-Linux.txt"))?;
             assert!(check_bootstrap_receipts(&sym_dir, 1).is_err());
         }
+
+        // 8. Receipt error tokens scrub K-INV-12 secrets and terminal escapes.
+        let scrub_cases = [
+            (
+                "unknown_key",
+                "sk_live_gate_key_canary=1\n".to_owned(),
+                "gate_key_canary",
+            ),
+            (
+                "schema_ver",
+                "schema_version=SRX-PQC-SK1:gate_ver_canary\n".to_owned(),
+                "gate_ver_canary",
+            ),
+            (
+                "compiler",
+                format!(
+                    "schema_version=2\nos=linux\narch=x86_64\ncompiler=sk_live_gate_cc_canary;bad\nstage2b_sha256={sha_a}\nstage2c_sha256={sha_a}\nunscaled_2a_sha256={sha_b}\nunscaled_2b_sha256={sha_b}\n"
+                ),
+                "gate_cc_canary",
+            ),
+            (
+                "os",
+                format!(
+                    "schema_version=1\nos=SRX-PQC-SK1:gate_os_canary\narch=x86_64\nstage2b_sha256={sha_a}\nstage2c_sha256={sha_a}\nunscaled_2a_sha256={sha_b}\nunscaled_2b_sha256={sha_b}\n"
+                ),
+                "gate_os_canary",
+            ),
+            (
+                "arch",
+                format!(
+                    "schema_version=1\nos=linux\narch=sk_live_gate_arch_canary;bad\nstage2b_sha256={sha_a}\nstage2c_sha256={sha_a}\nunscaled_2a_sha256={sha_b}\nunscaled_2b_sha256={sha_b}\n"
+                ),
+                "gate_arch_canary",
+            ),
+        ];
+        for (name, body, canary) in scrub_cases {
+            let case_dir = dir.join(format!("scrub_{name}"));
+            fs::create_dir_all(&case_dir)?;
+            fs::write(case_dir.join("bootstrap-Linux.txt"), body)?;
+            let err = check_bootstrap_receipts(&case_dir, 1)
+                .err()
+                .unwrap_or_default();
+            assert!(
+                err.contains("[REDACTED:K-INV-12]"),
+                "{name}: expected redaction in {err:?}"
+            );
+            assert!(
+                !err.contains(canary),
+                "{name}: leaked {canary:?} in {err:?}"
+            );
+        }
+
+        let bidi_dir = dir.join("scrub_bidi");
+        fs::create_dir_all(&bidi_dir)?;
+        fs::write(
+            bidi_dir.join("bootstrap-Linux.txt"),
+            "\x1b[31m\u{202E}sk_live_gate_bidi_canary=1\n",
+        )?;
+        let bidi_err = check_bootstrap_receipts(&bidi_dir, 1)
+            .err()
+            .unwrap_or_default();
+        assert!(!bidi_err.contains("gate_bidi_canary"), "{bidi_err:?}");
+        assert!(
+            !bidi_err.contains('\x1b') && !bidi_err.contains('\u{202E}'),
+            "{bidi_err:?}"
+        );
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

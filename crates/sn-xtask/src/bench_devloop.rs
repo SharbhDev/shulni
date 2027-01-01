@@ -479,6 +479,7 @@ pub(crate) fn parse_devloop_args(
             return Err("invalid SRX_BENCH_FTLC_BIN: must not start with '-'".to_owned());
         }
         if !trimmed.is_empty() {
+            validate_bench_input_path("SRX_BENCH_FTLC_BIN", trimmed)?;
             parsed.ftlc_bin = Some(PathBuf::from(trimmed));
         }
     }
@@ -1864,6 +1865,14 @@ mod tests {
             env_ok.and_then(|c| c.ftlc_bin),
             Some(PathBuf::from("/opt/bin/ftlc"))
         );
+        let env_blank = parse_devloop_args(root, &[], Some("   ")).ok();
+        assert_eq!(env_blank.and_then(|c| c.ftlc_bin), None);
+        for bad_env in ["a/CON.exe", "a\\NUL", "a/foo:ads", "a/bar."] {
+            assert!(
+                parse_devloop_args(root, &[], Some(bad_env)).is_err(),
+                "expected rejection for SRX_BENCH_FTLC_BIN={bad_env:?}"
+            );
+        }
 
         let ml_default = parse_devloop_args(root, &[], None).ok();
         assert_eq!(ml_default.map(|c| c.measure_link), Some(false));

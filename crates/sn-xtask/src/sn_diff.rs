@@ -304,24 +304,34 @@ fn next_arg_value(args: &[String], i: &mut usize, flag: &str) -> Result<String, 
     Ok(raw.clone())
 }
 
+fn sanitize_diff_err_token(raw: &str) -> String {
+    crate::scrub_terminal_text(raw, 64, false)
+}
+
 fn parse_strict_u64(raw: &str, flag: &str) -> Result<u64, String> {
     if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        let safe = sanitize_diff_err_token(raw);
         return Err(format!(
-            "Invalid {flag} '{raw}': expected unsigned ASCII digits."
+            "Invalid {flag} '{safe}': expected unsigned ASCII digits."
         ));
     }
-    raw.parse::<u64>()
-        .map_err(|e| format!("Invalid {flag} '{raw}': {e}"))
+    raw.parse::<u64>().map_err(|e| {
+        let safe = sanitize_diff_err_token(raw);
+        format!("Invalid {flag} '{safe}': {e}")
+    })
 }
 
 fn parse_strict_usize(raw: &str, flag: &str) -> Result<usize, String> {
     if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        let safe = sanitize_diff_err_token(raw);
         return Err(format!(
-            "Invalid {flag} '{raw}': expected unsigned ASCII digits."
+            "Invalid {flag} '{safe}': expected unsigned ASCII digits."
         ));
     }
-    raw.parse::<usize>()
-        .map_err(|e| format!("Invalid {flag} '{raw}': {e}"))
+    raw.parse::<usize>().map_err(|e| {
+        let safe = sanitize_diff_err_token(raw);
+        format!("Invalid {flag} '{safe}': {e}")
+    })
 }
 
 fn is_valid_target_fn(raw: &str) -> bool {
@@ -353,13 +363,17 @@ fn parse_args(args: &[String]) -> Result<DiffArgs, String> {
                 if !seen.insert(flag) {
                     return Err("Duplicate sn-diff argument '--baseline'.".to_owned());
                 }
-                baseline = Some(PathBuf::from(next_arg_value(args, &mut i, "--baseline")?));
+                let val = next_arg_value(args, &mut i, "--baseline")?;
+                crate::bench::validate_bench_input_path("--baseline", &val)?;
+                baseline = Some(PathBuf::from(val));
             }
             "--candidate" => {
                 if !seen.insert(flag) {
                     return Err("Duplicate sn-diff argument '--candidate'.".to_owned());
                 }
-                candidate = Some(PathBuf::from(next_arg_value(args, &mut i, "--candidate")?));
+                let val = next_arg_value(args, &mut i, "--candidate")?;
+                crate::bench::validate_bench_input_path("--candidate", &val)?;
+                candidate = Some(PathBuf::from(val));
             }
             "--fn" => {
                 if !seen.insert(flag) {
@@ -367,7 +381,10 @@ fn parse_args(args: &[String]) -> Result<DiffArgs, String> {
                 }
                 let val = next_arg_value(args, &mut i, "--fn")?;
                 if !is_valid_target_fn(&val) {
-                    return Err(format!("Invalid --fn target '{val}'."));
+                    return Err(format!(
+                        "Invalid --fn target '{}'.",
+                        sanitize_diff_err_token(&val)
+                    ));
                 }
                 target_fn = Some(val);
             }
@@ -404,14 +421,21 @@ fn parse_args(args: &[String]) -> Result<DiffArgs, String> {
                 if !seen.insert(flag) {
                     return Err("Duplicate sn-diff argument '--srx-sn'.".to_owned());
                 }
-                srx_sn_bin = Some(PathBuf::from(next_arg_value(args, &mut i, "--srx-sn")?));
+                let val = next_arg_value(args, &mut i, "--srx-sn")?;
+                crate::bench::validate_bench_input_path("--srx-sn", &val)?;
+                srx_sn_bin = Some(PathBuf::from(val));
             }
             "--json" | "--require-sanitizers" => {
                 if !seen.insert(flag) {
                     return Err(format!("Duplicate sn-diff argument '{flag}'."));
                 }
             }
-            other => return Err(format!("Unknown sn-diff argument '{other}'.")),
+            other => {
+                return Err(format!(
+                    "Unknown sn-diff argument '{}'.",
+                    sanitize_diff_err_token(other)
+                ));
+            }
         }
         i += 1;
     }
@@ -944,10 +968,8 @@ fn validate_srx_sn_bin(raw: &std::ffi::OsStr, label: &str) -> Result<PathBuf, St
     let Some(s) = raw.to_str() else {
         return Err(format!("{label} must be valid UTF-8."));
     };
-    if s.trim().is_empty()
-        || s.len() > MAX_DIFF_PATH_BYTES
-        || s.chars().any(crate::is_control_or_invisible)
-    {
+    crate::bench::validate_bench_input_path(label, s)?;
+    if s.len() > MAX_DIFF_PATH_BYTES {
         return Err(format!(
             "{label} is whitespace-only, oversized, or contains control/invisible characters."
         ));
@@ -959,7 +981,7 @@ fn validate_srx_sn_bin(raw: &std::ffi::OsStr, label: &str) -> Result<PathBuf, St
     if !is_regular_non_symlink(&p) {
         return Err(format!(
             "{label} path '{}' is not a regular non-symlink file.",
-            p.display()
+            sanitize_diff_err_token(&p.display().to_string())
         ));
     }
     Ok(p)
@@ -3484,6 +3506,102 @@ pub fn guarded_pair(x: U32) -> Pair ! {} requires x > 0 else (Pair { a: 0, b: 0 
             let owned: Vec<String> = bad.into_iter().map(str::to_owned).collect();
             assert!(parse_args(&owned).is_err(), "expected error for {owned:?}");
         }
+
+        let rel_ok = [
+            "--baseline",
+            "../base.sn",
+            "--candidate",
+            "b.sn",
+            "--fn",
+            "f",
+        ]
+        .map(str::to_owned);
+        assert!(parse_args(&rel_ok).is_ok());
+
+        for flag in ["--baseline", "--candidate", "--srx-sn"] {
+            for bad_path in [
+                " untrimmed ",
+                "-bad",
+                "a/CON.sn",
+                "a\\NUL",
+                "a/foo:ads",
+                "a/bar.",
+            ] {
+                let mut argv = vec![
+                    "--baseline".to_owned(),
+                    "a.sn".to_owned(),
+                    "--candidate".to_owned(),
+                    "b.sn".to_owned(),
+                    "--fn".to_owned(),
+                    "f".to_owned(),
+                ];
+                match flag {
+                    "--baseline" => argv[1] = bad_path.to_owned(),
+                    "--candidate" => argv[3] = bad_path.to_owned(),
+                    _ => {
+                        argv.push("--srx-sn".to_owned());
+                        argv.push(bad_path.to_owned());
+                    }
+                }
+                assert!(
+                    parse_args(&argv).is_err(),
+                    "expected rejection for {flag} {bad_path:?}"
+                );
+            }
+        }
+
+        for (bad_args, canary) in [
+            (vec!["\x1b[31m\u{202E}sk_live_diff_canary"], "diff_canary"),
+            (
+                vec![
+                    "--baseline",
+                    "a.sn",
+                    "--candidate",
+                    "b.sn",
+                    "--fn",
+                    "sk_live_fn_canary;x",
+                ],
+                "fn_canary",
+            ),
+            (
+                vec![
+                    "--baseline",
+                    "a.sn",
+                    "--candidate",
+                    "b.sn",
+                    "--fn",
+                    "f",
+                    "--seed",
+                    "SRX-PQC-SK1:seed_canary",
+                ],
+                "seed_canary",
+            ),
+            (
+                vec![
+                    "--baseline",
+                    "a.sn",
+                    "--candidate",
+                    "b.sn",
+                    "--fn",
+                    "f",
+                    "--samples",
+                    "sk_live_samples_canary",
+                ],
+                "samples_canary",
+            ),
+        ] {
+            let owned: Vec<String> = bad_args.into_iter().map(str::to_owned).collect();
+            let err = parse_args(&owned).err().unwrap_or_default();
+            assert!(
+                err.contains("[REDACTED:K-INV-12]"),
+                "expected redaction in {err:?}"
+            );
+            assert!(!err.contains(canary), "leaked {canary:?} in {err:?}");
+            assert!(
+                !err.contains('\x1b') && !err.contains('\u{202E}'),
+                "{err:?}"
+            );
+        }
     }
 
     #[test]
@@ -3509,8 +3627,22 @@ pub fn guarded_pair(x: U32) -> Pair ! {} requires x > 0 else (Pair { a: 0, b: 0 
 
         assert_eq!(validate_srx_sn_bin(regular.as_os_str(), "bin")?, regular);
         let oversized = "a".repeat(MAX_DIFF_PATH_BYTES + 1);
-        for bad in ["", "   ", "bad\u{3164}bin", oversized.as_str()] {
-            assert!(validate_srx_sn_bin(OsStr::new(bad), "bin").is_err());
+        for bad in [
+            "",
+            "   ",
+            " untrimmed ",
+            "-bad",
+            "a/CON.exe",
+            "a\\LPT0",
+            "a/foo:ads",
+            "a/bar.",
+            "bad\u{3164}bin",
+            oversized.as_str(),
+        ] {
+            assert!(
+                validate_srx_sn_bin(OsStr::new(bad), "bin").is_err(),
+                "expected rejection for {bad:?}"
+            );
         }
         #[cfg(unix)]
         {
