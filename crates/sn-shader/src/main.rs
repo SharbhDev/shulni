@@ -191,7 +191,7 @@ fn run_pack(args: &CliArgs) -> ExitCode {
         && let Err(msg) = write_file_atomic_no_symlink(&sig_dest, sig_hex.as_bytes())
     {
         if let Some(out_path) = &args.out_path {
-            let _ = std::fs::remove_file(out_path);
+            crate::cli_io::remove_regular_if_not_symlink(out_path);
         }
         let _ = writeln!(io::stderr(), "error: {}", sanitize_stderr(&msg));
         return ExitCode::from(1);

@@ -506,12 +506,29 @@ pub(crate) fn write_file_atomic_no_symlink(path: &Path, bytes: &[u8]) -> Result<
     }
     #[cfg(unix)]
     {
-        let dir = fs::File::open(parent).map_err(|err| {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let mut dir_opts = OpenOptions::new();
+        dir_opts.read(true);
+        if !is_macos_system_root_symlink(parent) {
+            dir_opts.custom_flags(unix_o_nofollow());
+        }
+        let dir = dir_opts.open(parent).map_err(|err| {
             format!(
                 "failed to open parent directory for '{display}': {}",
                 sanitize_stderr(&err.to_string())
             )
         })?;
+        let dmeta = dir.metadata().map_err(|err| {
+            format!(
+                "failed to inspect parent directory for '{display}': {}",
+                sanitize_stderr(&err.to_string())
+            )
+        })?;
+        if is_symlink_or_reparse(&dmeta) || !dmeta.file_type().is_dir() {
+            return Err(format!(
+                "output parent directory is not a regular directory for '{display}'"
+            ));
+        }
         dir.sync_all().map_err(|err| {
             format!(
                 "failed to fsync parent directory for '{display}': {}",
@@ -520,6 +537,16 @@ pub(crate) fn write_file_atomic_no_symlink(path: &Path, bytes: &[u8]) -> Result<
         })?;
     }
     Ok(())
+}
+
+/// Removes `path` only when it is a regular non-symlink file (best-effort rollback).
+pub(crate) fn remove_regular_if_not_symlink(path: &Path) {
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && !is_symlink_or_reparse(&meta)
+        && meta.file_type().is_file()
+    {
+        let _ = fs::remove_file(path);
+    }
 }
 
 #[cfg(test)]
@@ -559,5 +586,28 @@ mod tests {
         let err = write_file_atomic_no_symlink(&dir, b"pack");
         let _ = fs::remove_dir_all(&dir);
         assert!(matches!(err, Err(msg) if msg.contains("non-regular target")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_regular_if_not_symlink_refuses_links_and_removes_files() -> Result<(), String> {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("sn-shader-rm-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let target = dir.join("target.spk");
+        let link = dir.join("link.spk");
+        fs::write(&target, b"keep").map_err(|e| e.to_string())?;
+        std::os::unix::fs::symlink(&target, &link).map_err(|e| e.to_string())?;
+
+        remove_regular_if_not_symlink(&link);
+        assert!(fs::symlink_metadata(&link).is_ok());
+        assert_eq!(fs::read(&target).map_err(|e| e.to_string())?, b"keep");
+
+        remove_regular_if_not_symlink(&target);
+        assert!(!target.exists());
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
     }
 }
