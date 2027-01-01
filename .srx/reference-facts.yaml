@@ -19,7 +19,7 @@ cmd: srx-sn|fmt|srx-sn-fmt|shipped|--check|Format one or more .sn source files o
 cmd: srx-sn|frontier-decode|srx-sn-frontier-decode|shipped|--json,--out|Decode Base45 QR frames into a validated SyncFrontierWaterline TOML file.
 cmd: srx-sn|frontier-encode|srx-sn-frontier-encode|shipped|--json,--out|Encode a SyncFrontierWaterline TOML file into Base45 QR frames.
 cmd: srx-sn|grammar-ebnf|srx-sn-grammar-ebnf|shipped|--gbnf|Export the live llguidance Lark EBNF or GBNF grammar.
-cmd: srx-sn|graph|srx-sn-graph|shipped|--json|Print the function call graph and SCC summary for one module.
+cmd: srx-sn|graph|srx-sn-graph|shipped|--check,--depot-dir,--format,--json,--out-dir|Print the function call graph and SCC summary for one module.
 cmd: srx-sn|guide|srx-sn-guide|shipped|--json|Print the token-budgeted Shulni language guide for agents.
 cmd: srx-sn|inspect-wave|srx-sn-inspect-wave|shipped|--json,--stdin-name,--stem|Inspect a wave module or snippet and emit C11, sidecar, and diagnostics JSON.
 cmd: srx-sn|map-trap|srx-sn-map-trap|shipped|--fault,--func-index,--line,--map,--map-dir,--site,--symbol,--wasm-offset|Resolve a C11 or wasm32 trap site back to a .sn source span.

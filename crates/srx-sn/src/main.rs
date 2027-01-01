@@ -2,7 +2,7 @@
 
 use srx_sn::{
     CompileConfig, c11, cas, check_source_with_config, dce, depot, dwarf, fn_handles_from_source,
-    frontend, guide, inspect, ir, mcp, pkg, repomap, wasm, worker,
+    frontend, graph, guide, inspect, ir, mcp, pkg, repomap, wasm, worker,
 };
 use std::env;
 use std::fs::{self, OpenOptions};
@@ -3798,6 +3798,12 @@ fn cmd_grammar_ebnf(args: &[String]) -> Result<(), (u8, String)> {
 }
 
 fn cmd_graph(args: &[String]) -> Result<(), (u8, String)> {
+    match args.first().map(String::as_str) {
+        Some("index") => return cmd_graph_index(&args[1..]),
+        Some("export") => return cmd_graph_export(&args[1..]),
+        Some("import") => return cmd_graph_import(&args[1..]),
+        _ => {}
+    }
     let mut json = false;
     let mut target: Option<PathBuf> = None;
     for a in args {
@@ -3825,6 +3831,208 @@ fn cmd_graph(args: &[String]) -> Result<(), (u8, String)> {
         check_source_with_config(&path.display().to_string(), &src, &CompileConfig::default())
             .map_err(|_| (1, "Check failed before graph output.".to_owned()))?;
     println!("{}", inspect::render_graph_json(&module));
+    Ok(())
+}
+
+fn cmd_graph_index(args: &[String]) -> Result<(), (u8, String)> {
+    let mut depot_dir: Option<PathBuf> = None;
+    let mut target: Option<PathBuf> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--depot-dir" => {
+                if depot_dir.is_some() {
+                    return Err((3, "Duplicate graph index --depot-dir flag.".to_owned()));
+                }
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((3, "graph index --depot-dir requires a path.".to_owned()));
+                };
+                depot_dir = Some(validate_cli_path_arg(
+                    "graph --depot-dir",
+                    val,
+                    true,
+                    false,
+                )?);
+            }
+            other if other.starts_with('-') => {
+                return Err((3, format!("Unknown graph index argument '{other}'.")));
+            }
+            p => {
+                if target.is_some() {
+                    return Err((3, "graph index accepts exactly one .sn path.".to_owned()));
+                }
+                target = Some(validate_cli_input_path_arg("graph index path", p, false)?);
+            }
+        }
+        i += 1;
+    }
+    let depot = depot_dir.unwrap_or_else(|| PathBuf::from(".srx-depot"));
+    let Some(path) = target else {
+        return Err((3, "graph index requires one .sn path.".to_owned()));
+    };
+    let src = read_regular_utf8_capped(&path, MAX_SN_FILE_BYTES).map_err(|e| {
+        (
+            3,
+            inspect::scrub_secret_text(&format!("Failed reading '{}': {e}", path.display())),
+        )
+    })?;
+    let rel_name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| {
+        (
+            3,
+            "graph index input filename must be valid UTF-8.".to_owned(),
+        )
+    })?;
+    let shard = graph::index_source_to_graph(rel_name, &src)
+        .map_err(|e| (1, inspect::scrub_secret_text(&e)))?;
+    let out = graph::write_graph_shard(&depot, &shard)
+        .map_err(|e| (3, inspect::scrub_secret_text(&e)))?;
+    println!(
+        "indexed root={} nodes={} shard={}",
+        shard.root_blake3,
+        shard.nodes.len(),
+        out.display()
+    );
+    Ok(())
+}
+
+fn cmd_graph_export(args: &[String]) -> Result<(), (u8, String)> {
+    let mut depot_dir: Option<PathBuf> = None;
+    let mut out_dir: Option<PathBuf> = None;
+    let mut format = graph::GraphExportFormat::Sn;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--depot-dir" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((3, "graph export --depot-dir requires a path.".to_owned()));
+                };
+                depot_dir = Some(validate_cli_path_arg(
+                    "graph --depot-dir",
+                    val,
+                    true,
+                    false,
+                )?);
+            }
+            "--out-dir" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((3, "graph export --out-dir requires a path.".to_owned()));
+                };
+                out_dir = Some(validate_cli_path_arg("graph --out-dir", val, true, false)?);
+            }
+            "--format" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((3, "graph export --format requires sn or git.".to_owned()));
+                };
+                format = graph::GraphExportFormat::parse(val)
+                    .map_err(|e| (3, inspect::scrub_secret_text(&e)))?;
+            }
+            other => {
+                return Err((3, format!("Unknown graph export argument '{other}'.")));
+            }
+        }
+        i += 1;
+    }
+    let depot = depot_dir.unwrap_or_else(|| PathBuf::from(".srx-depot"));
+    let shard = graph::read_graph_shard(&depot).map_err(|e| (3, inspect::scrub_secret_text(&e)))?;
+    let views = graph::export_graph_views(&shard, format)
+        .map_err(|e| (1, inspect::scrub_secret_text(&e)))?;
+    if let Some(dir) = out_dir {
+        fs::create_dir_all(&dir).map_err(|e| {
+            (
+                3,
+                inspect::scrub_secret_text(&format!("Failed creating '{}': {e}", dir.display())),
+            )
+        })?;
+        for view in &views {
+            let dest = dir.join(&view.rel_path);
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent).map_err(|e| {
+                    (
+                        3,
+                        inspect::scrub_secret_text(&format!(
+                            "Failed creating '{}': {e}",
+                            parent.display()
+                        )),
+                    )
+                })?;
+            }
+            write_atomic_nofollow(&dest, view.content.as_bytes()).map_err(|e| {
+                (
+                    3,
+                    inspect::scrub_secret_text(&format!(
+                        "Failed writing '{}': {e}",
+                        dest.display()
+                    )),
+                )
+            })?;
+        }
+    } else {
+        for view in &views {
+            print!("{}", view.content);
+        }
+    }
+    Ok(())
+}
+
+fn cmd_graph_import(args: &[String]) -> Result<(), (u8, String)> {
+    let mut depot_dir: Option<PathBuf> = None;
+    let mut check = false;
+    let mut paths: Vec<PathBuf> = Vec::new();
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--depot-dir" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    return Err((3, "graph import --depot-dir requires a path.".to_owned()));
+                };
+                depot_dir = Some(validate_cli_path_arg(
+                    "graph --depot-dir",
+                    val,
+                    true,
+                    false,
+                )?);
+            }
+            "--check" => {
+                check = true;
+            }
+            other if other.starts_with('-') => {
+                return Err((3, format!("Unknown graph import argument '{other}'.")));
+            }
+            p => {
+                paths.push(validate_cli_input_path_arg("graph import path", p, false)?);
+            }
+        }
+        i += 1;
+    }
+    if !check {
+        return Err((3, "graph import currently requires --check.".to_owned()));
+    }
+    let depot = depot_dir.unwrap_or_else(|| PathBuf::from(".srx-depot"));
+    let shard = graph::read_graph_shard(&depot).map_err(|e| (3, inspect::scrub_secret_text(&e)))?;
+    let mut files = Vec::with_capacity(paths.len());
+    for path in &paths {
+        let content = read_regular_utf8_capped(path, MAX_SN_FILE_BYTES).map_err(|e| {
+            (
+                3,
+                inspect::scrub_secret_text(&format!("Failed reading '{}': {e}", path.display())),
+            )
+        })?;
+        let rel_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| (3, "graph import filename must be valid UTF-8.".to_owned()))?;
+        files.push(graph::ExportedViewFile {
+            rel_path: rel_name.to_owned(),
+            content,
+        });
+    }
+    graph::import_graph_check(&shard, &files).map_err(|e| (1, inspect::scrub_secret_text(&e)))?;
+    println!("OK: graph import --check root={}", shard.root_blake3);
     Ok(())
 }
 

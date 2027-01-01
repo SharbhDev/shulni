@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 pub mod agent_kit;
 pub(crate) mod backend_common;
+pub mod blake3;
 pub use backend_common::bit_op_ty_lit;
 pub use ir::{LITERAL_MARK, mark_literal_for_vars};
 pub mod c11;
@@ -19,6 +20,7 @@ pub mod depot;
 pub mod dwarf;
 pub mod fault;
 pub mod frontend;
+pub mod graph;
 pub mod guide;
 pub mod inspect;
 pub mod ir;

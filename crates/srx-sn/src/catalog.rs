@@ -263,7 +263,7 @@ pub const SUBCOMMANDS: &[SubcommandSpec] = &[
         name: "graph",
         anchor: "srx-sn-graph",
         maturity: "shipped",
-        flags: &["--json"],
+        flags: &["--check", "--depot-dir", "--format", "--json", "--out-dir"],
         summary: "Print the function call graph and SCC summary for one module.",
     },
     SubcommandSpec {
