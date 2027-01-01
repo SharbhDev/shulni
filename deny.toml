@@ -25,6 +25,8 @@ allow = [
 
 exceptions = [
   { crate = "ring", allow = ["MIT", "ISC", "OpenSSL"] },
+  { crate = "foldhash", allow = ["Zlib"] },
+  { crate = "unicode-ident", allow = ["MIT", "Apache-2.0", "Unicode-3.0"] },
 ]
 
 [[licenses.clarify]]

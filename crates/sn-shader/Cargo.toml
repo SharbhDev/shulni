@@ -1,0 +1,25 @@
+[workspace]
+
+[package]
+name = "sn-shader"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.92.0"
+license = "Apache-2.0"
+repository = "https://github.com/Tantrh/shulni"
+authors = ["Sarvex ☠ Jatasra <sarvex@tantrh.com>"]
+publish = false
+
+[dependencies]
+naga = { version = "31.0.1", default-features = false, features = ["wgsl-in", "msl-out", "hlsl-out", "spv-out", "wgsl-out"] }
+blake3 = { version = "1.8.9", default-features = false, features = ["std", "pure"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+rust_2018_idioms = { level = "deny", priority = -1 }
+
+[lints.clippy]
+await_holding_lock = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+undocumented_unsafe_blocks = "deny"

@@ -11,3 +11,5 @@ Mirrored first-party components:
 
 Transitive third-party license notices:
 - ring (https://github.com/briansmith/ring, MIT AND ISC AND OpenSSL): transitive via rustls in sn-site TLS deployment client (clarified in deny.toml).
+- foldhash (https://github.com/orlp/foldhash, Zlib): transitive via hashbrown/indexmap in offline naga compiler filter crates/sn-shader (scoped exception in deny.toml).
+- unicode-ident (https://github.com/dtolnay/unicode-ident, (MIT OR Apache-2.0) AND Unicode-3.0): transitive via naga wgsl-in and proc-macro2/syn in crates/sn-shader (scoped exception in deny.toml).
