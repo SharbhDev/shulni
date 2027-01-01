@@ -5,7 +5,7 @@
 * **Version:** `0.0.1`
 * **Status:** Draft
 * **Standard:** ASD-STE100 Issue 9
-* **References:** [Design Index](./README.md) | [Shulni Architecture](./shulni.md) | [Roadmap](./roadmap.md) | [Feature Freeze](../features/freeze.md) | [Sharbh ADR-0009](https://github.com/Tantrh/sharbh/blob/main/adr/0009-shulini.md) | [Prangri Graphics Brief](https://github.com/Tantrh/prangri/blob/main/design/graphics.md) | [Sharbh Host Policy](https://github.com/Tantrh/sharbh/blob/main/design/graphics.md) | [Review Report](./rfc-shaders-review.md)
+* **References:** [Design Index](./README.md) | [Shulni Architecture](./shulni.md) | [Roadmap](./roadmap.md) | [Feature Freeze](../features/freeze.md) | [ADR-0014](../adr/0014-shaders.md) | [Sharbh ADR-0009](https://github.com/Tantrh/sharbh/blob/main/adr/0009-shulini.md) | [Prangri Graphics Brief](https://github.com/Tantrh/prangri/blob/main/design/graphics.md) | [Sharbh Host Policy](https://github.com/Tantrh/sharbh/blob/main/design/graphics.md) | [Review Report](./rfc-shaders-review.md)
 
 ## Overview
 
@@ -280,7 +280,7 @@ Phase 1 requires exact `schema_ver == 1` (defer `N-1` forward-skipping until `sc
 #### 8. `adr/NNNN-shaders.md` (Create at merge time), `adr/README.md` (Modify), and `features/freeze.md` (Modify)
 
 * **Type / Scope:** Governance records.
-* **Proposed Changes:** Assign merge-time `ADR-NNNN` (matching `adr/NNNN-shaders.md`) and `SN-FF-NNN` (`>= SN-FF-033`) IDs against live `Tantrh/shulni` `origin/main`.
+* **Proposed Changes:** Recorded as [ADR-0014](../adr/0014-shaders.md) (`adr/0014-shaders.md`) and `SN-FF-033` in [features/freeze.md](../features/freeze.md).
 
 ### Verification Plan
 

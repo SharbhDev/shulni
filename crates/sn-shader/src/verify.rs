@@ -41,7 +41,9 @@ impl<'a> Deadline<'a> {
         if budget_ms == 0 {
             return Err(ShaderError::timeout(file, budget_ms));
         }
-        let at = Instant::now() + Duration::from_millis(u64::from(budget_ms));
+        let at = Instant::now()
+            .checked_add(Duration::from_millis(u64::from(budget_ms)))
+            .ok_or_else(|| ShaderError::timeout(file, budget_ms))?;
         Ok(Self {
             file,
             budget_ms,
@@ -287,11 +289,13 @@ const fn is_wgsl_line_ending(ch: char) -> bool {
 }
 
 const fn is_disallowed_control(ch: char, in_line_comment: bool) -> bool {
+    if matches!(ch, '\t' | '\n' | '\r') {
+        return false;
+    }
     if matches!(ch, '\u{000B}' | '\u{000C}') {
         return !in_line_comment;
     }
-    matches!(ch, '\u{0000}'..='\u{0008}' | '\u{000E}'..='\u{001F}' | '\u{007F}'..='\u{009F}')
-        || crate::scrub::is_disallowed_invisible(ch)
+    crate::types::is_disallowed_unicode(ch)
 }
 
 fn parse_wgsl(file: &str, source: &str) -> Result<Module, ShaderError> {

@@ -179,23 +179,72 @@ fn emit_msl(
     Ok(text.into_bytes())
 }
 
+const HLSL_MAX_USER_GROUP: u32 = 252;
+const HLSL_SAMPLER_BUFFER_SPACE: u8 = 253;
+const HLSL_STANDARD_SAMPLER_HEAP_SPACE: u8 = 254;
+const HLSL_COMPARISON_SAMPLER_HEAP_SPACE: u8 = 255;
+const HLSL_SM5_MAX_CBV: u32 = 14;
+const HLSL_SM5_MAX_SRV: u32 = 128;
+const HLSL_SM5_MAX_SAMPLERS: u32 = 16;
+
 fn emit_hlsl(
     file: &str,
     module: &naga::Module,
     info: &naga::valid::ModuleInfo,
 ) -> Result<Vec<u8>, ShaderError> {
+    let mut entries: Vec<(
+        naga::ResourceBinding,
+        naga::AddressSpace,
+        naga::Handle<naga::Type>,
+    )> = module
+        .global_variables
+        .iter()
+        .filter_map(|(_, gv)| gv.binding.map(|rb| (rb, gv.space, gv.ty)))
+        .collect();
+    entries.sort_by_key(|(rb, _, _)| (rb.group, rb.binding));
+
     let mut binding_map = naga::back::hlsl::BindingMap::new();
-    for (_, gv) in module.global_variables.iter() {
-        let Some(rb) = gv.binding else {
-            continue;
-        };
+    let mut next_cbv: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
+    let mut next_srv: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
+    let mut next_smp: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
+    let mut sampler_groups: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+
+    for (rb, space_kind, ty) in entries {
+        if rb.group > HLSL_MAX_USER_GROUP {
+            return Err(ShaderError::emit(
+                file,
+                "hlsl bind group exceeds reserved user space limit",
+            ));
+        }
         let space = u8::try_from(rb.group)
             .map_err(|_| ShaderError::emit(file, "hlsl register space overflow"))?;
+        let register = match space_kind {
+            naga::AddressSpace::Uniform => {
+                alloc_dense_slot(file, &mut next_cbv, rb.group, HLSL_SM5_MAX_CBV, "cbv")?
+            }
+            naga::AddressSpace::Handle => match module.types[ty].inner {
+                naga::TypeInner::Image { .. } => {
+                    alloc_dense_slot(file, &mut next_srv, rb.group, HLSL_SM5_MAX_SRV, "srv")?
+                }
+                naga::TypeInner::Sampler { .. } => {
+                    sampler_groups.insert(rb.group);
+                    alloc_dense_slot(
+                        file,
+                        &mut next_smp,
+                        rb.group,
+                        HLSL_SM5_MAX_SAMPLERS,
+                        "sampler",
+                    )?
+                }
+                _ => continue,
+            },
+            _ => continue,
+        };
         binding_map.insert(
             rb,
             naga::back::hlsl::BindTarget {
                 space,
-                register: rb.binding,
+                register,
                 binding_array_size: None,
                 dynamic_storage_buffer_offsets_index: None,
                 restrict_indexing: false,
@@ -203,9 +252,44 @@ fn emit_hlsl(
         );
     }
 
+    let mut sampler_buffer_binding_map = naga::back::hlsl::SamplerIndexBufferBindingMap::new();
+    for (idx, group) in sampler_groups.into_iter().enumerate() {
+        let reg = u32::try_from(idx)
+            .map_err(|_| ShaderError::emit(file, "hlsl sampler buffer index overflow"))?;
+        sampler_buffer_binding_map.insert(
+            naga::back::hlsl::SamplerIndexBufferKey { group },
+            naga::back::hlsl::BindTarget {
+                space: HLSL_SAMPLER_BUFFER_SPACE,
+                register: reg,
+                binding_array_size: None,
+                dynamic_storage_buffer_offsets_index: None,
+                restrict_indexing: false,
+            },
+        );
+    }
+
+    let sampler_heap_target = naga::back::hlsl::SamplerHeapBindTargets {
+        standard_samplers: naga::back::hlsl::BindTarget {
+            space: HLSL_STANDARD_SAMPLER_HEAP_SPACE,
+            register: 0,
+            binding_array_size: None,
+            dynamic_storage_buffer_offsets_index: None,
+            restrict_indexing: false,
+        },
+        comparison_samplers: naga::back::hlsl::BindTarget {
+            space: HLSL_COMPARISON_SAMPLER_HEAP_SPACE,
+            register: 0,
+            binding_array_size: None,
+            dynamic_storage_buffer_offsets_index: None,
+            restrict_indexing: false,
+        },
+    };
+
     let options = naga::back::hlsl::Options {
         shader_model: naga::back::hlsl::ShaderModel::V5_0,
         binding_map,
+        sampler_heap_target,
+        sampler_buffer_binding_map,
         fake_missing_bindings: false,
         zero_initialize_workgroup_memory: true,
         restrict_indexing: true,
@@ -219,6 +303,27 @@ fn emit_hlsl(
         .write(module, info, None)
         .map_err(|err| ShaderError::emit(file, format!("hlsl emit failed: {err}")))?;
     Ok(text.into_bytes())
+}
+
+fn alloc_dense_slot(
+    file: &str,
+    counters: &mut std::collections::BTreeMap<u32, u32>,
+    group: u32,
+    max_slots: u32,
+    label: &str,
+) -> Result<u32, ShaderError> {
+    let slot = counters.entry(group).or_insert(0);
+    let current = *slot;
+    if current >= max_slots {
+        return Err(ShaderError::emit(
+            file,
+            format!("hlsl {label} register count exceeds SM 5.0 limit ({max_slots})"),
+        ));
+    }
+    *slot = current
+        .checked_add(1)
+        .ok_or_else(|| ShaderError::emit(file, format!("hlsl {label} slot overflow")))?;
+    Ok(current)
 }
 
 fn emit_spirv(

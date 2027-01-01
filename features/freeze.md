@@ -8,7 +8,7 @@
 
 This document locks the planned feature contract through `v1.0.0` (`SN-FF-*`) and records features permanently excluded from Shulni (`SN-AF-*`).
 
-## 1. Frozen Core Features (`SN-FF-001` to `SN-FF-032`)
+## 1. Frozen Core Features (`SN-FF-001` to `SN-FF-033`)
 
 | ID | Feature | Target | Status |
 | :--- | :--- | :--- | :--- |
@@ -44,6 +44,7 @@ This document locks the planned feature contract through `v1.0.0` (`SN-FF-*`) an
 | `SN-FF-030` | Host `Sharbh` ADE core (`srxd`, `srx-pty`, `srx-editor`, `srx-agent`, `srx-vcs`, `srx-lint`) | `v0.3.0` | In Progress (`stdlib/sharbh-core` 7 ADE kernels incl. `srx-kit` live) |
 | `SN-FF-031` | Full `Stage 2a == Stage 2b` self-host (`G8`), `sn-lsp`, DWARF v5 | `v0.4.0` | In Progress (`sn-lsp` workspace-wide, DWARF v5 / `name` sections, 64-sample `wave4/selfhost` with `I8`–`I64`, unary `-`, `Handle<T>`, `const Bool`, 2-deep nested `match`, struct-payload `match` inference, multi-segment `use` and qualified calls, block-bodied `let-if`, field borrows, `127/128` functions, `stage2_core.wasm = 260,709 B`, 34 verbatim production files incl. full 11/11 `prangri-core`, 8/8 `sharbh-core`, and 5/5 `sn-sys` parity suites plus 4/6 `sn-base` kernels, and 4-module `Stage 2a->2b==2c` fixed point; full `G8` deferred in `SN-DEF-008`) |
 | `SN-FF-032` | Public `v1.0.0` freeze, `SHA-256` registry, `72 h` soak, SBOM/attestation | `v1.0.0` | In Progress (`crates/sn-reg`, `srx-sn --depot`, `sn-lsp --depot` air-gapped `sn.depot.yaml` workflow, CycloneDX `1.6` + DSSE release, `9` fuzz targets, and 6-crate soak CI live; `72 h` soak and `10M` libFuzzer runs planned) |
+| `SN-FF-033` | Isolated `sn-shader` WGSL verifier and deterministic `SRXSPK01` pack (`ADR-0014`) | `v0.0.1` | Implemented (`crates/sn-shader`, `--stdio`, `--pack`, `--verify-pack`) |
 
 ## 2. Refused Anti-Features (`SN-AF-001` to `SN-AF-012`)
 

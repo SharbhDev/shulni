@@ -378,3 +378,11 @@ pub struct EnvelopeV1 {
     /// Standard base64 payload for binary targets (`spv`).
     pub payload_b64: Option<String>,
 }
+
+/// Returns `true` for control, BiDi, invisible-format, filler, variation-selector,
+/// and Unicode tag scalar values forbidden in shader inputs, metadata, and terminal output.
+#[must_use]
+pub const fn is_disallowed_unicode(ch: char) -> bool {
+    matches!(ch, '\u{0000}'..='\u{001F}' | '\u{007F}'..='\u{009F}')
+        || crate::scrub::is_disallowed_invisible(ch)
+}

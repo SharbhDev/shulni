@@ -1,12 +1,17 @@
-//! Pure-safe `--stdio` filter CLI for `sn-shader`.
+//! Pure-safe `--stdio`, `--pack`, and `--verify-pack` CLI for `sn-shader`.
 
 use std::ffi::OsString;
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use sn_shader::compile_source;
 use sn_shader::envelope::{encode_diagnostic_json, encode_envelope_json};
+use sn_shader::pack::{
+    MAX_PACK_BYTES, build_shader_pack_with_label, encode_pack_summary_json, verify_shader_pack,
+};
 use sn_shader::scrub::{has_control_or_invisible, scrub_terminal_text};
 use sn_shader::types::{
     DEFAULT_TIMEOUT_MS, DiagnosticCode, MAX_SOURCE_BYTES, MAX_TIMEOUT_MS, ProfileTier,
@@ -23,14 +28,22 @@ enum OutputFormat {
     Json,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunMode {
+    Stdio,
+    Pack,
+    VerifyPack,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct CliArgs {
-    stdio: bool,
+    mode: Option<RunMode>,
     target: ShaderTarget,
     profile: ProfileTier,
     format: OutputFormat,
     timeout_ms: u32,
     file_label: String,
+    out_path: Option<PathBuf>,
     help: bool,
 }
 
@@ -78,55 +91,29 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    if !args.stdio {
-        let _ = writeln!(io::stderr(), "error: --stdio is required in Phase 1");
-        return ExitCode::from(1);
-    }
-
-    let raw = match read_bounded_stdin(MAX_SOURCE_BYTES + 1) {
-        Ok(bytes) => bytes,
-        Err(err) => {
+    match args.mode {
+        Some(RunMode::Stdio) => run_stdio(&args),
+        Some(RunMode::Pack) => run_pack(&args),
+        Some(RunMode::VerifyPack) => run_verify_pack(&args),
+        None => {
             let _ = writeln!(
                 io::stderr(),
-                "error: {}",
-                sanitize_stderr(&format!("failed to read stdin: {err}"))
+                "error: specify one of --stdio, --pack, or --verify-pack"
             );
-            return ExitCode::from(1);
+            ExitCode::from(1)
         }
-    };
-
-    if raw.len() > MAX_SOURCE_BYTES {
-        let diag = ShaderDiagnostic::bounded(
-            args.file_label,
-            1,
-            1,
-            DiagnosticCode::Size,
-            MAX_SOURCE_BYTES as u64,
-            raw.len() as u64,
-            "source exceeds maximum byte limit",
-        );
-        emit_diagnostic(args.format, &diag);
-        return ExitCode::from(2);
     }
+}
 
-    let source = match std::str::from_utf8(&raw) {
+fn run_stdio(args: &CliArgs) -> ExitCode {
+    let source = match read_bounded_utf8_stdin(args) {
         Ok(s) => s,
-        Err(err) => {
-            let diag = ShaderDiagnostic::simple(
-                args.file_label,
-                1,
-                1,
-                DiagnosticCode::Parse,
-                format!("invalid UTF-8 input: {err}"),
-            );
-            emit_diagnostic(args.format, &diag);
-            return ExitCode::from(2);
-        }
+        Err(code) => return code,
     };
 
     match compile_source(
         &args.file_label,
-        source,
+        &source,
         args.profile,
         args.target,
         args.timeout_ms,
@@ -157,10 +144,270 @@ fn main() -> ExitCode {
         }
         Err(err) => {
             emit_diagnostic(args.format, &err.diagnostic);
-            let code = u8::try_from(err.exit_code).unwrap_or(2);
-            ExitCode::from(code)
+            ExitCode::from(u8::try_from(err.exit_code).unwrap_or(2))
         }
     }
+}
+
+fn run_pack(args: &CliArgs) -> ExitCode {
+    let source = match read_bounded_utf8_stdin(args) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+
+    let pack_bytes = match build_shader_pack_with_label(
+        &args.file_label,
+        &source,
+        args.profile,
+        args.timeout_ms,
+    ) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            emit_diagnostic(args.format, &err.diagnostic);
+            return ExitCode::from(u8::try_from(err.exit_code).unwrap_or(2));
+        }
+    };
+
+    if let Some(out_path) = &args.out_path {
+        if let Err(msg) = write_file_atomic_no_symlink(out_path, &pack_bytes) {
+            let _ = writeln!(io::stderr(), "error: {}", sanitize_stderr(&msg));
+            return ExitCode::from(1);
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    let mut stdout = io::stdout().lock();
+    if let Err(err) = stdout.write_all(&pack_bytes) {
+        let _ = writeln!(
+            io::stderr(),
+            "error: {}",
+            sanitize_stderr(&format!("failed to write stdout: {err}"))
+        );
+        return ExitCode::from(1);
+    }
+    ExitCode::SUCCESS
+}
+
+fn run_verify_pack(args: &CliArgs) -> ExitCode {
+    let limit = MAX_PACK_BYTES.saturating_add(1);
+    let raw = match read_bounded_stdin(limit) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            let _ = writeln!(
+                io::stderr(),
+                "error: {}",
+                sanitize_stderr(&format!("failed to read stdin: {err}"))
+            );
+            return ExitCode::from(1);
+        }
+    };
+
+    if raw.len() > MAX_PACK_BYTES {
+        let diag = ShaderDiagnostic::bounded(
+            args.file_label.clone(),
+            1,
+            1,
+            DiagnosticCode::Size,
+            MAX_PACK_BYTES as u64,
+            raw.len() as u64,
+            "shader pack exceeds maximum byte limit",
+        );
+        emit_diagnostic(args.format, &diag);
+        return ExitCode::from(2);
+    }
+
+    match verify_shader_pack(&raw) {
+        Ok(pack) => {
+            let mut stdout = io::stdout().lock();
+            if let Err(err) = writeln!(stdout, "{}", encode_pack_summary_json(&pack)) {
+                let _ = writeln!(
+                    io::stderr(),
+                    "error: {}",
+                    sanitize_stderr(&format!("failed to write stdout: {err}"))
+                );
+                return ExitCode::from(1);
+            }
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            emit_diagnostic(args.format, &err.diagnostic);
+            ExitCode::from(u8::try_from(err.exit_code).unwrap_or(2))
+        }
+    }
+}
+
+fn read_bounded_utf8_stdin(args: &CliArgs) -> Result<String, ExitCode> {
+    let limit = MAX_SOURCE_BYTES.saturating_add(1);
+    let raw = read_bounded_stdin(limit).map_err(|err| {
+        let _ = writeln!(
+            io::stderr(),
+            "error: {}",
+            sanitize_stderr(&format!("failed to read stdin: {err}"))
+        );
+        ExitCode::from(1)
+    })?;
+
+    if raw.len() > MAX_SOURCE_BYTES {
+        let diag = ShaderDiagnostic::bounded(
+            args.file_label.clone(),
+            1,
+            1,
+            DiagnosticCode::Size,
+            MAX_SOURCE_BYTES as u64,
+            raw.len() as u64,
+            "source exceeds maximum byte limit",
+        );
+        emit_diagnostic(args.format, &diag);
+        return Err(ExitCode::from(2));
+    }
+
+    String::from_utf8(raw).map_err(|err| {
+        let diag = ShaderDiagnostic::simple(
+            args.file_label.clone(),
+            1,
+            1,
+            DiagnosticCode::Parse,
+            format!("invalid UTF-8 input: {err}"),
+        );
+        emit_diagnostic(args.format, &diag);
+        ExitCode::from(2)
+    })
+}
+
+fn write_file_atomic_no_symlink(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if path.as_os_str().is_empty() {
+        return Err("output path must not be empty".to_owned());
+    }
+    let display = sanitize_stderr(&path.display().to_string());
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(format!("refusing to write symlink target '{display}'"));
+            }
+            if meta.is_dir() {
+                return Err(format!("refusing to write directory target '{display}'"));
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(format!(
+                "failed to inspect output path '{display}': {}",
+                sanitize_stderr(&err.to_string())
+            ));
+        }
+    }
+
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    #[cfg(unix)]
+    reject_symlink_ancestors(parent, &display)?;
+
+    let pid = std::process::id();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+
+    let mut temp_path: Option<PathBuf> = None;
+    let mut temp_file: Option<fs::File> = None;
+    for attempt in 0u32..16 {
+        let candidate = parent.join(format!(".sn-shader-tmp-{pid}-{nanos}-{attempt}"));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600);
+        }
+        match opts.open(&candidate) {
+            Ok(file) => {
+                temp_path = Some(candidate);
+                temp_file = Some(file);
+                break;
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(format!(
+                    "failed to create temp file for '{display}': {}",
+                    sanitize_stderr(&err.to_string())
+                ));
+            }
+        }
+    }
+
+    let (tmp_path, mut file) = match (temp_path, temp_file) {
+        (Some(p), Some(f)) => (p, f),
+        _ => {
+            return Err(format!(
+                "failed to allocate unique temp file for '{display}'"
+            ));
+        }
+    };
+
+    let write_res = file
+        .write_all(bytes)
+        .and_then(|()| file.flush())
+        .and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "failed to write temp file for '{display}': {}",
+            sanitize_stderr(&err.to_string())
+        ));
+    }
+
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "failed to rename temp file to '{display}': {}",
+            sanitize_stderr(&err.to_string())
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn reject_symlink_ancestors(parent: &Path, display: &str) -> Result<(), String> {
+    let mut current = PathBuf::new();
+    for component in parent.components() {
+        current.push(component);
+        let meta = match fs::symlink_metadata(&current) {
+            Ok(m) => m,
+            Err(err) => {
+                return Err(format!(
+                    "failed to inspect parent path for '{display}': {}",
+                    sanitize_stderr(&err.to_string())
+                ));
+            }
+        };
+        if meta.file_type().is_symlink() && !is_macos_system_root_symlink(&current) {
+            return Err(format!(
+                "refusing symlink ancestor in output path '{display}'"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn is_macos_system_root_symlink(path: &Path) -> bool {
+    let expected = match path.as_os_str().to_str() {
+        Some("/tmp") => "private/tmp",
+        Some("/var") => "private/var",
+        Some("/etc") => "private/etc",
+        _ => return false,
+    };
+    matches!(
+        fs::read_link(path).ok().and_then(|t| t.to_str().map(str::to_owned)),
+        Some(target) if target == expected || target == format!("/{expected}")
+    )
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn is_macos_system_root_symlink(_path: &Path) -> bool {
+    false
 }
 
 fn read_bounded_stdin(limit: usize) -> io::Result<Vec<u8>> {
@@ -254,6 +501,14 @@ fn set_once<T>(slot: &mut Option<T>, flag: &str, value: T) -> Result<(), String>
     Ok(())
 }
 
+fn set_mode(slot: &mut Option<RunMode>, next: RunMode) -> Result<(), String> {
+    if slot.is_some() {
+        return Err("specify only one of --stdio, --pack, or --verify-pack".to_owned());
+    }
+    *slot = Some(next);
+    Ok(())
+}
+
 fn parse_target_value(slot: &mut Option<ShaderTarget>, raw: &str) -> Result<(), String> {
     let parsed = ShaderTarget::parse_cli(raw).ok_or_else(|| format!("invalid --target '{raw}'"))?;
     set_once(slot, "--target", parsed)
@@ -292,29 +547,32 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
     if args.len() > MAX_CLI_ARGS {
         return Err(format!("too many arguments (max {MAX_CLI_ARGS})"));
     }
-    let mut stdio = false;
+    let mut mode: Option<RunMode> = None;
     let mut help = false;
     let mut target: Option<ShaderTarget> = None;
     let mut profile: Option<ProfileTier> = None;
     let mut format: Option<OutputFormat> = None;
     let mut timeout_ms: Option<u32> = None;
     let mut file_label: Option<String> = None;
+    let mut out_path: Option<PathBuf> = None;
 
     let mut i = 0usize;
     while i < args.len() {
         let arg = args[i].as_str();
         match arg {
-            "--stdio" => {
-                if stdio {
-                    return Err("duplicate --stdio argument".to_owned());
-                }
-                stdio = true;
-            }
+            "--stdio" => set_mode(&mut mode, RunMode::Stdio)?,
+            "--pack" => set_mode(&mut mode, RunMode::Pack)?,
+            "--verify-pack" => set_mode(&mut mode, RunMode::VerifyPack)?,
             "--help" | "-h" => {
                 if args.len() != 1 {
                     return Err(format!("unexpected arguments with '{arg}'"));
                 }
                 help = true;
+            }
+            "--out" => {
+                i += 1;
+                let val = next_slice_value(args, i, "--out")?;
+                set_once(&mut out_path, "--out", PathBuf::from(val))?;
             }
             "--target" => {
                 i += 1;
@@ -343,7 +601,9 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
                 set_once(&mut file_label, "--file", validated)?;
             }
             other => {
-                if let Some(val) = other.strip_prefix("--target=") {
+                if let Some(val) = other.strip_prefix("--out=") {
+                    set_once(&mut out_path, "--out", PathBuf::from(val))?;
+                } else if let Some(val) = other.strip_prefix("--target=") {
                     parse_target_value(&mut target, val)?;
                 } else if let Some(val) = other.strip_prefix("--profile=") {
                     parse_profile_value(&mut profile, val)?;
@@ -362,13 +622,18 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
         i += 1;
     }
 
+    if out_path.is_some() && !help && mode != Some(RunMode::Pack) {
+        return Err("--out is valid only with --pack".to_owned());
+    }
+
     Ok(CliArgs {
-        stdio,
+        mode,
         target: target.unwrap_or(ShaderTarget::Wgsl),
         profile: profile.unwrap_or(ProfileTier::Layer0BgV1),
         format: format.unwrap_or(OutputFormat::Json),
         timeout_ms: timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS),
         file_label: file_label.unwrap_or_else(|| "<stdin>".to_owned()),
+        out_path,
         help,
     })
 }
@@ -385,6 +650,8 @@ fn print_help() {
          \n\
          Usage:\n\
          \tsn-shader --stdio [--target <msl|hlsl|spv|wgsl>] [--profile <layer0_bg_v1|builtin_post_fx_v1>] [--format <text|json>] [--timeout-ms <u32>] [--file <label>]\n\
+         \tsn-shader --pack [--profile <layer0_bg_v1|builtin_post_fx_v1>] [--out <path>] [--timeout-ms <u32>] [--file <label>]\n\
+         \tsn-shader --verify-pack\n\
          \n\
          Exit codes: 0 ok, 1 cli/io error, 2 verify fail, 3 emit fail, 124 timeout"
     );
@@ -424,7 +691,7 @@ mod tests {
             "--timeout-ms=0",
             "--file=shaders/bg.wgsl",
         ]))?;
-        assert!(eq.stdio);
+        assert_eq!(eq.mode, Some(RunMode::Stdio));
         assert_eq!(eq.target, ShaderTarget::Msl);
         assert_eq!(eq.profile, ProfileTier::BuiltinPostFxV1);
         assert_eq!(eq.format, OutputFormat::Text);
@@ -433,6 +700,9 @@ mod tests {
 
         for bad in [
             s(&["--stdio", "--stdio"]),
+            s(&["--stdio", "--pack"]),
+            s(&["--stdio", "--verify-pack"]),
+            s(&["--stdio", "--out", "a.spk"]),
             s(&["--stdio", "--target", "wgsl", "--target=msl"]),
             s(&[
                 "--stdio",

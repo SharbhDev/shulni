@@ -160,7 +160,7 @@ pub fn encode_base64(input: &[u8]) -> String {
     out
 }
 
-fn push_json_str(out: &mut String, s: &str) {
+pub(crate) fn push_json_str(out: &mut String, s: &str) {
     out.push('"');
     for ch in s.chars() {
         match ch {
@@ -171,10 +171,7 @@ fn push_json_str(out: &mut String, s: &str) {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20
-                || ('\u{007F}'..='\u{009F}').contains(&c)
-                || crate::scrub::is_disallowed_invisible(c) =>
-            {
+            c if crate::types::is_disallowed_unicode(c) => {
                 let mut buf = [0u16; 2];
                 for unit in c.encode_utf16(&mut buf) {
                     let _ = write!(out, "\\u{unit:04x}");
