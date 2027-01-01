@@ -962,7 +962,7 @@ fn unquote_depot_yaml(raw: &str) -> String {
 /// Rejects empty, backslash, control, BiDi, or Tag characters in manifest dependency paths.
 /// Containment policy (absolute paths, `..`, symlinks) is enforced by `pkg.rs`.
 pub fn validate_manifest_dep_path_syntax(rel: &str) -> Result<(), String> {
-    if rel.is_empty() {
+    if rel.trim().is_empty() {
         return Err("Path must not be empty.".to_owned());
     }
     if rel.contains('\\') || rel.contains('\0') {
@@ -974,13 +974,18 @@ pub fn validate_manifest_dep_path_syntax(rel: &str) -> Result<(), String> {
     {
         return Err(format!("Control or invisible character in path: '{rel}'."));
     }
+    for seg in rel.split('/') {
+        if is_windows_reserved_stem(seg) {
+            return Err(format!("Reserved device segment rejected: '{rel}'."));
+        }
+    }
     Ok(())
 }
 
 /// Rejects empty, absolute, backslash, drive-prefixed, control/invisible-char, or empty-segment paths.
 /// Allows relative `..` segments syntactically; callers enforce canonical root containment.
 pub fn validate_path_hygiene(rel: &str) -> Result<(), String> {
-    if rel.is_empty() {
+    if rel.trim().is_empty() {
         return Err("Path must not be empty.".to_owned());
     }
     if rel.starts_with('/') || rel.contains('\\') || rel.contains('\0') || rel.contains(':') {
@@ -993,8 +998,11 @@ pub fn validate_path_hygiene(rel: &str) -> Result<(), String> {
         return Err(format!("Control or invisible character in path: '{rel}'."));
     }
     for seg in rel.split('/') {
-        if seg.is_empty() {
+        if seg.trim().is_empty() {
             return Err(format!("Empty path segment rejected: '{rel}'."));
+        }
+        if is_windows_reserved_stem(seg) {
+            return Err(format!("Reserved device segment rejected: '{rel}'."));
         }
     }
     Ok(())
@@ -3116,5 +3124,36 @@ mod tests {
             find_forbidden_source_unicode("fn f() {\n    // café \u{202E}\n}\n"),
             Some((22, 2, 14, '\u{202E}'))
         );
+    }
+
+    #[test]
+    fn path_validators_reject_blank_and_windows_reserved_segments() {
+        for bad in [
+            "   ",
+            "CONIN$/mod.sn",
+            "CONOUT$",
+            "dir/NUL.sn",
+            "com0/lib.sn",
+            "dir/lpt0.sn",
+            "dir/CON .sn",
+        ] {
+            assert!(
+                validate_manifest_dep_path_syntax(bad).is_err(),
+                "expected validate_manifest_dep_path_syntax rejection for {bad:?}"
+            );
+            assert!(
+                validate_path_hygiene(bad).is_err(),
+                "expected validate_path_hygiene rejection for {bad:?}"
+            );
+            assert!(
+                validate_safe_rel_path(bad).is_err(),
+                "expected validate_safe_rel_path rejection for {bad:?}"
+            );
+        }
+        assert!(validate_manifest_dep_path_syntax("pkg/sub/lib.sn").is_ok());
+        assert!(validate_path_hygiene("pkg/sub/lib.sn").is_ok());
+        assert!(validate_safe_rel_path("pkg/sub/lib.sn").is_ok());
+        assert!(validate_manifest_dep_path_syntax("../sibling/lib.sn").is_ok());
+        assert!(validate_path_hygiene("../sibling/lib.sn").is_ok());
     }
 }
