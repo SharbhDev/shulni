@@ -23,6 +23,8 @@ mod compiler_native_map_trap;
 mod compiler_native_pkg;
 mod compiler_native_scrub;
 mod compiler_native_sha256;
+mod compiler_native_worker;
+mod compiler_native_worker_queries;
 pub mod compiler_seed;
 pub mod compiler_seed_scale;
 pub mod docs;

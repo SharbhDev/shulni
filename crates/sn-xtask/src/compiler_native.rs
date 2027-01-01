@@ -12,6 +12,8 @@ use crate::compiler_native_map_trap::MAP_TRAP_C_SRC;
 use crate::compiler_native_pkg::LOCK_AND_BUNDLE_C_SRC;
 use crate::compiler_native_scrub::SCRUB_AND_YAML_C_SRC;
 use crate::compiler_native_sha256::SHA256_AND_LOCK_C_SRC;
+use crate::compiler_native_worker::{WORKER_C_SRC, smoke_test_native_worker};
+use crate::compiler_native_worker_queries::WORKER_QUERIES_C_SRC;
 use crate::compiler_seed::SeedScale;
 use crate::compiler_seed_scale::HOST_STAGE2_LIB_SN;
 use std::fs;
@@ -86,6 +88,7 @@ const CLI_MAIN_C_SRC: &str = concat!(
     "    if (strcmp(cmd, \"cas-index\") == 0) return s0_cmd_cas_index(argc, argv);\n",
     "    if (strcmp(cmd, \"cas-patch\") == 0) return s0_cmd_cas_patch(argc, argv);\n",
     "    if (strcmp(cmd, \"budget\") == 0) return s0_cmd_budget(argc, argv);\n",
+    "    if (strcmp(cmd, \"worker\") == 0) return s0_cmd_worker(argc, argv);\n",
     "    if (strcmp(cmd, \"check\") == 0) {\n",
     "        is_pkg = 0; is_emit = 0; is_lock = 0;\n",
     "    } else if (strcmp(cmd, \"emit-c11\") == 0 || strcmp(cmd, \"emit-c23\") == 0) {\n",
@@ -199,8 +202,8 @@ const CLI_MAIN_C_SRC: &str = concat!(
 ///
 /// Supports `--version`/`-V`, `check`, `emit-c11`/`emit-c23`, `pkg-check`,
 /// `pkg-emit-c11`/`pkg-emit-c23`, `pkg-lock`, `stdlib-index`, `grammar-ebnf`,
-/// `guide`, `inspect-wave`, `map-trap`, `cas-index`, `cas-patch`, and `budget`, with cryptographic
-/// `sn.lock` SHA-256 verification and `SRX_SN_BACKEND=rust` exit code `4`.
+/// `guide`, `inspect-wave`, `map-trap`, `cas-index`, `cas-patch`, `budget`, and `worker`,
+/// with cryptographic `sn.lock` SHA-256 verification and `SRX_SN_BACKEND=rust` exit code `4`.
 pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
     static DRIVER: OnceLock<String> = OnceLock::new();
     DRIVER.get_or_init(|| {
@@ -217,6 +220,8 @@ pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
                 + CAS_SCAN_C_SRC.len()
                 + CAS_C_SRC.len()
                 + BUDGET_C_SRC.len()
+                + WORKER_QUERIES_C_SRC.len()
+                + WORKER_C_SRC.len()
                 + CLI_MAIN_C_SRC.len(),
         );
         s.push_str(PKG_AND_FS_C_SRC);
@@ -230,6 +235,8 @@ pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
         s.push_str(CAS_SCAN_C_SRC);
         s.push_str(CAS_C_SRC);
         s.push_str(BUDGET_C_SRC);
+        s.push_str(WORKER_QUERIES_C_SRC);
+        s.push_str(WORKER_C_SRC);
         s.push_str(CLI_MAIN_C_SRC);
         s
     })
@@ -458,6 +465,7 @@ fn smoke_test_native_compiler(
     smoke_test_native_map_trap(bin_path, oracle_bin)?;
     smoke_test_native_cas(repo_root, bin_path)?;
     smoke_test_native_budget(repo_root, bin_path, oracle_bin)?;
+    smoke_test_native_worker(bin_path)?;
     let retired = Command::new(bin_path)
         .env("SRX_SN_BACKEND", "rust")
         .arg("--version")
@@ -1214,6 +1222,8 @@ mod tests {
         assert!(src.contains("s0_cmd_budget"));
         assert!(src.contains("s0_analyze_stack_closure"));
         assert!(src.contains("rp2350_estimated_sram_bytes"));
+        assert!(src.contains("s0_cmd_worker"));
+        assert!(src.contains("s0_w_build_lsp_query_payload"));
     }
 
     #[test]
