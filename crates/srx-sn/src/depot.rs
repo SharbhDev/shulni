@@ -1025,7 +1025,11 @@ fn finalize_depot_entry(
     seen_dir_names: &mut BTreeSet<String>,
     entry: DepotPkgEntry,
 ) -> Result<(), String> {
-    if entry.name.is_empty() || entry.version.is_empty() {
+    if entry.name.trim().is_empty()
+        || entry.version.trim().is_empty()
+        || entry.name.starts_with('-')
+        || entry.version.starts_with('-')
+    {
         return Err("sn.depot.yaml package entry missing name or version.".to_owned());
     }
     if has_control_or_invisible(&entry.name) || has_control_or_invisible(&entry.version) {
@@ -1249,10 +1253,10 @@ pub fn parse_depot_index(yaml: &str) -> Result<DepotIndex, String> {
             "Unsupported sn.depot.yaml schema_version {schema_version}."
         ));
     }
-    if !seen_root_name || root_name.is_empty() {
+    if !seen_root_name || root_name.trim().is_empty() || root_name.starts_with('-') {
         return Err("sn.depot.yaml missing root_name.".to_owned());
     }
-    if !seen_root_version || root_version.is_empty() {
+    if !seen_root_version || root_version.trim().is_empty() || root_version.starts_with('-') {
         return Err("sn.depot.yaml missing root_version.".to_owned());
     }
     if packages.is_empty() {
@@ -3494,5 +3498,46 @@ mod tests {
         assert!(validate_safe_rel_path("pkg/sub/lib.sn").is_ok());
         assert!(validate_manifest_dep_path_syntax("../sibling/lib.sn").is_ok());
         assert!(validate_path_hygiene("../sibling/lib.sn").is_ok());
+    }
+
+    #[test]
+    fn parse_depot_index_rejects_blank_or_dash_prefixed_names_and_versions() {
+        let pin = "a".repeat(64);
+        let valid = format!(
+            "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"pkg\"\n    version: \"0.1.0\"\n    dir_name: \"pkg\"\n    sha256: \"{pin}\"\n    mcu_ready: true\n"
+        );
+        assert!(parse_depot_index(&valid).is_ok());
+
+        for bad in [
+            format!(
+                "schema_version: 1\nroot_name: \"   \"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"pkg\"\n    version: \"0.1.0\"\n    dir_name: \"pkg\"\n    sha256: \"{pin}\"\n    mcu_ready: true\n"
+            ),
+            format!(
+                "schema_version: 1\nroot_name: \"-app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"pkg\"\n    version: \"0.1.0\"\n    dir_name: \"pkg\"\n    sha256: \"{pin}\"\n    mcu_ready: true\n"
+            ),
+            format!(
+                "schema_version: 1\nroot_name: \"app\"\nroot_version: \"   \"\npackages:\n  - name: \"pkg\"\n    version: \"0.1.0\"\n    dir_name: \"pkg\"\n    sha256: \"{pin}\"\n    mcu_ready: true\n"
+            ),
+            format!(
+                "schema_version: 1\nroot_name: \"app\"\nroot_version: \"-0.1.0\"\npackages:\n  - name: \"pkg\"\n    version: \"0.1.0\"\n    dir_name: \"pkg\"\n    sha256: \"{pin}\"\n    mcu_ready: true\n"
+            ),
+            format!(
+                "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"   \"\n    version: \"0.1.0\"\n    dir_name: \"pkg\"\n    sha256: \"{pin}\"\n    mcu_ready: true\n"
+            ),
+            format!(
+                "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"-pkg\"\n    version: \"0.1.0\"\n    dir_name: \"pkg\"\n    sha256: \"{pin}\"\n    mcu_ready: true\n"
+            ),
+            format!(
+                "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"pkg\"\n    version: \"   \"\n    dir_name: \"pkg\"\n    sha256: \"{pin}\"\n    mcu_ready: true\n"
+            ),
+            format!(
+                "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"pkg\"\n    version: \"-0.1.0\"\n    dir_name: \"pkg\"\n    sha256: \"{pin}\"\n    mcu_ready: true\n"
+            ),
+        ] {
+            assert!(
+                parse_depot_index(&bad).is_err(),
+                "expected rejection for depot index:\n{bad}"
+            );
+        }
     }
 }
