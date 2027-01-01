@@ -13,9 +13,9 @@ This folder holds print-flattened Register A vector masters for Shulni. Every sh
 <!-- srx:brand:start:inventory_print -->
 | Path | Bytes | SHA-256 |
 | :--- | ---: | :--- |
-| `brand/print/mark-dark.svg` | 592 | `2c1f80b5cff6` |
-| `brand/print/mark-light.svg` | 593 | `1c92043b134f` |
-| `brand/print/sticker-diecut.svg` | 861 | `1a593a8774df` |
+| `brand/print/mark-dark.svg` | 932 | `7b7beac70271` |
+| `brand/print/mark-light.svg` | 933 | `442f50b99da6` |
+| `brand/print/sticker-diecut.svg` | 1201 | `15d047d06997` |
 <!-- srx:brand:end:inventory_print -->
 
 ## Usage

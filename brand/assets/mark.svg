@@ -1,13 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Shulni geometric mark">
-  <rect x="12" y="12" width="232" height="232" rx="54" fill="#08241A" stroke="#08241A" stroke-width="3" />
-  <g>
-    <path d="M116 146 C86 124 58 98 34 68 C50 112 74 144 108 164 Z" fill="#6EE7B7" />
-    <path d="M112 168 C82 154 60 136 44 114 C60 148 82 174 112 186 Z" fill="#10B981" />
-    <path d="M116 190 C94 182 78 172 66 158 C78 182 96 196 120 204 Z" fill="#047857" />
-    <path d="M148 34 L178 62 L178 192 L148 220 L118 192 L118 62 Z" fill="#0F2F23" />
-    <path d="M148 48 L156 80 L151 76 L151 190 L148 206 L145 190 L145 76 L140 80 Z" fill="#ECFDF5" />
-    <path d="M144 118 C128 118 118 108 116 90 L114 70 L124 88 C126 102 132 110 144 110 Z" fill="#ECFDF5" />
-    <path d="M152 118 C168 118 178 108 180 90 L182 70 L172 88 C170 102 164 110 152 110 Z" fill="#ECFDF5" />
-    <path d="M104 134 C108 158 120 172 138 172 C156 172 168 158 172 134 C170 162 156 180 138 180 C120 180 106 162 104 134 Z" fill="#ECFDF5" />
-  </g>
+  <rect x="12" y="12" width="232" height="232" rx="54" fill="#08241A" />
+  <path d="M116 146 C86 124 58 98 34 68 C50 112 74 144 108 164 Z" fill="#6EE7B7" />
+  <path d="M112 168 C82 154 60 136 44 114 C60 148 82 174 112 186 Z" fill="#10B981" />
+  <path d="M116 190 C94 182 78 172 66 158 C78 182 96 196 120 204 Z" fill="#047857" />
+  <path d="M148 34 L178 62 L178 192 L148 220 L118 192 L118 62 Z" fill="#041811" />
+  <path d="M148 34 L178 62 L178 192 L148 220 L118 192 L118 62 Z" fill="none" stroke="#9AB5AA" stroke-width="2" stroke-linejoin="round" />
+  <path d="M148 48 L156 80 L151 76 L151 190 L148 206 L145 190 L145 76 L140 80 Z" fill="#ECFDF5" />
+  <path d="M144 118 C128 118 118 108 116 90 L114 70 L124 88 C126 102 132 110 144 110 Z" fill="#ECFDF5" />
+  <path d="M152 118 C168 118 178 108 180 90 L182 70 L172 88 C170 102 164 110 152 110 Z" fill="#ECFDF5" />
+  <path d="M104 134 C108 158 120 172 138 172 C156 172 168 158 172 134 C170 162 156 180 138 180 C120 180 106 162 104 134 Z" fill="#ECFDF5" />
+  <rect x="12" y="12" width="232" height="232" rx="54" fill="none" stroke="#10B981" stroke-width="4" />
 </svg>
