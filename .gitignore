@@ -53,3 +53,7 @@ rustc-ice-*.txt
 
 # Local agent run notes (never commit)
 .srx/runs/
+
+# macOS Finder metadata (never commit)
+.DS_Store
+
