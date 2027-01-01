@@ -86,3 +86,5 @@ kata: 42-ring-regen-check|developer|beginner|rustc_test|main.rs|regenerates_only
 hint: 42-ring-regen-check|Combine total_segments > 0 && alive_segments == 0.
 kata: 43-silo-fuel-refill|developer|beginner|rustc_test|main.rs|caps_fuel_silo_refill_at_tank_limit|Cap Fuel Silo Refill|Add gain to fuel with saturating_add and clamp the result at cap with min.
 hint: 43-silo-fuel-refill|Use fuel.saturating_add(gain).min(cap).
+kata: 44-parry-window-boost|developer|beginner|rustc_test|main.rs|boosts_parry_speed_inside_window_fail_closed|Boost Parry Counter Speed|Return None if window_ms == 0 or delta_ms > window_ms, else return 1.5x base_speed capped at max_speed.
+hint: 44-parry-window-boost|Use base_speed.saturating_mul(3) / 2 and clamp with .min(max_speed).

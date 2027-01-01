@@ -11,6 +11,7 @@ pub mod cycle;
 pub mod dash;
 pub mod defend;
 pub mod dig;
+pub mod disc;
 pub mod dive;
 pub mod dome;
 pub mod drift;

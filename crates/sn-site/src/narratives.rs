@@ -65,7 +65,7 @@ macro_rules! rec {
     };
 }
 
-pub const EXPECTED_FLAGSHIP_COUNT: usize = 43;
+pub const EXPECTED_FLAGSHIP_COUNT: usize = 44;
 pub const EXPECTED_ARCADE_COUNT: usize = 6;
 
 pub const GAME_NARRATIVES: &[GameNarrativeRecord] = &[
@@ -1197,6 +1197,29 @@ pub const GAME_NARRATIVES: &[GameNarrativeRecord] = &[
         "/learn/studio/",
         "Check kata 43 in Compiler Studio",
         "cargo xtask learn start 43-silo-fuel-refill"
+    ),
+    rec!(
+        "slagdisc",
+        Flagship,
+        "Parry Window Counter Boost",
+        "Memory and Bounds",
+        "Models dual-court light-disc parry windows and saturating speed boosts bounded by arena caps.",
+        "SN-P08",
+        "principles/regions.md",
+        "specs/memory.md",
+        "adr/0002-memory-model.md",
+        "crates/sn-base/src/lib.rs",
+        "memory",
+        "https://doi.org/10.1006/inco.1996.2613",
+        "Tofte & Talpin (1997)",
+        [
+            ("Parry window", "Fail-closed delta timing check"),
+            ("Counter boost", "Bounded 1.5x velocity clamp"),
+            ("Slag Split", "Twin piercing counter discs")
+        ],
+        "/learn/studio/",
+        "Check kata 44 in Compiler Studio",
+        "cargo xtask learn start 44-parry-window-boost"
     ),
 ];
 

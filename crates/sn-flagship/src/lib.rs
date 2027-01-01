@@ -1160,4 +1160,49 @@ mod tests {
         );
         assert!(g.mutator_active());
     }
+
+    #[test]
+    fn forge_disc_initializes_throws_parries_mutates_and_renders() {
+        use crate::core::disc::DiscGame;
+        use crate::core::protocol::{
+            GAME_ID_DISC, IN_BOARD, IN_JUMP, IN_ROLL, IN_SWAP, InputState,
+        };
+        use crate::core::sim::FlagshipGame;
+        let mut e = match FlagshipEngine::new(ShulniWorld, GAME_ID_DISC, 20_816, 960, 540, 0) {
+            Ok(x) => x,
+            Err(_) => panic!("disc init failed"),
+        };
+        assert_eq!(e.tick(16_667), RC_OK);
+        assert!(e.render().is_ok_and(|n| n > 1_000));
+
+        let mut g = DiscGame::new(ShulniWorld, 20_816, 0, 0);
+        let mut aud = Vec::new();
+        assert_eq!(g.ai_shields_left(), 3);
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_JUMP | IN_SWAP,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        assert!(g.disc_count() >= 1);
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_ROLL,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        g.tick(
+            1.0 / 60.0,
+            InputState {
+                actions: IN_BOARD,
+                ..InputState::default()
+            },
+            &mut aud,
+        );
+        assert!(g.mutator_active());
+    }
 }

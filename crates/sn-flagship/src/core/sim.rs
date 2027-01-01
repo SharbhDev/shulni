@@ -476,6 +476,17 @@ pub enum FortMutator {
     PrismShadow,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Disc arena duel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiscMutator {
+    /// Sharbh `disc`: `B` adds +2 homing wall bounces and wide parry window (4.0s).
+    CedarRicochet,
+    /// Shulni `slagdisc`: `B` launches twin piercing counter discs (4.0s).
+    SlagSplit,
+    /// Prangri `prismdisc`: `B` raises refractive barrier reflecting enemy discs at 1.4x (4.0s).
+    PrismDeflect,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -521,6 +532,7 @@ pub trait WorldPack: Copy {
     fn dive_title(self) -> &'static str;
     fn dome_title(self) -> &'static str;
     fn fort_title(self) -> &'static str;
+    fn disc_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -564,6 +576,7 @@ pub trait WorldPack: Copy {
     fn dive_mutator(self) -> DiveMutator;
     fn dome_mutator(self) -> DomeMutator;
     fn fort_mutator(self) -> FortMutator;
+    fn disc_mutator(self) -> DiscMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -620,6 +633,7 @@ pub trait WorldPack: Copy {
     fn dive_caption_start(self) -> &'static str;
     fn dome_caption_start(self) -> &'static str;
     fn fort_caption_start(self) -> &'static str;
+    fn disc_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 
     /// Per-world cinema optics palette (`Sharbh` Legacy cyan, `Shulni` Ares crimson, `Prangri` ISO silver).

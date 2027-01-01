@@ -2,12 +2,13 @@
 
 use crate::core::sim::{
     BlitzMutator, BomberMutator, BowlMutator, BreakerMutator, BurstMutator, ClimbMutator,
-    CrossMutator, CycleMutator, DashMutator, DefendMutator, DigMutator, DiveMutator, DomeMutator,
-    DriftMutator, FortMutator, GolfMutator, HeliMutator, HockeyMutator, HopMutator, InvadeMutator,
-    JoustMutator, LanderMutator, LiftMutator, LodeMutator, Match3Mutator, MazeMutator,
-    MeteorMutator, MissileMutator, PinballMutator, PoolMutator, RaidMutator, RollMutator,
-    RoverMutator, RunnerMutator, SliceMutator, SlideMutator, StackMutator, StarMutator,
-    TankMutator, TowerMutator, VialMutator, ViperMutator, VortexMutator, WorldOptics, WorldPack,
+    CrossMutator, CycleMutator, DashMutator, DefendMutator, DigMutator, DiscMutator, DiveMutator,
+    DomeMutator, DriftMutator, FortMutator, GolfMutator, HeliMutator, HockeyMutator, HopMutator,
+    InvadeMutator, JoustMutator, LanderMutator, LiftMutator, LodeMutator, Match3Mutator,
+    MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PoolMutator, RaidMutator,
+    RollMutator, RoverMutator, RunnerMutator, SliceMutator, SlideMutator, StackMutator,
+    StarMutator, TankMutator, TowerMutator, VialMutator, ViperMutator, VortexMutator, WorldOptics,
+    WorldPack,
 };
 
 /// Clean-room Shulni biome definitions for `forge` and `crucible`.
@@ -187,6 +188,10 @@ impl WorldPack for ShulniWorld {
         "FORGE FORT"
     }
 
+    fn disc_title(self) -> &'static str {
+        "FORGE DISC"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
@@ -357,6 +362,10 @@ impl WorldPack for ShulniWorld {
 
     fn fort_mutator(self) -> FortMutator {
         FortMutator::SlagSalvo
+    }
+
+    fn disc_mutator(self) -> DiscMutator {
+        DiscMutator::SlagSplit
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -599,6 +608,10 @@ impl WorldPack for ShulniWorld {
 
     fn fort_caption_start(self) -> &'static str {
         "A/D bank, W/Up climb altitude, Space fires plasma, B triggers Slag Salvo."
+    }
+
+    fn disc_caption_start(self) -> &'static str {
+        "A/D move deck, Space throws disc, S parries, B triggers Slag Split."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {
