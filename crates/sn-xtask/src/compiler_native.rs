@@ -5,6 +5,7 @@ use crate::compiler_native_budget::BUDGET_C_SRC;
 use crate::compiler_native_cas::{CAS_C_SRC, smoke_test_native_cas};
 use crate::compiler_native_cas_scan::CAS_SCAN_C_SRC;
 use crate::compiler_native_depot::DEPOT_C_SRC;
+use crate::compiler_native_frontier::FRONTIER_C_SRC;
 use crate::compiler_native_fs::PKG_AND_FS_C_SRC;
 use crate::compiler_native_graph::GRAPH_C_SRC;
 use crate::compiler_native_guide::guide_c_source;
@@ -92,6 +93,8 @@ const CLI_MAIN_C_SRC: &str = concat!(
     "    if (strcmp(cmd, \"cas-patch\") == 0) return s0_cmd_cas_patch(argc, argv);\n",
     "    if (strcmp(cmd, \"budget\") == 0) return s0_cmd_budget(argc, argv);\n",
     "    if (strcmp(cmd, \"graph\") == 0) return s0_cmd_graph(argc, argv);\n",
+    "    if (strcmp(cmd, \"frontier-encode\") == 0) return s0_cmd_frontier_encode(argc, argv);\n",
+    "    if (strcmp(cmd, \"frontier-decode\") == 0) return s0_cmd_frontier_decode(argc, argv);\n",
     "    if (strcmp(cmd, \"worker\") == 0) return s0_cmd_worker(argc, argv);\n",
     "    if (strcmp(cmd, \"check\") == 0) {\n",
     "        is_pkg = 0; is_emit = 0; is_lock = 0;\n",
@@ -206,7 +209,8 @@ const CLI_MAIN_C_SRC: &str = concat!(
 ///
 /// Supports `--version`/`-V`, `check`, `emit-c11`/`emit-c23`, `pkg-check`,
 /// `pkg-emit-c11`/`pkg-emit-c23`, `pkg-lock`, `stdlib-index`, `grammar-ebnf`,
-/// `guide`, `inspect-wave`, `map-trap`, `cas-index`, `cas-patch`, `budget`, `graph`, and `worker`,
+/// `guide`, `inspect-wave`, `map-trap`, `cas-index`, `cas-patch`, `budget`, `graph`,
+/// `frontier-encode`, `frontier-decode`, and `worker`,
 /// with cryptographic `sn.lock` SHA-256 verification and `SRX_SN_BACKEND=rust` exit code `4`.
 pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
     static DRIVER: OnceLock<String> = OnceLock::new();
@@ -225,6 +229,7 @@ pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
                 + CAS_C_SRC.len()
                 + BUDGET_C_SRC.len()
                 + GRAPH_C_SRC.len()
+                + FRONTIER_C_SRC.len()
                 + WORKER_QUERIES_C_SRC.len()
                 + WORKER_QUERIES_EXT1_C_SRC.len()
                 + WORKER_QUERIES_EXT2_C_SRC.len()
@@ -243,6 +248,7 @@ pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
         s.push_str(CAS_C_SRC);
         s.push_str(BUDGET_C_SRC);
         s.push_str(GRAPH_C_SRC);
+        s.push_str(FRONTIER_C_SRC);
         s.push_str(WORKER_QUERIES_C_SRC);
         s.push_str(WORKER_QUERIES_EXT1_C_SRC);
         s.push_str(WORKER_QUERIES_EXT2_C_SRC);
@@ -476,6 +482,7 @@ fn smoke_test_native_compiler(
     smoke_test_native_cas(repo_root, bin_path)?;
     smoke_test_native_budget(repo_root, bin_path, oracle_bin)?;
     smoke_test_native_graph(repo_root, bin_path, oracle_bin)?;
+    smoke_test_native_frontier(bin_path, oracle_bin)?;
     smoke_test_native_worker(bin_path)?;
     let retired = Command::new(bin_path)
         .env("SRX_SN_BACKEND", "rust")
@@ -1312,6 +1319,222 @@ pub fn driver(x: U32) -> U32 ! {Io} {\n\
     res
 }
 
+fn smoke_test_native_frontier(bin_path: &Path, oracle_bin: Option<&Path>) -> Result<(), String> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!(
+        "sn-xtask-native-frontier-smoke-{}-{nanos}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let res = (|| -> Result<(), String> {
+        crate::ensure_safe_dir_nofollow(&tmp)?;
+        let head40 = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+        let crdt64 = "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff";
+        let unsigned_toml = format!(
+            "version = 1\nworkspace_id = \"shulni_lab.1\"\nrepo_head_oid_hex = \"{head40}\"\ncrdt_frontier_blake3_hex = \"{crdt64}\"\ncreated_unix_secs = 1767225600\n"
+        );
+        let sig6810 = "ab".repeat(3405);
+        let signed_toml = format!("{unsigned_toml}signature_hex = \"{sig6810}\"\n");
+
+        let unsigned_path = tmp.join("unsigned.toml");
+        let signed_path = tmp.join("signed.toml");
+        crate::write_atomic_nofollow(&unsigned_path, unsigned_toml.as_bytes())?;
+        crate::write_atomic_nofollow(&signed_path, signed_toml.as_bytes())?;
+        let u_s = unsigned_path.to_string_lossy().into_owned();
+        let s_s = signed_path.to_string_lossy().into_owned();
+
+        let u_enc = run_map_trap_case(bin_path, &["frontier-encode", &u_s], 0, None, "fr-enc u")?;
+        let u_enc_j = run_map_trap_case(
+            bin_path,
+            &["frontier-encode", "--json", &u_s],
+            0,
+            None,
+            "fr-enc u json",
+        )?;
+        let s_enc = run_map_trap_case(bin_path, &["frontier-encode", &s_s], 0, None, "fr-enc s")?;
+        let s_enc_j = run_map_trap_case(
+            bin_path,
+            &["frontier-encode", "--json", &s_s],
+            0,
+            None,
+            "fr-enc s json",
+        )?;
+        if s_enc.lines().count() != 3 {
+            return Err(format!(
+                "expected 3 frames for signed waterline, got:\n{s_enc}"
+            ));
+        }
+        if let Some(oracle) = oracle_bin {
+            for (args, native, label) in [
+                (
+                    ["frontier-encode", u_s.as_str()].as_slice(),
+                    &u_enc,
+                    "u enc",
+                ),
+                (&["frontier-encode", "--json", &u_s], &u_enc_j, "u enc json"),
+                (&["frontier-encode", &s_s], &s_enc, "s enc"),
+                (&["frontier-encode", "--json", &s_s], &s_enc_j, "s enc json"),
+            ] {
+                let expected = run_map_trap_case(oracle, args, 0, None, label)?;
+                if native != &expected {
+                    return Err(format!(
+                        "frontier oracle mismatch ({label}):\nnative={native}\noracle={expected}"
+                    ));
+                }
+            }
+        }
+
+        // Round-trip --out= and --out plus out-of-order multi-frame decode.
+        let u_frames = tmp.join("u.frames");
+        let u_frames_s = u_frames.to_string_lossy().into_owned();
+        let out_flag = format!("--out={u_frames_s}");
+        let _ = run_map_trap_case(
+            bin_path,
+            &["frontier-encode", &out_flag, &u_s],
+            0,
+            None,
+            "fr-enc --out=",
+        )?;
+        let u_out_toml = tmp.join("u_out.toml");
+        let u_out_s = u_out_toml.to_string_lossy().into_owned();
+        let _ = run_map_trap_case(
+            bin_path,
+            &["frontier-decode", "--out", &u_out_s, &u_frames_s],
+            0,
+            None,
+            "fr-dec --out",
+        )?;
+        let dec_u_disk = crate::read_regular_utf8_capped(&u_out_toml, 4096)?;
+        if dec_u_disk != unsigned_toml {
+            return Err("frontier unsigned --out round-trip mismatch".to_owned());
+        }
+
+        let s_rev = tmp.join("s_rev.frames");
+        let mut rev_lines: Vec<&str> = s_enc.lines().collect();
+        rev_lines.reverse();
+        crate::write_atomic_nofollow(&s_rev, format!("{}\n", rev_lines.join("\n")).as_bytes())?;
+        let s_rev_s = s_rev.to_string_lossy().into_owned();
+        let s_dec = run_map_trap_case(bin_path, &["frontier-decode", &s_rev_s], 0, None, "s dec")?;
+        let s_dec_j = run_map_trap_case(
+            bin_path,
+            &["frontier-decode", "--json", &s_rev_s],
+            0,
+            None,
+            "s dec json",
+        )?;
+        if s_dec != signed_toml {
+            return Err("frontier signed reversed-frame decode mismatch".to_owned());
+        }
+        if let Some(oracle) = oracle_bin {
+            for (args, native, label) in [
+                (
+                    ["frontier-decode", s_rev_s.as_str()].as_slice(),
+                    &s_dec,
+                    "s dec",
+                ),
+                (
+                    &["frontier-decode", "--json", &s_rev_s],
+                    &s_dec_j,
+                    "s dec json",
+                ),
+            ] {
+                let expected = run_map_trap_case(oracle, args, 0, None, label)?;
+                if native != &expected {
+                    return Err(format!(
+                        "frontier decode oracle mismatch ({label}):\nnative={native}\noracle={expected}"
+                    ));
+                }
+            }
+        }
+
+        // Fail-closed exit 1 cases (invalid TOML / frames).
+        let zero_head = format!(
+            "version = 1\nworkspace_id = \"ws\"\nrepo_head_oid_hex = \"{}\"\ncrdt_frontier_blake3_hex = \"{crdt64}\"\ncreated_unix_secs = 1\n",
+            "0".repeat(40)
+        );
+        let zero_crdt = format!(
+            "version = 1\nworkspace_id = \"ws\"\nrepo_head_oid_hex = \"{head40}\"\ncrdt_frontier_blake3_hex = \"{}\"\ncreated_unix_secs = 1\n",
+            "0".repeat(64)
+        );
+        let zero_sig = format!("{unsigned_toml}signature_hex = \"{}\"\n", "0".repeat(128));
+        let unk_key = format!("{unsigned_toml}extra = \"x\"\n");
+        let dup_key = format!("{unsigned_toml}version = 1\n");
+        let first_line = s_enc.lines().next().unwrap_or("");
+        let second_line = s_enc.lines().nth(1).unwrap_or("");
+        for (name, content) in [
+            ("zero_head.toml", zero_head.as_bytes()),
+            ("zero_crdt.toml", zero_crdt.as_bytes()),
+            ("zero_sig.toml", zero_sig.as_bytes()),
+            ("unk_key.toml", unk_key.as_bytes()),
+            ("dup_key.toml", dup_key.as_bytes()),
+        ] {
+            let p = tmp.join(name);
+            crate::write_atomic_nofollow(&p, content)?;
+            let ps = p.to_string_lossy().into_owned();
+            let _ = run_map_trap_case(bin_path, &["frontier-encode", &ps], 1, None, name)?;
+        }
+        for (name, content) in [
+            ("bad_b45.frames", b"SRX-FRONTIER-V1:1/1:ZZZ\n".as_slice()),
+            ("missing.frames", format!("{first_line}\n").as_bytes()),
+            (
+                "dup.frames",
+                format!("{first_line}\n{first_line}\n{second_line}\n").as_bytes(),
+            ),
+            ("tab.frames", format!("{u_enc}\t").as_bytes()),
+        ] {
+            let p = tmp.join(name);
+            crate::write_atomic_nofollow(&p, content)?;
+            let ps = p.to_string_lossy().into_owned();
+            let _ = run_map_trap_case(bin_path, &["frontier-decode", &ps], 1, None, name)?;
+        }
+
+        // Fail-closed exit 3 CLI / path cases.
+        for bad_args in [
+            ["frontier-encode"].as_slice(),
+            &["frontier-encode", "--json", "--json", &u_s],
+            &[
+                "frontier-encode",
+                "--out",
+                &u_out_s,
+                "--out",
+                &u_out_s,
+                &u_s,
+            ],
+            &["frontier-encode", "--bogus", &u_s],
+            &["frontier-encode", "--out", "-bad", &u_s],
+            &["frontier-encode", "../escape.toml"],
+            &["frontier-encode", "CON"],
+            &["frontier-encode", "bad\u{202E}.toml"],
+        ] {
+            let _ = run_map_trap_case(bin_path, bad_args, 3, None, "frontier bad arg")?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let sym_in = tmp.join("sym_in.toml");
+            symlink(&unsigned_path, &sym_in).map_err(|e| e.to_string())?;
+            let si_s = sym_in.to_string_lossy().into_owned();
+            let _ = run_map_trap_case(bin_path, &["frontier-encode", &si_s], 3, None, "sym in")?;
+            let sym_out = tmp.join("sym_out.frames");
+            symlink(&u_frames, &sym_out).map_err(|e| e.to_string())?;
+            let so_s = sym_out.to_string_lossy().into_owned();
+            let _ = run_map_trap_case(
+                bin_path,
+                &["frontier-encode", "--out", &so_s, &u_s],
+                3,
+                None,
+                "sym out",
+            )?;
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&tmp);
+    res
+}
+
 #[cfg(test)]
 mod tests {
     use super::stage0_selfhost_cli_driver_c_source;
@@ -1362,6 +1585,9 @@ mod tests {
         assert!(src.contains("s0_cmd_graph"));
         assert!(src.contains("s0_extern_subframe_size"));
         assert!(src.contains("s0_put_effect_mask_arr"));
+        assert!(src.contains("s0_cmd_frontier_encode"));
+        assert!(src.contains("s0_cmd_frontier_decode"));
+        assert!(src.contains("SRX-FRONTIER-V1:"));
         assert!(src.contains("s0_cmd_worker"));
         assert!(src.contains("s0_w_build_lsp_query_payload"));
         assert!(src.contains("s0_w_build_lsp_query_ext1"));
