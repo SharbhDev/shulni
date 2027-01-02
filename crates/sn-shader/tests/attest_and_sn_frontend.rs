@@ -725,3 +725,130 @@ use fx::{Vec2};
         .unwrap_or_else(|| panic!("output expansion bomb must fail"));
     assert_eq!(err.diagnostic.code, DiagnosticCode::Size);
 }
+
+#[test]
+fn sn_frontend_rejects_empty_uniforms_dups_loop_mutation_nested_loops_entry_calls_and_scrubs_secrets()
+ {
+    let empty_uniforms = r#"
+struct Uniforms {}
+fn fragment(uv: Vec2, time_s: F32) -> Vec4 ! {} { return Vec4(uv.x, uv.y, time_s, 1.0); }
+"#;
+    assert_eq!(
+        lower_sn_to_wgsl("empty_u.sn", empty_uniforms)
+            .err()
+            .unwrap_or_else(|| panic!("empty uniforms must fail"))
+            .diagnostic
+            .code,
+        DiagnosticCode::Parse
+    );
+
+    let dup_field = r#"
+struct Uniforms { gain: F32, gain: F32 }
+fn fragment(uv: Vec2, time_s: F32) -> Vec4 ! {} { return Vec4(uv.x, uv.y, time_s, 1.0); }
+"#;
+    assert_eq!(
+        lower_sn_to_wgsl("dup_f.sn", dup_field)
+            .err()
+            .unwrap_or_else(|| panic!("duplicate uniform field must fail"))
+            .diagnostic
+            .code,
+        DiagnosticCode::Parse
+    );
+
+    let dup_param = r#"
+fn helper(x: F32, x: F32) -> F32 ! {} { return x; }
+fn fragment(uv: Vec2, time_s: F32) -> Vec4 ! {} { return Vec4(uv.x, uv.y, time_s, 1.0); }
+"#;
+    assert_eq!(
+        lower_sn_to_wgsl("dup_p.sn", dup_param)
+            .err()
+            .unwrap_or_else(|| panic!("duplicate param must fail"))
+            .diagnostic
+            .code,
+        DiagnosticCode::Parse
+    );
+
+    let leading_zero = r#"
+fn fragment(uv: Vec2, time_s: F32) -> Vec4 ! {} {
+    var acc: F32 = 0.0;
+    for i in 0..04 { acc += 1.0; }
+    return Vec4(acc, uv.y, time_s, 1.0);
+}
+"#;
+    assert_eq!(
+        lower_sn_to_wgsl("lead0.sn", leading_zero)
+            .err()
+            .unwrap_or_else(|| panic!("leading zero loop bound must fail"))
+            .diagnostic
+            .code,
+        DiagnosticCode::Loop
+    );
+
+    for body in ["i = 0;", "i += 1;"] {
+        let mutated = format!(
+            "fn fragment(uv: Vec2, time_s: F32) -> Vec4 ! {{}} {{ for i in 0..4 {{ {body} }} return Vec4(uv.x, uv.y, time_s, 1.0); }}"
+        );
+        assert_eq!(
+            lower_sn_to_wgsl("mut_loop.sn", &mutated)
+                .err()
+                .unwrap_or_else(|| panic!("loop var mutation must fail"))
+                .diagnostic
+                .code,
+            DiagnosticCode::Loop
+        );
+    }
+
+    let nested = r#"
+fn fragment(uv: Vec2, time_s: F32) -> Vec4 ! {} {
+    var acc: F32 = 0.0;
+    for i in 0..2 {
+        for j in 0..2 { acc += 1.0; }
+    }
+    return Vec4(acc, uv.y, time_s, 1.0);
+}
+"#;
+    assert_eq!(
+        lower_sn_to_wgsl("nested.sn", nested)
+            .err()
+            .unwrap_or_else(|| panic!("nested loop must fail"))
+            .diagnostic
+            .code,
+        DiagnosticCode::Loop
+    );
+
+    let entry_call = r#"
+fn helper(uv: Vec2, time_s: F32) -> Vec4 ! {} { return fragment(uv, time_s); }
+fn fragment(uv: Vec2, time_s: F32) -> Vec4 ! {} { return Vec4(uv.x, uv.y, time_s, 1.0); }
+"#;
+    assert_eq!(
+        lower_sn_to_wgsl("entry_call.sn", entry_call)
+            .err()
+            .unwrap_or_else(|| panic!("direct entry point call must fail"))
+            .diagnostic
+            .code,
+        DiagnosticCode::Resource
+    );
+
+    let secret_cases = [
+        "use sk_live_mod_canary99::{Vec2};\nfn fragment(uv: Vec2, time_s: F32) -> Vec4 ! {} { return Vec4(uv.x, uv.y, time_s, 1.0); }",
+        "use fx::{sk_live_imp_canary99};\nfn fragment(uv: Vec2, time_s: F32) -> Vec4 ! {} { return Vec4(uv.x, uv.y, time_s, 1.0); }",
+        "struct sk_live_str_canary99 { a: F32 }\nfn fragment(uv: Vec2, time_s: F32) -> Vec4 ! {} { return Vec4(uv.x, uv.y, time_s, 1.0); }",
+        "fn fragment(uv: sk_live_ty_canary99, time_s: F32) -> Vec4 ! {} { return Vec4(0.0, 0.0, time_s, 1.0); }",
+        "fn fragment(uv: Vec2, time_s: F32) -> Vec4 ! {} { let x = sk_live_call_canary99(uv.x); return Vec4(x, uv.y, time_s, 1.0); }",
+    ];
+    for src in secret_cases {
+        let err = lower_sn_to_wgsl("secret.sn", src)
+            .err()
+            .unwrap_or_else(|| panic!("secret ident case must fail"));
+        assert!(
+            err.diagnostic.message.contains("[REDACTED:K-INV-12]"),
+            "missing redaction in {:?}",
+            err.diagnostic.message
+        );
+        assert!(
+            !err.diagnostic.message.contains("canary99"),
+            "secret leaked in {:?}",
+            err.diagnostic.message
+        );
+    }
+}

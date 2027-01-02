@@ -103,6 +103,8 @@ pub(super) enum Stmt {
         field: Option<String>,
         op: &'static str,
         value: Expr,
+        line: u32,
+        col: u32,
     },
     Return(Expr),
     If {
@@ -114,6 +116,8 @@ pub(super) enum Stmt {
         iter: String,
         limit: u32,
         body: Vec<Stmt>,
+        line: u32,
+        col: u32,
     },
 }
 

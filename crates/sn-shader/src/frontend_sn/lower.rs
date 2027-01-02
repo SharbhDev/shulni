@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use super::ast::{ALLOWED_BUILTINS, Expr, Program, SnType, Stmt};
-use super::{verify_bounded_err, verify_err};
+use super::{scrub_ident, verify_bounded_err, verify_err};
 use crate::types::{DiagnosticCode, MAX_PAYLOAD_BYTES, ShaderError};
 
 fn check_output_cap(file: &str, out: &str) -> Result<(), ShaderError> {
@@ -33,7 +33,7 @@ pub(super) fn validate_and_lower(file: &str, program: &Program) -> Result<String
                 func.line,
                 func.col,
                 DiagnosticCode::Parse,
-                format!("duplicate function '{}'", func.name),
+                format!("duplicate function '{}'", scrub_ident(&func.name)),
             ));
         }
         if func.name == "fragment" {
@@ -96,7 +96,8 @@ pub(super) fn validate_and_lower(file: &str, program: &Program) -> Result<String
             }
             let _ = writeln!(out, ") -> {} {{", func.ret_ty.to_wgsl());
         }
-        emit_stmts(file, &fn_names, &func.body, 1, &mut out)?;
+        let mut loop_vars = BTreeSet::new();
+        emit_stmts(file, &fn_names, &func.body, 1, &mut loop_vars, &mut out)?;
         out.push_str("}\n");
         check_output_cap(file, &out)?;
     }
@@ -104,11 +105,12 @@ pub(super) fn validate_and_lower(file: &str, program: &Program) -> Result<String
     Ok(out)
 }
 
-fn emit_stmts(
+fn emit_stmts<'a>(
     file: &str,
     fn_names: &BTreeSet<&str>,
-    stmts: &[Stmt],
+    stmts: &'a [Stmt],
     indent: usize,
+    loop_vars: &mut BTreeSet<&'a str>,
     out: &mut String,
 ) -> Result<(), ShaderError> {
     for stmt in stmts {
@@ -136,7 +138,18 @@ fn emit_stmts(
                 field,
                 op,
                 value,
+                line,
+                col,
             } => {
+                if loop_vars.contains(target.as_str()) {
+                    return Err(verify_err(
+                        file,
+                        *line,
+                        *col,
+                        DiagnosticCode::Loop,
+                        "cannot assign to loop induction variable",
+                    ));
+                }
                 out.push_str(target);
                 if let Some(f) = field {
                     out.push('.');
@@ -171,14 +184,14 @@ fn emit_stmts(
                 out.push_str("if (");
                 emit_expr(file, fn_names, cond, out)?;
                 out.push_str(") {\n");
-                emit_stmts(file, fn_names, then_body, indent + 1, out)?;
+                emit_stmts(file, fn_names, then_body, indent + 1, loop_vars, out)?;
                 for _ in 0..indent {
                     out.push_str("    ");
                 }
                 out.push('}');
                 if let Some(eb) = else_body {
                     out.push_str(" else {\n");
-                    emit_stmts(file, fn_names, eb, indent + 1, out)?;
+                    emit_stmts(file, fn_names, eb, indent + 1, loop_vars, out)?;
                     for _ in 0..indent {
                         out.push_str("    ");
                     }
@@ -186,12 +199,30 @@ fn emit_stmts(
                 }
                 out.push('\n');
             }
-            Stmt::For { iter, limit, body } => {
+            Stmt::For {
+                iter,
+                limit,
+                body,
+                line,
+                col,
+            } => {
+                if !loop_vars.is_empty() {
+                    return Err(verify_err(
+                        file,
+                        *line,
+                        *col,
+                        DiagnosticCode::Loop,
+                        "nested for loops exceed maximum loop nesting",
+                    ));
+                }
+                let _ = loop_vars.insert(iter.as_str());
                 let _ = writeln!(
                     out,
                     "for (var {iter}: i32 = 0; {iter} < {limit}; {iter} = {iter} + 1) {{"
                 );
-                emit_stmts(file, fn_names, body, indent + 1, out)?;
+                let res = emit_stmts(file, fn_names, body, indent + 1, loop_vars, out);
+                let _ = loop_vars.remove(iter.as_str());
+                res?;
                 for _ in 0..indent {
                     out.push_str("    ");
                 }
@@ -242,7 +273,15 @@ fn emit_expr(
             line,
             col,
         } => {
-            let lowered = if let Some(ty) = SnType::from_name(name) {
+            let lowered = if name == "fragment" {
+                return Err(verify_err(
+                    file,
+                    *line,
+                    *col,
+                    DiagnosticCode::Resource,
+                    "entry point 'fragment' cannot be called directly",
+                ));
+            } else if let Some(ty) = SnType::from_name(name) {
                 ty.to_wgsl()
             } else if ALLOWED_BUILTINS.contains(&name.as_str()) || fn_names.contains(name.as_str())
             {
@@ -253,7 +292,10 @@ fn emit_expr(
                     *line,
                     *col,
                     DiagnosticCode::Resource,
-                    format!("disallowed function call '{name}' in pure .sn shader"),
+                    format!(
+                        "disallowed function call '{}' in pure .sn shader",
+                        scrub_ident(name)
+                    ),
                 ));
             };
             out.push_str(lowered);

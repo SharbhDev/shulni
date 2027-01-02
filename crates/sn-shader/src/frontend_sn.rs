@@ -4,6 +4,8 @@ mod ast;
 mod lex;
 mod lower;
 
+use std::collections::BTreeSet;
+
 use self::ast::{
     ALLOWED_FX_IMPORTS, Expr, FieldDecl, FnDecl, ParamDecl, Program, SnType, Stmt, binary_op,
 };
@@ -26,6 +28,10 @@ pub fn lower_sn_to_wgsl(file: &str, source: &str) -> Result<String, ShaderError>
     let mut parser = Parser::new(file, &tokens);
     let program = parser.parse_program()?;
     validate_and_lower(file, &program)
+}
+
+pub(super) fn scrub_ident(raw: &str) -> String {
+    crate::scrub::scrub_terminal_text(raw, 64)
 }
 
 fn verify_err(
@@ -214,7 +220,10 @@ impl<'a> Parser<'a> {
                 line,
                 col,
                 DiagnosticCode::Resource,
-                format!("disallowed import module '{module}'; only 'fx' is allowed"),
+                format!(
+                    "disallowed import module '{}'; only 'fx' is allowed",
+                    scrub_ident(&module)
+                ),
             ));
         }
         let _ = self.expect(&TokKind::ColonColon, "'::'")?;
@@ -228,7 +237,7 @@ impl<'a> Parser<'a> {
                     il,
                     ic,
                     DiagnosticCode::Resource,
-                    format!("disallowed fx import '{name}'"),
+                    format!("disallowed fx import '{}'", scrub_ident(&name)),
                 ));
             }
             import_count += 1;
@@ -261,13 +270,26 @@ impl<'a> Parser<'a> {
                 line,
                 col,
                 DiagnosticCode::Resource,
-                format!("disallowed struct '{name}'; only 'Uniforms' is supported"),
+                format!(
+                    "disallowed struct '{}'; only 'Uniforms' is supported",
+                    scrub_ident(&name)
+                ),
             ));
         }
-        let _ = self.expect(&TokKind::LBrace, "'{'")?;
+        let open = self.expect(&TokKind::LBrace, "'{'")?;
         let mut fields = Vec::new();
+        let mut seen_fields = BTreeSet::new();
         while self.peek().kind != TokKind::RBrace {
-            let (fname, _, _) = self.expect_ident("uniform field name")?;
+            let (fname, fl, fc) = self.expect_ident("uniform field name")?;
+            if !seen_fields.insert(fname.clone()) {
+                return Err(verify_err(
+                    self.file,
+                    fl,
+                    fc,
+                    DiagnosticCode::Parse,
+                    format!("duplicate uniform field '{}'", scrub_ident(&fname)),
+                ));
+            }
             let _ = self.expect(&TokKind::Colon, "':'")?;
             let (ty_name, tl, tc) = self.expect_ident("uniform field type")?;
             let ty = SnType::from_name(&ty_name)
@@ -278,7 +300,7 @@ impl<'a> Parser<'a> {
                         tl,
                         tc,
                         DiagnosticCode::Resource,
-                        format!("disallowed uniform field type '{ty_name}'"),
+                        format!("disallowed uniform field type '{}'", scrub_ident(&ty_name)),
                     )
                 })?;
             fields.push(FieldDecl { name: fname, ty });
@@ -289,6 +311,15 @@ impl<'a> Parser<'a> {
             }
         }
         let _ = self.expect(&TokKind::RBrace, "'}'")?;
+        if fields.is_empty() {
+            return Err(verify_err(
+                self.file,
+                open.line,
+                open.col,
+                DiagnosticCode::Parse,
+                "struct Uniforms must declare at least one field",
+            ));
+        }
         if self.peek().kind == TokKind::Semi {
             let _ = self.next();
         }
@@ -300,8 +331,18 @@ impl<'a> Parser<'a> {
         let (name, _, _) = self.expect_ident("function name")?;
         let _ = self.expect(&TokKind::LParen, "'('")?;
         let mut params = Vec::new();
+        let mut seen_params = BTreeSet::new();
         while self.peek().kind != TokKind::RParen {
-            let (pname, _, _) = self.expect_ident("parameter name")?;
+            let (pname, pl, pc) = self.expect_ident("parameter name")?;
+            if !seen_params.insert(pname.clone()) {
+                return Err(verify_err(
+                    self.file,
+                    pl,
+                    pc,
+                    DiagnosticCode::Parse,
+                    format!("duplicate parameter '{}'", scrub_ident(&pname)),
+                ));
+            }
             let _ = self.expect(&TokKind::Colon, "':'")?;
             let ty = self.parse_type()?;
             params.push(ParamDecl { name: pname, ty });
@@ -358,7 +399,7 @@ impl<'a> Parser<'a> {
                 line,
                 col,
                 DiagnosticCode::Resource,
-                format!("unsupported shader type '{name}'"),
+                format!("unsupported shader type '{}'", scrub_ident(&name)),
             )
         })
     }
@@ -447,6 +488,8 @@ impl<'a> Parser<'a> {
                     field,
                     op,
                     value,
+                    line: tok.line,
+                    col: tok.col,
                 })
             }
             _ => Err(verify_err(
@@ -483,7 +526,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_for(&mut self) -> Result<Stmt, ShaderError> {
-        let _ = self.next();
+        let for_tok = self.next();
         let (iter, _, _) = self.expect_ident("loop variable")?;
         let in_tok = self.next();
         if !matches!(&in_tok.kind, TokKind::Ident(kw) if kw == "in") {
@@ -519,6 +562,15 @@ impl<'a> Parser<'a> {
         let end_tok = self.next();
         let limit = match end_tok.kind {
             TokKind::Int(raw) if raw.bytes().all(|b| b.is_ascii_digit()) => {
+                if raw.len() > 1 && raw.starts_with('0') {
+                    return Err(verify_err(
+                        self.file,
+                        end_tok.line,
+                        end_tok.col,
+                        DiagnosticCode::Loop,
+                        "for loop upper bound must not have leading zeros",
+                    ));
+                }
                 raw.parse::<u32>().ok().filter(|v| *v <= i32::MAX as u32)
             }
             _ => None,
@@ -544,7 +596,13 @@ impl<'a> Parser<'a> {
             ));
         }
         let body = self.parse_block()?;
-        Ok(Stmt::For { iter, limit, body })
+        Ok(Stmt::For {
+            iter,
+            limit,
+            body,
+            line: for_tok.line,
+            col: for_tok.col,
+        })
     }
 
     fn parse_expr(&mut self, min_prec: u8) -> Result<Expr, ShaderError> {
