@@ -89,3 +89,97 @@ fn proof_certificate_roundtrips_and_rejects_bad_inputs() -> Result<(), String> {
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
+
+#[test]
+fn proof_certificate_hardens_receipts_effects_toml_and_error_scrubbing() -> Result<(), String> {
+    let dir = temp_dir("hardening");
+    let depot = dir.join(".srx-depot");
+    let cert = valid_cert();
+
+    // Unknown/extra sn_assure_receipts keys fail validate/write and scrub secrets.
+    let mut injected_rcpt = cert.clone();
+    injected_rcpt
+        .sn_assure_receipts
+        .insert("FOO = \"bar\"".to_owned(), "e".repeat(64));
+    assert!(injected_rcpt.validate().is_err());
+    assert!(write_proof_certificate(&depot, &injected_rcpt).is_err());
+
+    let mut secret_rcpt = cert.clone();
+    secret_rcpt
+        .sn_assure_receipts
+        .insert("sk_live_rcpt_canary".to_owned(), "e".repeat(64));
+    let rcpt_err = secret_rcpt.validate().err().unwrap_or_default();
+    assert!(rcpt_err.contains("[REDACTED:K-INV-12]"), "{rcpt_err}");
+    assert!(!rcpt_err.contains("rcpt_canary"), "{rcpt_err}");
+
+    // Untrimmed, unknown, and secret+escape effect_row entries fail validate and scrub.
+    for bad_eff in [" Io ", "Bogus"] {
+        let mut eff_cert = cert.clone();
+        eff_cert.effect_row = vec![bad_eff.to_owned()];
+        assert!(
+            eff_cert.validate().is_err(),
+            "expected rejection for effect {bad_eff:?}"
+        );
+    }
+    let mut secret_eff = cert.clone();
+    secret_eff.effect_row = vec!["\x1b[31m\u{202E}sk_live_eff_canary".to_owned()];
+    let eff_err = secret_eff.validate().err().unwrap_or_default();
+    assert!(eff_err.contains("[REDACTED:K-INV-12]"), "{eff_err}");
+    assert!(!eff_err.contains("eff_canary"), "{eff_err}");
+    assert!(!eff_err.contains('\x1b') && !eff_err.contains('\u{202E}'));
+
+    // parse_canonical_toml rejects signed schema_ver, interior quotes, and unknown receipt keys.
+    let canonical = cert.to_canonical_toml()?;
+    let signed_ver = canonical.replace("schema_ver = 1", "schema_ver = +1");
+    assert!(ProofCertificateV1::parse_canonical_toml(&signed_ver).is_err());
+
+    let interior_quote = canonical.replace(
+        "summary = \"Tier 0 checks passed cleanly.\"",
+        "summary = \"a\" \"b\"",
+    );
+    assert!(ProofCertificateV1::parse_canonical_toml(&interior_quote).is_err());
+
+    let unknown_rcpt_toml = format!(
+        "{canonical}receipt_SRX-PQC-SK1:rcpt_toml_canary = \"{}\"\n",
+        "e".repeat(64)
+    );
+    let unknown_rcpt_err = ProofCertificateV1::parse_canonical_toml(&unknown_rcpt_toml)
+        .err()
+        .unwrap_or_default();
+    assert!(
+        unknown_rcpt_err.contains("[REDACTED:K-INV-12]"),
+        "{unknown_rcpt_err}"
+    );
+    assert!(
+        !unknown_rcpt_err.contains("rcpt_toml_canary"),
+        "{unknown_rcpt_err}"
+    );
+
+    // parse_canonical_toml scrubs secrets in malformed lines, unquoted values, and unknown keys.
+    for (label, bad_toml) in [
+        ("malformed_line", "SRX-PQC-SK1:toml_canary\n".to_owned()),
+        (
+            "unquoted_val",
+            "summary = SRX-PQC-SK1:toml_canary\n".to_owned(),
+        ),
+        (
+            "unknown_key",
+            "SRX-PQC-SK1:toml_canary = \"x\"\n".to_owned(),
+        ),
+    ] {
+        let err = ProofCertificateV1::parse_canonical_toml(&bad_toml)
+            .err()
+            .unwrap_or_default();
+        assert!(
+            err.contains("[REDACTED:K-INV-12]"),
+            "{label}: expected redaction in {err:?}"
+        );
+        assert!(
+            !err.contains("toml_canary"),
+            "{label}: leaked canary in {err:?}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+    Ok(())
+}

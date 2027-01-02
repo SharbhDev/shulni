@@ -2596,6 +2596,26 @@ pub const SN_ASSURE_CONTROLS: &[&str; 6] = &[
     "SN-ASSURE-06",
 ];
 
+const ALLOWED_PROOF_EFFECTS: &[&str; 8] = &[
+    "Alloc", "BlockFfi", "Entropy", "Io", "PqcKem", "PqcSign", "Task", "Timer",
+];
+const MAX_PROOF_EFFECT_ENTRIES: usize = 64;
+
+fn scrub_cert_err_token(raw: &str) -> String {
+    const MAX_ERR_TOKEN_BYTES: usize = 64;
+    let scrubbed = crate::inspect::scrub_and_strip_terminal_escapes(raw).replace(['\n', '\t'], " ");
+    if scrubbed.len() <= MAX_ERR_TOKEN_BYTES {
+        return scrubbed;
+    }
+    let mut end = MAX_ERR_TOKEN_BYTES;
+    while !scrubbed.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = scrubbed[..end].to_owned();
+    out.push_str("...");
+    out
+}
+
 fn is_nonzero_lower_hex_64(raw: &str) -> bool {
     raw.len() == 64
         && raw
@@ -2661,9 +2681,23 @@ impl ProofCertificateV1 {
                 ));
             }
         }
+        for k in self.sn_assure_receipts.keys() {
+            if !SN_ASSURE_CONTROLS.contains(&k.as_str()) {
+                return Err(format!(
+                    "unknown ProofCertificateV1 assurance receipt '{}'",
+                    scrub_cert_err_token(k)
+                ));
+            }
+        }
+        if self.effect_row.len() > MAX_PROOF_EFFECT_ENTRIES {
+            return Err("ProofCertificateV1 effect_row exceeds maximum entry count".to_owned());
+        }
         for eff in &self.effect_row {
-            if eff.trim().is_empty() || eff.contains(',') || has_bad_cert_text(eff) {
-                return Err(format!("invalid effect_row entry '{eff}'"));
+            if !ALLOWED_PROOF_EFFECTS.contains(&eff.as_str()) {
+                return Err(format!(
+                    "invalid effect_row entry '{}'",
+                    scrub_cert_err_token(eff)
+                ));
             }
         }
         if self.summary.trim().is_empty()
@@ -2704,7 +2738,10 @@ impl ProofCertificateV1 {
         let _ = writeln!(out, "summary = \"{}\"", self.summary);
         for (k, v) in &self.sn_assure_receipts {
             if has_bad_cert_text(k) || !is_nonzero_lower_hex_64(v) {
-                return Err(format!("invalid sn_assure_receipts entry '{k}'"));
+                return Err(format!(
+                    "invalid sn_assure_receipts entry '{}'",
+                    scrub_cert_err_token(k)
+                ));
             }
             let _ = writeln!(out, "receipt_{k} = \"{v}\"");
         }
@@ -2732,10 +2769,16 @@ impl ProofCertificateV1 {
         let mut sn_assure_receipts: BTreeMap<String, String> = BTreeMap::new();
 
         let unquote = |v: &str| -> Result<String, String> {
-            v.strip_prefix('"')
-                .and_then(|s| s.strip_suffix('"'))
-                .map(str::to_owned)
-                .ok_or_else(|| format!("expected quoted TOML string, got '{v}'"))
+            let Some(inner) = v.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+                return Err(format!(
+                    "expected quoted TOML string, got '{}'",
+                    scrub_cert_err_token(v)
+                ));
+            };
+            if inner.contains('"') || inner.contains('\\') {
+                return Err("invalid escaped or interior quote in TOML string".to_owned());
+            }
+            Ok(inner.to_owned())
         };
 
         for line in raw.lines() {
@@ -2746,11 +2789,14 @@ impl ProofCertificateV1 {
             let (k, v) = trimmed
                 .split_once('=')
                 .map(|(a, b)| (a.trim(), b.trim()))
-                .ok_or_else(|| format!("invalid TOML line '{trimmed}'"))?;
+                .ok_or_else(|| format!("invalid TOML line '{}'", scrub_cert_err_token(trimmed)))?;
             match k {
                 "schema_ver" => {
                     if schema_ver.is_some() {
                         return Err("duplicate schema_ver".to_owned());
+                    }
+                    if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err("invalid schema_ver".to_owned());
                     }
                     schema_ver = Some(
                         v.parse::<u32>()
@@ -2806,14 +2852,28 @@ impl ProofCertificateV1 {
                     let ctrl = other
                         .strip_prefix("receipt_")
                         .ok_or_else(|| "invalid receipt key".to_owned())?;
+                    if !SN_ASSURE_CONTROLS.contains(&ctrl) {
+                        return Err(format!(
+                            "unknown ProofCertificateV1 assurance receipt '{}'",
+                            scrub_cert_err_token(ctrl)
+                        ));
+                    }
                     if sn_assure_receipts
                         .insert(ctrl.to_owned(), unquote(v)?)
                         .is_some()
                     {
-                        return Err(format!("duplicate receipt '{ctrl}'"));
+                        return Err(format!(
+                            "duplicate receipt '{}'",
+                            scrub_cert_err_token(ctrl)
+                        ));
                     }
                 }
-                other => return Err(format!("unknown ProofCertificateV1 key '{other}'")),
+                other => {
+                    return Err(format!(
+                        "unknown ProofCertificateV1 key '{}'",
+                        scrub_cert_err_token(other)
+                    ));
+                }
             }
         }
         let cert = Self {
@@ -2861,6 +2921,11 @@ pub fn write_proof_certificate(
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             fs::create_dir_all(&proofs_dir).map_err(|err| format!("create proofs dir: {err}"))?;
+            let post = fs::symlink_metadata(&proofs_dir)
+                .map_err(|err| format!("stat proofs dir: {err}"))?;
+            if crate::backend_common::is_symlink_or_reparse(&post) || !post.file_type().is_dir() {
+                return Err("refusing symlink or non-directory proofs dir".to_owned());
+            }
         }
         Err(e) => return Err(format!("stat proofs dir: {e}")),
     }

@@ -1374,9 +1374,22 @@ pub fn validate_proof_bundle_ref(bundle: &ProofBundleRef) -> Result<(), String> 
         return Err("invalid graph_root_blake3_hex in ProofBundleRef".to_owned());
     }
     if bundle.wit_contract != PROOF_WIT_CONTRACT_V2 {
+        const MAX_ERR_TOKEN_BYTES: usize = 64;
+        let scrubbed =
+            crate::pqc_mtu::scrub_telemetry_record(&bundle.wit_contract).replace(['\n', '\t'], " ");
+        let safe = if scrubbed.len() <= MAX_ERR_TOKEN_BYTES {
+            scrubbed
+        } else {
+            let mut end = MAX_ERR_TOKEN_BYTES;
+            while !scrubbed.is_char_boundary(end) {
+                end -= 1;
+            }
+            let mut out = scrubbed[..end].to_owned();
+            out.push_str("...");
+            out
+        };
         return Err(format!(
-            "proof bundle wit_contract '{}' != '{PROOF_WIT_CONTRACT_V2}'",
-            bundle.wit_contract
+            "proof bundle wit_contract '{safe}' != '{PROOF_WIT_CONTRACT_V2}'"
         ));
     }
     Ok(())
@@ -1407,6 +1420,14 @@ mod tests {
         let mut bad_wit = ok;
         bad_wit.wit_contract = "sharbh:core@1.0.0".to_owned();
         assert!(validate_proof_bundle_ref(&bad_wit).is_err());
+
+        bad_wit.wit_contract = "\x1b[31m\u{202E}sk_live_wit_canary".to_owned();
+        let wit_err = validate_proof_bundle_ref(&bad_wit)
+            .err()
+            .unwrap_or_default();
+        assert!(wit_err.contains("[REDACTED:K-INV-12]"), "{wit_err}");
+        assert!(!wit_err.contains("wit_canary"), "{wit_err}");
+        assert!(!wit_err.contains('\x1b') && !wit_err.contains('\u{202E}'));
     }
 
     #[test]
