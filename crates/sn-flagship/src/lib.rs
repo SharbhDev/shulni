@@ -1478,4 +1478,29 @@ mod tests {
         g.tick(1.0 / 60.0, act(IN_BOARD), &mut aud);
         assert!(g.mutator_active() && g.aligned_count() >= 1);
     }
+
+    #[test]
+    fn forge_beam_initializes_reflects_focus_mutates_and_renders() {
+        use crate::core::beam::BeamGame;
+        use crate::core::protocol::{GAME_ID_BEAM, IN_BOARD, IN_SWAP, InputState};
+        use crate::core::sim::FlagshipGame;
+        let mut e = match FlagshipEngine::new(ShulniWorld, GAME_ID_BEAM, 20_818, 960, 540, 0) {
+            Ok(x) => x,
+            Err(_) => panic!("beam init failed"),
+        };
+        assert_eq!(e.tick(16_667), RC_OK);
+        assert!(e.render().is_ok_and(|n| n > 1_000));
+        let mut g = BeamGame::new(ShulniWorld, 20_818, 0, 0);
+        let mut aud = Vec::new();
+        assert_eq!((g.grid_size(), g.aligned_mirrors()), (6, 0));
+        let act = |a| InputState {
+            actions: a,
+            ..InputState::default()
+        };
+        g.tick(1.0 / 60.0, act(IN_SWAP), &mut aud);
+        assert_eq!(g.aligned_mirrors(), 1);
+        g.tick(1.0 / 60.0, act(0), &mut aud);
+        g.tick(1.0 / 60.0, act(IN_BOARD), &mut aud);
+        assert_eq!(g.stage(), 1);
+    }
 }

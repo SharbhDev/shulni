@@ -104,3 +104,5 @@ kata: 51-relay-lit-count|developer|beginner|rustc_test|main.rs|counts_active_bit
 hint: 51-relay-lit-count|Mask with (1u32 << 25) - 1 before calling count_ones().
 kata: 52-tumbler-aligned-count|developer|beginner|rustc_test|main.rs|counts_tumbler_rings_aligned_at_datum_zero|Count Aligned Tumbler Rings|Count how many entries in pos satisfy p % 8 == 0 on an 8-slot tumbler dial.
 hint: 52-tumbler-aligned-count|Iterate pos.iter().filter(|&&p| p % 8 == 0).count().
+kata: 53-beam-bounce-budget|developer|beginner|rustc_test|main.rs|computes_remaining_beam_bounces_with_saturation|Compute Remaining Beam Bounces|Subtract bounces from max_bounces using saturating arithmetic so overshoot returns 0.
+hint: 53-beam-bounce-budget|Return max_bounces.saturating_sub(bounces).

@@ -1,15 +1,15 @@
 //! Shulni-specific `WorldPack` (`forge` foundry runner + `crucible` 8x8 Match-3).
 
 use crate::core::sim::{
-    BlitzMutator, BomberMutator, BowlMutator, BreakerMutator, BurstMutator, ChefMutator,
-    ClimbMutator, CrossMutator, CycleMutator, DashMutator, DefendMutator, DigMutator, DiscMutator,
-    DiveMutator, DomeMutator, DriftMutator, FlipMutator, FortMutator, GolfMutator, HeliMutator,
-    HockeyMutator, HopMutator, InvadeMutator, JoustMutator, LanderMutator, LiftMutator,
-    LockMutator, LodeMutator, Match3Mutator, MazeMutator, MeteorMutator, MissileMutator,
-    PinballMutator, PipeMutator, PoolMutator, PushMutator, RaidMutator, RallyMutator, RollMutator,
-    RoverMutator, RunnerMutator, ServeMutator, SliceMutator, SlideMutator, StackMutator,
-    StarMutator, SweepMutator, TankMutator, TowerMutator, VialMutator, ViperMutator, VortexMutator,
-    WorldOptics, WorldPack,
+    BeamMutator, BlitzMutator, BomberMutator, BowlMutator, BreakerMutator, BurstMutator,
+    ChefMutator, ClimbMutator, CrossMutator, CycleMutator, DashMutator, DefendMutator, DigMutator,
+    DiscMutator, DiveMutator, DomeMutator, DriftMutator, FlipMutator, FortMutator, GolfMutator,
+    HeliMutator, HockeyMutator, HopMutator, InvadeMutator, JoustMutator, LanderMutator,
+    LiftMutator, LockMutator, LodeMutator, Match3Mutator, MazeMutator, MeteorMutator,
+    MissileMutator, PinballMutator, PipeMutator, PoolMutator, PushMutator, RaidMutator,
+    RallyMutator, RollMutator, RoverMutator, RunnerMutator, ServeMutator, SliceMutator,
+    SlideMutator, StackMutator, StarMutator, SweepMutator, TankMutator, TowerMutator, VialMutator,
+    ViperMutator, VortexMutator, WorldOptics, WorldPack,
 };
 
 /// Clean-room Shulni biome definitions for `forge` and `crucible`.
@@ -225,6 +225,10 @@ impl WorldPack for ShulniWorld {
         "FORGE LOCK"
     }
 
+    fn beam_title(self) -> &'static str {
+        "FORGE BEAM"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
@@ -431,6 +435,10 @@ impl WorldPack for ShulniWorld {
 
     fn lock_mutator(self) -> LockMutator {
         LockMutator::SlagShim
+    }
+
+    fn beam_mutator(self) -> BeamMutator {
+        BeamMutator::SlagFocus
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -709,6 +717,10 @@ impl WorldPack for ShulniWorld {
 
     fn lock_caption_start(self) -> &'static str {
         "W/S ring, A/D rotate, Space/E 180 flip, B triggers Slag Shim."
+    }
+
+    fn beam_caption_start(self) -> &'static str {
+        "WASD/Arrows cursor, Space/E flip mirror, B triggers Slag Focus."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

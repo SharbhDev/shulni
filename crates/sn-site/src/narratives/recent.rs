@@ -693,4 +693,27 @@ pub(super) const FLAGSHIP_RECENT: &[GameNarrativeRecord] = &[
         "Check kata 52 in Compiler Studio",
         "cargo xtask learn start 52-tumbler-aligned-count"
     ),
+    rec!(
+        "slagbeam",
+        Flagship,
+        "Beam Bounce Budget Guard",
+        "Secrecy and ABI",
+        "Bounds laser reflections with saturating math and aligns mirrors via Slag Focus.",
+        "SN-P02",
+        "principles/secrecy.md",
+        "specs/sn.md",
+        "adr/0005-trinity-authority.md",
+        "crates/sn-verify/src/lib.rs",
+        "security",
+        "https://doi.org/10.1145/362375.362389",
+        "Lampson (1973)",
+        [
+            ("Bounce cap", "Saturating remaining step count"),
+            ("XOR reflect", "Fail-closed cardinal beam turns"),
+            ("Slag Focus", "Snaps focused mirror into phase")
+        ],
+        "/learn/studio/",
+        "Check kata 53 in Compiler Studio",
+        "cargo xtask learn start 53-beam-bounce-budget"
+    ),
 ];
