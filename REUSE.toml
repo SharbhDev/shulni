@@ -14,7 +14,7 @@ path = [
   "LICENSE", "NOTICE", "DCO", "TRADEMARKS.md",
   "adr/**", "brand/**", "design/**", "dossiers/**", "features/**", "learn/**",
   "plan/**", "principles/**", "research/**", "scripts/**", "specs/**", "CHANGELOG.d/**",
-  "probes/**", "wave1/**", "wave3/**", "wave4/**", "bootstrap/receipts/**"
+  "probes/**", "wave1/**", "wave3/**", "wave4/**", "bootstrap/receipts/**", "bootstrap/stage0/**"
 ]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 Sarvex Jatasra <sarvex.jatasra@gmail.com>"

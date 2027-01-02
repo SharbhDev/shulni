@@ -1789,12 +1789,42 @@ mod tests {
             "sn_srx_sn_compiler_self_check",
             "sn_verify_tools_sn_verify_self_check",
             "sn_sn_bridge_parity_suite",
+            "stdlib-index",
+            "grammar-ebnf",
+            "guide --json",
+            "inspect-wave --json --stem rules",
+            "budget wave1/lint/rules.sn",
+            "graph index --depot-dir",
+            "graph import --check --depot-dir",
+            "frontier-encode",
+            "frontier-decode",
+            "fix-plan --json",
+            "repo-map --json wave1/lint/rules.sn",
+            "cas-index --cache-dir",
+            "cas-patch --cache-dir",
+            "emit-wasm --out-dir",
+            "pkg-emit-wasm --profile host --locked",
+            "map-trap --map",
+            "mcp --cache-dir",
+            "worker --stdio",
         ] {
             assert!(
                 content.contains(expected),
                 "missing '{expected}' in .github/workflows/ci.yml"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn reuse_toml_covers_phase2_stage0_seed_dir() -> Result<(), String> {
+        let reuse_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../REUSE.toml");
+        let content = std::fs::read_to_string(&reuse_path)
+            .map_err(|e| format!("read {}: {e}", reuse_path.display()))?;
+        assert!(
+            content.contains("\"bootstrap/stage0/**\""),
+            "missing bootstrap/stage0/** annotation in REUSE.toml"
+        );
         Ok(())
     }
 

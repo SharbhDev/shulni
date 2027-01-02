@@ -696,6 +696,108 @@ jobs:
           set -e
           [[ "${STRICT_CAPS_RC}" -eq 7 ]]
           "${OUT}/stage2b_gcc" pkg-check --profile host --legacy-permissive-caps "${OUT}/caps_test/app/sn.toml"
+
+          # Exercise all remaining native self-hosted CLI subcommands (gcc vs clang).
+          "${OUT}/stage2b_gcc" stdlib-index > "${OUT}/stdlib_index_gcc.yaml"
+          "${OUT}/stage2b_clang" stdlib-index > "${OUT}/stdlib_index_clang.yaml"
+          cmp -s "${OUT}/stdlib_index_gcc.yaml" compiler/srx-sn/assets/stdlib_index.yaml
+          cmp -s "${OUT}/stdlib_index_gcc.yaml" "${OUT}/stdlib_index_clang.yaml"
+          "${OUT}/stage2b_gcc" grammar-ebnf > "${OUT}/sn_gcc.lark"
+          "${OUT}/stage2b_clang" grammar-ebnf > "${OUT}/sn_clang.lark"
+          cmp -s "${OUT}/sn_gcc.lark" compiler/srx-sn/assets/sn.lark
+          cmp -s "${OUT}/sn_gcc.lark" "${OUT}/sn_clang.lark"
+          "${OUT}/stage2b_gcc" guide --json > "${OUT}/guide_gcc.json"
+          "${OUT}/stage2b_clang" guide --json > "${OUT}/guide_clang.json"
+          cmp -s "${OUT}/guide_gcc.json" "${OUT}/guide_clang.json"
+          grep -q '"schema_version":1' "${OUT}/guide_gcc.json"
+
+          "${OUT}/stage2b_gcc" inspect-wave --json --stem rules wave1/lint/rules.sn > "${OUT}/inspect_gcc.json"
+          "${OUT}/stage2b_clang" inspect-wave --json --stem rules wave1/lint/rules.sn > "${OUT}/inspect_clang.json"
+          cmp -s "${OUT}/inspect_gcc.json" "${OUT}/inspect_clang.json"
+          grep -q '"ok":true' "${OUT}/inspect_gcc.json"
+
+          "${OUT}/stage2b_gcc" budget wave1/lint/rules.sn > "${OUT}/budget_gcc.json"
+          "${OUT}/stage2b_clang" budget wave1/lint/rules.sn > "${OUT}/budget_clang.json"
+          cmp -s "${OUT}/budget_gcc.json" "${OUT}/budget_clang.json"
+          grep -q '"within_budget":true' "${OUT}/budget_gcc.json"
+
+          "${OUT}/stage2b_gcc" graph wave1/lint/rules.sn > "${OUT}/graph_gcc.json"
+          "${OUT}/stage2b_clang" graph wave1/lint/rules.sn > "${OUT}/graph_clang.json"
+          cmp -s "${OUT}/graph_gcc.json" "${OUT}/graph_clang.json"
+          grep -q '"schema_version":1' "${OUT}/graph_gcc.json"
+
+          rm -rf "${OUT}/graph_store_gcc" "${OUT}/graph_store_clang"
+          "${OUT}/stage2b_gcc" graph index --depot-dir "${OUT}/graph_store_gcc" wave1/lint/rules.sn
+          "${OUT}/stage2b_clang" graph index --depot-dir "${OUT}/graph_store_clang" wave1/lint/rules.sn
+          "${OUT}/stage2b_gcc" graph export --depot-dir "${OUT}/graph_store_gcc" > "${OUT}/graph_exp_gcc.sn"
+          "${OUT}/stage2b_clang" graph export --depot-dir "${OUT}/graph_store_clang" > "${OUT}/graph_exp_clang.sn"
+          cmp -s "${OUT}/graph_exp_gcc.sn" "${OUT}/graph_exp_clang.sn"
+          "${OUT}/stage2b_gcc" graph import --check --depot-dir "${OUT}/graph_store_gcc" wave1/lint/rules.sn
+          "${OUT}/stage2b_clang" graph import --check --depot-dir "${OUT}/graph_store_clang" wave1/lint/rules.sn
+
+          rm -rf "${OUT}/frontier_test"
+          mkdir -p "${OUT}/frontier_test"
+          printf 'version = 1\nworkspace_id = "ws_ci"\nrepo_head_oid_hex = "1111111111111111111111111111111111111111"\ncrdt_frontier_blake3_hex = "2222222222222222222222222222222222222222222222222222222222222222"\ncreated_unix_secs = 1700000000\n' > "${OUT}/frontier_test/in.toml"
+          "${OUT}/stage2b_gcc" frontier-encode "${OUT}/frontier_test/in.toml" > "${OUT}/frontier_test/enc_gcc.txt"
+          "${OUT}/stage2b_clang" frontier-encode "${OUT}/frontier_test/in.toml" > "${OUT}/frontier_test/enc_clang.txt"
+          cmp -s "${OUT}/frontier_test/enc_gcc.txt" "${OUT}/frontier_test/enc_clang.txt"
+          "${OUT}/stage2b_gcc" frontier-decode "${OUT}/frontier_test/enc_gcc.txt" > "${OUT}/frontier_test/dec_gcc.toml"
+          "${OUT}/stage2b_clang" frontier-decode "${OUT}/frontier_test/enc_clang.txt" > "${OUT}/frontier_test/dec_clang.toml"
+          cmp -s "${OUT}/frontier_test/dec_gcc.toml" "${OUT}/frontier_test/dec_clang.toml"
+          cmp -s "${OUT}/frontier_test/in.toml" "${OUT}/frontier_test/dec_gcc.toml"
+
+          rm -rf "${OUT}/fix_cas_test"
+          mkdir -p "${OUT}/fix_cas_test"
+          printf 'pub fn add_one(x: U64) -> U64 ! {} {\n    x + 1\n}\n' > "${OUT}/fix_cas_test/sample.sn"
+          printf 'pub fn add_one(x: U64) -> U64 ! {} {\n    x + 2\n}\n' > "${OUT}/fix_cas_test/patch.sn"
+          "${OUT}/stage2b_gcc" fmt --check "${OUT}/fix_cas_test/sample.sn"
+          "${OUT}/stage2b_clang" fmt --check "${OUT}/fix_cas_test/sample.sn"
+          "${OUT}/stage2b_gcc" fix-plan --json "${OUT}/fix_cas_test/sample.sn" > "${OUT}/fix_cas_test/plan_gcc.json"
+          "${OUT}/stage2b_clang" fix-plan --json "${OUT}/fix_cas_test/sample.sn" > "${OUT}/fix_cas_test/plan_clang.json"
+          cmp -s "${OUT}/fix_cas_test/plan_gcc.json" "${OUT}/fix_cas_test/plan_clang.json"
+          "${OUT}/stage2b_gcc" fix --dry-run --json "${OUT}/fix_cas_test/sample.sn" > "${OUT}/fix_cas_test/fix_gcc.json"
+          "${OUT}/stage2b_clang" fix --dry-run --json "${OUT}/fix_cas_test/sample.sn" > "${OUT}/fix_cas_test/fix_clang.json"
+          cmp -s "${OUT}/fix_cas_test/fix_gcc.json" "${OUT}/fix_cas_test/fix_clang.json"
+          "${OUT}/stage2b_gcc" repo-map --json wave1/lint/rules.sn > "${OUT}/rmap_gcc.json"
+          "${OUT}/stage2b_clang" repo-map --json wave1/lint/rules.sn > "${OUT}/rmap_clang.json"
+          cmp -s "${OUT}/rmap_gcc.json" "${OUT}/rmap_clang.json"
+          grep -q '"schema_version":1' "${OUT}/rmap_gcc.json"
+          "${OUT}/stage2b_gcc" cas-index --cache-dir "${OUT}/fix_cas_test/cas_gcc" --epoch 0 "${OUT}/fix_cas_test/sample.sn"
+          "${OUT}/stage2b_clang" cas-index --cache-dir "${OUT}/fix_cas_test/cas_clang" --epoch 0 "${OUT}/fix_cas_test/sample.sn"
+          "${OUT}/stage2b_gcc" cas-patch --cache-dir "${OUT}/fix_cas_test/cas_gcc" --epoch 0 --target "${OUT}/fix_cas_test/sample.sn" --handle "@fn:0" --patch-file "${OUT}/fix_cas_test/patch.sn" --lock-contracts --emit-candidate "${OUT}/fix_cas_test/cand_gcc.sn"
+          "${OUT}/stage2b_clang" cas-patch --cache-dir "${OUT}/fix_cas_test/cas_clang" --epoch 0 --target "${OUT}/fix_cas_test/sample.sn" --handle "@fn:0" --patch-file "${OUT}/fix_cas_test/patch.sn" --lock-contracts --emit-candidate "${OUT}/fix_cas_test/cand_clang.sn"
+          cmp -s "${OUT}/fix_cas_test/cand_gcc.sn" "${OUT}/fix_cas_test/cand_clang.sn"
+
+          rm -rf "${OUT}/wasm_gcc" "${OUT}/wasm_clang" "${OUT}/pkg_wasm_gcc" "${OUT}/pkg_wasm_clang"
+          "${OUT}/stage2b_gcc" emit-wasm --out-dir "${OUT}/wasm_gcc" wave1/lint/rules.sn
+          "${OUT}/stage2b_clang" emit-wasm --out-dir "${OUT}/wasm_clang" wave1/lint/rules.sn
+          cmp -s "${OUT}/wasm_gcc/rules.wasm" "${OUT}/wasm_clang/rules.wasm"
+          cmp -s "${OUT}/wasm_gcc/rules.wit" "${OUT}/wasm_clang/rules.wit"
+          cmp -s "${OUT}/wasm_gcc/rules.wasm.map.yaml" "${OUT}/wasm_clang/rules.wasm.map.yaml"
+          "${OUT}/stage2b_gcc" map-trap --map "${OUT}/wasm_gcc/rules.wasm.map.yaml" --func-index 0 > "${OUT}/mtrap_gcc.txt"
+          "${OUT}/stage2b_clang" map-trap --map "${OUT}/wasm_clang/rules.wasm.map.yaml" --func-index 0 > "${OUT}/mtrap_clang.txt"
+          cmp -s "${OUT}/mtrap_gcc.txt" "${OUT}/mtrap_clang.txt"
+          "${OUT}/stage2b_gcc" pkg-emit-wasm --profile host --locked --out-dir "${OUT}/pkg_wasm_gcc" stdlib/sharbh-core/sn.toml
+          "${OUT}/stage2b_clang" pkg-emit-wasm --profile host --locked --out-dir "${OUT}/pkg_wasm_clang" stdlib/sharbh-core/sn.toml
+          cmp -s "${OUT}/pkg_wasm_gcc/sharbh_core.wasm" "${OUT}/pkg_wasm_clang/sharbh_core.wasm"
+
+          rm -rf "${OUT}/mcp_cache"
+          mkdir -p "${OUT}/mcp_cache"
+          printf '%s\n%s\n%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}' \
+            '{"jsonrpc":"2.0","id":2,"method":"ping","params":{}}' \
+            '{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}' \
+            | "${OUT}/stage2b_gcc" mcp --cache-dir "${OUT}/mcp_cache" > "${OUT}/mcp_out.jsonl"
+          grep -q '"protocolVersion":"2024-11-05"' "${OUT}/mcp_out.jsonl"
+          grep -q 'shulni_stdlib_index' "${OUT}/mcp_out.jsonl"
+
+          printf '%s\n%s\n%s\n' \
+            '{"id":1,"op":"overlay_update","params":{"path":"virtual/ci.sn","version":1,"text":"pub fn ping(x: U64) -> U64 ! {} {\n    x + 1\n}\n"}}' \
+            '{"id":2,"op":"check","params":{"manifest_or_root":"virtual/ci.sn"}}' \
+            '{"id":3,"op":"lsp_query","params":{"kind":"hover","path":"virtual/ci.sn","line":0,"col":8,"version":1}}' \
+            | "${OUT}/stage2b_gcc" worker --stdio > "${OUT}/worker_out.jsonl"
+          [[ "$(grep -c '"ok":true' "${OUT}/worker_out.jsonl")" -eq 3 ]]
+
           set +e
           SRX_SN_BACKEND=rust "${OUT}/stage2b_gcc" --version >/dev/null 2>&1 # adr-0009-rollback-test
           RETIRED_RC=$?
