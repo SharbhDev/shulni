@@ -412,24 +412,29 @@ pub fn parse_c11_toolchain_pins(yaml_text: &str) -> Vec<(String, String)> {
     let mut current_target: Option<String> = None;
     for line in yaml_text.lines() {
         let trimmed = line.trim();
-        if let Some(target) = parse_quoted_yaml_value(trimmed, "- target:") {
-            current_target =
-                if target == target.trim() && !target.is_empty() && !target.starts_with('-') {
-                    Some(target)
-                } else {
-                    None
-                };
-        } else if let Some(target) = parse_quoted_yaml_value(trimmed, "target:") {
-            current_target =
-                if target == target.trim() && !target.is_empty() && !target.starts_with('-') {
-                    Some(target)
-                } else {
-                    None
-                };
-        } else if let Some(sha) = parse_quoted_yaml_value(trimmed, "sha256:")
-            && let Some(target) = current_target.take()
-        {
-            pins.push((target, sha));
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with("- target:") || trimmed.starts_with("target:") {
+            let prefix = if trimmed.starts_with("- target:") {
+                "- target:"
+            } else {
+                "target:"
+            };
+            current_target = parse_quoted_yaml_value(trimmed, prefix).filter(|target| {
+                target == target.trim() && !target.is_empty() && !target.starts_with('-')
+            });
+        } else if trimmed.starts_with("- ") || trimmed == "-" {
+            current_target = None;
+        } else if trimmed.starts_with("sha256:") {
+            let target = current_target.take();
+            if let (Some(target), Some(sha)) = (
+                target,
+                parse_quoted_yaml_value(trimmed, "sha256:")
+                    .filter(|s| s == s.trim() && !s.is_empty()),
+            ) {
+                pins.push((target, sha));
+            }
         }
     }
     pins
@@ -3813,5 +3818,33 @@ mod tests {
                 "expected rejection for name={name:?} version={version:?}"
             );
         }
+    }
+
+    #[test]
+    fn parse_c11_toolchain_pins_resets_target_on_rejected_entries_and_blank_sha() {
+        let sha_ok = "a".repeat(64);
+        let sha_bad = "b".repeat(64);
+        let yaml = format!(
+            "# comment\n\
+             - target: \"aarch64-macos\"\n\
+             - target: \"bad\u{202E}linux\"\n\
+               sha256: \"{sha_bad}\"\n\
+             - target: \"aarch64-macos\"\n\
+             - name: \"other\"\n\
+               sha256: \"{sha_bad}\"\n\
+             - target: \"aarch64-macos\"\n\
+               sha256: \"   \"\n\
+             - target: \"aarch64-macos\"\n\
+               sha256: \" {sha_ok} \"\n\
+             - target: \"aarch64-macos\"\n\
+               sha256: \"bad\" \"x\"\n\
+               sha256: \"{sha_bad}\"\n\
+             - target: \"x86_64-linux\"\n\
+               sha256: \"{sha_ok}\"\n"
+        );
+        assert_eq!(
+            parse_c11_toolchain_pins(&yaml),
+            vec![("x86_64-linux".to_owned(), sha_ok)]
+        );
     }
 }
