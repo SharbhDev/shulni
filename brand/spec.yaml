@@ -5,7 +5,7 @@ zone1_denylist: null
 theme_file: brand/themes/shulni.toml
 theme_section: "[themes.shulni-dark.chrome]"
 rim_rgb: [52, 211, 153]
-artwork_stops: ["#6EE7B7", "#10B981", "#047857", "#0F2F23"]
+artwork_stops: ["#34D399", "#0E1B18", "#213330", "#2C413E", "#354E4B", "#3F5D58", "#4B6C66", "#587C75", "#6B9089", "#8BA09D", "#8BBDB0", "#A9B1B2", "#C4CACA", "#EEEEED"]
 cut_contour: "#EC008C"
 master:
   path: brand/masters/foundry-subject.png
