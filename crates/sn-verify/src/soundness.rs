@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BATCH_SIZE: usize = 500;
-const CASE_KIND_COUNT: usize = 178;
+const CASE_KIND_COUNT: usize = 182;
 
 const PRELUDE_FN_COUNT: usize = 31;
 const PRELUDE: &str = "\
@@ -30,6 +30,7 @@ const CONST_U8_WRAP_ZERO: U8 = wrap_add(CONST_U8_MAX, 1)
 const CONST_BOOM_DIV: U64 = 1 / 0
 const CONST_BOOM_SHL: U64 = CONST_K1 << 64
 const CONST_BOOM_ADD: U8 = CONST_U8_MAX + 1
+const CONST_BOOM_ARR: [U8; 2] = [1 / 0, 2]
 
 pub struct BoxVal {
     val: U32,
@@ -573,6 +574,10 @@ enum CaseKind {
     BuggyConstDivZeroBody,
     BuggyConstShlOobEnsures,
     BuggyConstAddOvfEnsures,
+    BuggyBitNotShlI8AddEnsures,
+    BuggyBitNotShlI8DivOvf,
+    BuggyBitNotShlU8DivEnsures,
+    BuggyConstArrEnsures,
 }
 
 impl CaseKind {
@@ -739,6 +744,10 @@ impl CaseKind {
                 | Self::BuggyConstDivZeroBody
                 | Self::BuggyConstShlOobEnsures
                 | Self::BuggyConstAddOvfEnsures
+                | Self::BuggyBitNotShlI8AddEnsures
+                | Self::BuggyBitNotShlI8DivOvf
+                | Self::BuggyBitNotShlU8DivEnsures
+                | Self::BuggyConstArrEnsures
                 | Self::BuggyEnsuresOverflowAdd
                 | Self::BuggyEnsuresMultiClauseOverflowLeak
         )
@@ -1518,7 +1527,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::BuggyV2BitwiseVacuousRequiresDiv,
             ),
         },
-        _ => match (idx / 16) % 58 {
+        _ => match (idx / 16) % 62 {
             0 => (
                 format!(
                     "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i <= {arr_len} {{\n    let a: [U64; {arr_len}] = [0; {arr_len}]\n    a[i]\n}}\n"
@@ -1859,11 +1868,35 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggyConstShlOobEnsures,
             ),
-            _ => (
+            57 => (
                 format!(
                     "pub fn {fn_name}() -> U8 ! {{}} ensures result == 1 {{\n    let _x: U8 = CONST_BOOM_ADD\n    1\n}}\n"
                 ),
                 CaseKind::BuggyConstAddOvfEnsures,
+            ),
+            58 => (
+                format!(
+                    "pub fn {fn_name}(y: I8) -> I8 ! {{}} requires y == 0 ensures result == 0 {{\n    ((~0) << 8) + y\n}}\n"
+                ),
+                CaseKind::BuggyBitNotShlI8AddEnsures,
+            ),
+            59 => (
+                format!(
+                    "pub fn {fn_name}(y: I8) -> I8 ! {{}} requires y == -1 {{\n    ((~0) << 8) / y\n}}\n"
+                ),
+                CaseKind::BuggyBitNotShlI8DivOvf,
+            ),
+            60 => (
+                format!(
+                    "pub fn {fn_name}(y: U8) -> Bool ! {{}} requires y == 2 ensures result {{\n    if (((~0) << 8) / y) > 255 {{\n        return true\n    }}\n    false\n}}\n"
+                ),
+                CaseKind::BuggyBitNotShlU8DivEnsures,
+            ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}() -> U8 ! {{}} ensures (CONST_BOOM_ARR[0] == 0) || true {{\n    0\n}}\n"
+                ),
+                CaseKind::BuggyConstArrEnsures,
             ),
         },
     };
@@ -2091,6 +2124,8 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
                                 | CaseKind::BuggyShortCircuitAndAlwaysTrapEnsures
                                 | CaseKind::BuggyIfOpaqueCondBothTrapEnsures
                                 | CaseKind::BuggyConstAddOvfEnsures
+                                | CaseKind::BuggyBitNotShlI8AddEnsures
+                                | CaseKind::BuggyConstArrEnsures
                         )
                     {
                         let ans =
@@ -2123,6 +2158,8 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
                             | CaseKind::BuggyShortCircuitAndAlwaysTrapEnsures
                             | CaseKind::BuggyIfOpaqueCondBothTrapEnsures
                             | CaseKind::BuggyConstAddOvfEnsures
+                            | CaseKind::BuggyBitNotShlI8AddEnsures
+                            | CaseKind::BuggyConstArrEnsures
                     ) {
                         let v2_cfg = VerifyConfig {
                             lane: VerifyLane::V2,
@@ -2135,6 +2172,7 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
                             *kind,
                             CaseKind::BuggyIfOpaqueCondBothTrapEnsures
                                 | CaseKind::BuggyConstAddOvfEnsures
+                                | CaseKind::BuggyConstArrEnsures
                         ) {
                             format!("{PRELUDE}\n{fn_src}")
                         } else {
@@ -2352,7 +2390,7 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
     }
 
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    debug_assert_eq!(CASE_KIND_COUNT, 178);
+    debug_assert_eq!(CASE_KIND_COUNT, 182);
     Ok(SoundnessReport {
         total_programs: config.count,
         proved_programs: total_proved,

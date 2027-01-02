@@ -2283,8 +2283,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.55");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.52");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.56");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.53");
 
     let src = "\
 @trusted_extern
@@ -7430,6 +7430,89 @@ pub fn ok_safe_arr_const() -> U8 ! {} ensures result == 1 {
     );
 
     for name in ["ok_shadowed_boom_const", "ok_safe_arr_const"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected {name} Proved, got {f:#?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn v1_wide_operand_arith_div_and_const_arr_soundness() -> Result<(), String> {
+    let src = "\
+const BOOM_ARR: [U8; 2] = [1 / 0, 2]
+const BOOM_MIXED: I64 = ((~0) << 63) + (-1)
+const OK_BITNOT_I8: I8 = (~0) + (-1)
+
+pub fn buggy_bitnot_shl_i64_add(y: I64) -> I64 ! {} requires y == -1 ensures result == 9223372036854775807 {
+    ((~0) << 63) + y
+}
+
+pub fn buggy_bitnot_shl_i8_add(y: I8) -> I8 ! {} requires y == 0 ensures result == 0 {
+    ((~0) << 8) + y
+}
+
+pub fn buggy_bitnot_shl_i8_div_ovf(y: I8) -> I8 ! {} requires y == -1 {
+    ((~0) << 8) / y
+}
+
+pub fn buggy_bitnot_shl_u8_div_narrow(y: U8) -> Bool ! {} requires y == 2 ensures result {
+    if (((~0) << 8) / y) > 255 {
+        return true
+    }
+    false
+}
+
+pub fn buggy_const_arr_ensures() -> U8 ! {} ensures (BOOM_ARR[0] == 0) || true {
+    0
+}
+
+pub fn buggy_const_mixed_add_body() -> I64 ! {} {
+    BOOM_MIXED
+}
+
+pub fn ok_bitnot_shl_u8_div_exact(y: U8) -> U8 ! {} requires y == 2 ensures result == 128 {
+    ((~0) << 8) / y
+}
+
+pub fn ok_const_bitnot_i8() -> I8 ! {} ensures result == -2 {
+    OK_BITNOT_I8
+}
+";
+    let cfg = VerifyConfig {
+        strict_no_trap: true,
+        ..VerifyConfig::default()
+    };
+    let rep = verify_source("wide_arith_div.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+
+    for name in [
+        "buggy_bitnot_shl_i64_add",
+        "buggy_bitnot_shl_i8_add",
+        "buggy_bitnot_shl_i8_div_ovf",
+        "buggy_const_arr_ensures",
+        "buggy_const_mixed_add_body",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected {name} NOT Proved, got {f:#?}"
+        );
+    }
+
+    let u8_div = rep
+        .find_fn("buggy_bitnot_shl_u8_div_narrow")
+        .ok_or("missing buggy_bitnot_shl_u8_div_narrow")?;
+    assert_eq!(
+        u8_div.verdict,
+        VerifyVerdict::Refuted,
+        "expected buggy_bitnot_shl_u8_div_narrow Refuted, got {u8_div:#?}"
+    );
+
+    for name in ["ok_bitnot_shl_u8_div_exact", "ok_const_bitnot_i8"] {
         let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
         assert_eq!(
             f.verdict,

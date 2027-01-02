@@ -931,6 +931,23 @@ impl<'a> SmtEmitter<'a> {
                             is_lit: None,
                         }),
                     }
+                } else if !ctx.shadowed_names.contains(name)
+                    && self.definite_trap_consts.contains(name)
+                {
+                    ctx.push_trap_guard("false".to_owned());
+                    let ty = self
+                        .module
+                        .consts
+                        .iter()
+                        .find(|c| c.name == *name)
+                        .map(|c| &c.ty)?;
+                    let sort = SmtSort::from_ir_ty(ty)?;
+                    let sym = ctx.fresh_anon("trap_const", sort);
+                    Some(EncTerm {
+                        expr: sym,
+                        sort,
+                        is_lit: None,
+                    })
                 } else {
                     None
                 }
@@ -1182,7 +1199,7 @@ impl<'a> SmtEmitter<'a> {
                         _ => None,
                     };
                 }
-                let (le, re, common_sort) = match op {
+                let (le, re, common_sort, wide_target) = match op {
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
                         let target = self
                             .resolve_expr_ty(ctx, expr)
@@ -1195,14 +1212,27 @@ impl<'a> SmtEmitter<'a> {
                                     is_int_literal_expr(rhs),
                                 )
                             })?;
-                        let le = coerce_term_to_sort(&lt, target)?;
-                        let re = coerce_term_to_sort(&rt, target)?;
-                        (le, re, target)
+                        if needs_wide64_arith(&lt, &rt, target)
+                            && let SmtSort::Bv { signed, .. } = target
+                        {
+                            let op64 = SmtSort::Bv { bits: 64, signed };
+                            let le64 = coerce_term_to_sort(&lt, op64)?;
+                            let re64 = coerce_term_to_sort(&rt, op64)?;
+                            (le64, re64, op64, Some(target))
+                        } else {
+                            let le = coerce_term_to_sort(&lt, target)?;
+                            let re = coerce_term_to_sort(&rt, target)?;
+                            (le, re, target, None)
+                        }
                     }
                     BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr => {
-                        promote_bv_pair_64(&lt, &rt, true)?
+                        let (le, re, s) = promote_bv_pair_64(&lt, &rt, true)?;
+                        (le, re, s, None)
                     }
-                    _ => unify_bv_pair(&lt, &rt)?,
+                    _ => {
+                        let (le, re, s) = unify_bv_pair(&lt, &rt)?;
+                        (le, re, s, None)
+                    }
                 };
                 let signed = matches!(common_sort, SmtSort::Bv { signed: true, .. });
                 let bit_res = matches!(
@@ -1226,7 +1256,22 @@ impl<'a> SmtEmitter<'a> {
                             BinOp::Mul => "bvmul",
                             _ => return None,
                         };
-                        (format!("({smt_op} {le} {re})"), common_sort)
+                        let res = format!("({smt_op} {le} {re})");
+                        if let Some(target) = wide_target {
+                            if let Some(guard) = bv_fits_sort_guard(
+                                &EncTerm {
+                                    expr: res.clone(),
+                                    sort: common_sort,
+                                    is_lit: None,
+                                },
+                                target,
+                            ) {
+                                ctx.push_trap_guard(guard);
+                            }
+                            truncate_term(res, target.to_ir_ty(), common_sort)
+                        } else {
+                            (res, common_sort)
+                        }
                     }
                     BinOp::BitAnd => bits_of(format!("(bvand {le} {re})")),
                     BinOp::BitOr => bits_of(format!("(bvor {le} {re})")),
@@ -1260,7 +1305,16 @@ impl<'a> SmtEmitter<'a> {
                             ctx.push_trap_guard(guard);
                         }
                         let s = if signed { "bvsdiv" } else { "bvudiv" };
-                        (format!("({s} {le} {re})"), common_sort)
+                        let q = format!("({s} {le} {re})");
+                        if let Some(target @ SmtSort::Bv { bits: tbits, .. }) = wide_target {
+                            if signed {
+                                let hi64 = bv_lit_i128((1_i128 << (tbits - 1)) - 1, 64);
+                                ctx.push_trap_guard(format!("(bvsle {q} {hi64})"));
+                            }
+                            truncate_term(q, target.to_ir_ty(), common_sort)
+                        } else {
+                            (q, common_sort)
+                        }
                     }
                     BinOp::Rem => {
                         if let SmtSort::Bv { bits, signed } = common_sort
@@ -1269,7 +1323,19 @@ impl<'a> SmtEmitter<'a> {
                             ctx.push_trap_guard(guard);
                         }
                         let s = if signed { "bvsrem" } else { "bvurem" };
-                        (format!("({s} {le} {re})"), common_sort)
+                        let r = format!("({s} {le} {re})");
+                        if let Some(target @ SmtSort::Bv { bits: tbits, .. }) = wide_target {
+                            if signed {
+                                let lo64 = bv_lit_i128(-(1_i128 << (tbits - 1)), 64);
+                                let neg_one_64 = bv_all_ones(64);
+                                ctx.push_trap_guard(format!(
+                                    "(not (and (= {le} {lo64}) (= {re} {neg_one_64})))"
+                                ));
+                            }
+                            truncate_term(r, target.to_ir_ty(), common_sort)
+                        } else {
+                            (r, common_sort)
+                        }
                     }
                     BinOp::Eq => (format!("(= {le} {re})"), SmtSort::Bool),
                     BinOp::Ne => (format!("(distinct {le} {re})"), SmtSort::Bool),
@@ -1440,11 +1506,20 @@ impl<'a> SmtEmitter<'a> {
                 )
             });
         let pair = w_sort.and_then(|target| {
-            let le = coerce_term_to_sort(&lt, target)?;
-            let re = coerce_term_to_sort(&rt, target)?;
-            Some((le, re, target))
+            if needs_wide64_arith(&lt, &rt, target)
+                && let SmtSort::Bv { signed, .. } = target
+            {
+                let op64 = SmtSort::Bv { bits: 64, signed };
+                let le = coerce_term_to_sort(&lt, op64)?;
+                let re = coerce_term_to_sort(&rt, op64)?;
+                Some((le, re, op64, Some(target)))
+            } else {
+                let le = coerce_term_to_sort(&lt, target)?;
+                let re = coerce_term_to_sort(&rt, target)?;
+                Some((le, re, target, None))
+            }
         });
-        let Some((le, re, common_sort)) = pair else {
+        let Some((le, re, common_sort, wide_target)) = pair else {
             self.record_skipped(ObligationKind::DivZero, line, col);
             return;
         };
@@ -1453,13 +1528,25 @@ impl<'a> SmtEmitter<'a> {
             return;
         };
         let zero = bv_lit_i128(0, bits);
-        let neg = if signed {
+        let mut neg = if signed {
             let min_bv = bv_signed_min(bits);
             let neg_one = bv_all_ones(bits);
             format!("(or (= {re} {zero}) (and (= {le} {min_bv}) (= {re} {neg_one})))")
         } else {
             format!("(= {re} {zero})")
         };
+        if let Some(SmtSort::Bv { bits: tbits, .. }) = wide_target
+            && signed
+        {
+            if is_div {
+                let hi64 = bv_lit_i128((1_i128 << (tbits - 1)) - 1, bits);
+                neg = format!("(or {neg} (bvsgt (bvsdiv {le} {re}) {hi64}))");
+            } else {
+                let lo64 = bv_lit_i128(-(1_i128 << (tbits - 1)), bits);
+                let neg_one = bv_all_ones(bits);
+                neg = format!("(or {neg} (and (= {le} {lo64}) (= {re} {neg_one})))");
+            }
+        }
         // `/=` also traps when the place cannot hold the quotient.
         let place = compound
             .then(|| self.resolve_expr_ty(ctx, lhs))
@@ -1472,9 +1559,8 @@ impl<'a> SmtEmitter<'a> {
             }) if is_div && signed && (place_bits < bits || !place_signed) => {
                 let q = format!("(bvsdiv {le} {re})");
                 let escapes = if place_signed {
-                    let lo = bv_lit_i128(-(1_i128 << (place_bits - 1)), bits);
                     let hi = bv_lit_i128((1_i128 << (place_bits - 1)) - 1, bits);
-                    format!("(or (bvslt {q} {lo}) (bvsgt {q} {hi}))")
+                    format!("(bvsgt {q} {hi})")
                 } else {
                     format!("(bvslt {q} {zero})")
                 };
@@ -1601,7 +1687,20 @@ impl<'a> SmtEmitter<'a> {
 
     fn collect_non_scalar_trap_guards(&self, ctx: &mut FnCtx, expr: &Expr) -> bool {
         match expr {
-            Expr::Ident(_, _) | Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) => true,
+            Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) => true,
+            Expr::Ident(name, _) => {
+                if !ctx.ssa.contains_key(name)
+                    && !ctx.shadowed_names.contains(name)
+                    && self.may_trap_consts.contains(name)
+                {
+                    if self.definite_trap_consts.contains(name) {
+                        ctx.push_trap_guard("false".to_owned());
+                        return true;
+                    }
+                    return false;
+                }
+                true
+            }
             Expr::Borrow { target, .. } | Expr::Field { target, .. } => {
                 self.collect_non_scalar_trap_guards(ctx, target)
             }
@@ -2652,6 +2751,29 @@ fn lit_fits_bv_sort(val: i128, bits: u32, signed: bool) -> bool {
     } else {
         val >= 0 && val < (1_i128 << bits)
     }
+}
+
+fn term_fits_narrow_target(term: &EncTerm, target_bits: u32, target_signed: bool) -> bool {
+    if let Some(v) = term.is_lit {
+        return lit_fits_bv_sort(v, target_bits, target_signed);
+    }
+    match term.sort {
+        SmtSort::Bv { bits, signed } => {
+            (bits < target_bits && (signed == target_signed || (!signed && target_signed)))
+                || (bits == target_bits && signed == target_signed)
+        }
+        SmtSort::Bool => false,
+    }
+}
+
+fn needs_wide64_arith(lt: &EncTerm, rt: &EncTerm, target: SmtSort) -> bool {
+    matches!(
+        target,
+        SmtSort::Bv { bits, signed }
+            if bits < 64
+                && (!term_fits_narrow_target(lt, bits, signed)
+                    || !term_fits_narrow_target(rt, bits, signed))
+    )
 }
 
 fn promote_bv_pair_64(

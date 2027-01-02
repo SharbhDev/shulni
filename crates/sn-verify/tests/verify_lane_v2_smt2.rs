@@ -1440,3 +1440,62 @@ pub fn const_add_ovf() -> U8 ! {} ensures result == 1 {
     );
     Ok(())
 }
+
+#[test]
+fn emit_smt2_wide_operand_narrow_arith_and_const_arr_guards() -> Result<(), String> {
+    let src = "\
+const BOOM_ARR: [U8; 2] = [1 / 0, 2]
+
+pub fn wide_i8_add(y: I8) -> I8 ! {} requires y == 0 ensures result == 0 {
+    ((~0) << 8) + y
+}
+
+pub fn wide_i8_div(y: I8) -> I8 ! {} requires y == -1 {
+    ((~0) << 8) / y
+}
+
+pub fn const_arr_ens() -> U8 ! {} ensures (BOOM_ARR[0] == 0) || true {
+    0
+}
+";
+    let report = emit_source_smt2("wide_arith_guards.sn", src, TargetProfile::default(), false)
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    let add_obl = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "wide_i8_add" && o.kind == ObligationKind::Ensures)
+        .ok_or("missing wide_i8_add Ensures")?;
+    assert_valid_smt2(&add_obl.script);
+    assert!(
+        add_obl.script.contains("bvadd") && add_obl.script.contains("(_ bv127 64)"),
+        "wide I8 add must promote to 64-bit bvadd with narrow fit guard:\n{}",
+        add_obl.script
+    );
+
+    let div_obl = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "wide_i8_div" && o.kind == ObligationKind::DivZero)
+        .ok_or("missing wide_i8_div DivZero")?;
+    assert_valid_smt2(&div_obl.script);
+    assert!(
+        div_obl.script.contains("bvsdiv") && div_obl.script.contains("(bvsgt (bvsdiv "),
+        "wide I8 div must check 64-bit bvsdiv > 127:\n{}",
+        div_obl.script
+    );
+
+    let arr_obl = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "const_arr_ens" && o.kind == ObligationKind::Ensures)
+        .ok_or("missing const_arr_ens Ensures")?;
+    assert_valid_smt2(&arr_obl.script);
+    assert!(
+        arr_obl.script.contains("(not (and (and false ")
+            || arr_obl.script.contains("(not (and false "),
+        "trapping const array access in ensures must emit false trap guard:\n{}",
+        arr_obl.script
+    );
+    Ok(())
+}

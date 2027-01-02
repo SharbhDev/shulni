@@ -1101,15 +1101,15 @@ impl<'a> Analyzer<'a> {
                 if ri_s.contains(-1) {
                     li_s.contains(i128::from(i64::MIN))
                         || (match op_ty.as_ref().map(unwrap_ref_ty) {
-                            Some(IrTy::I8) => li.contains(i128::from(i8::MIN)),
-                            Some(IrTy::I16) => li.contains(i128::from(i16::MIN)),
-                            Some(IrTy::I32) => li.contains(i128::from(i32::MIN)),
-                            Some(IrTy::I64) => li.contains(i128::from(i64::MIN)),
+                            Some(IrTy::I8) => li_s.contains(i128::from(i8::MIN)),
+                            Some(IrTy::I16) => li_s.contains(i128::from(i16::MIN)),
+                            Some(IrTy::I32) => li_s.contains(i128::from(i32::MIN)),
+                            Some(IrTy::I64) => li_s.contains(i128::from(i64::MIN)),
                             None => {
-                                li.contains(i128::from(i8::MIN))
-                                    || li.contains(i128::from(i16::MIN))
-                                    || li.contains(i128::from(i32::MIN))
-                                    || li.contains(i128::from(i64::MIN))
+                                li_s.contains(i128::from(i8::MIN))
+                                    || li_s.contains(i128::from(i16::MIN))
+                                    || li_s.contains(i128::from(i32::MIN))
+                                    || li_s.contains(i128::from(i64::MIN))
                             }
                             _ => false,
                         })
@@ -1119,17 +1119,48 @@ impl<'a> Analyzer<'a> {
             } else {
                 false
             };
-            // `/=` also traps when the place cannot hold the quotient.
-            let quotient_escapes = compound && is_div && op_may_be_signed && {
+            // Narrow signed `/` (and compound `/=`) trap when the quotient exceeds target bounds.
+            let quotient_escapes = is_div && op_may_be_signed && {
                 let (li_s, _) = wrap_interval_64(li, true);
                 let (ri_s, _) = wrap_interval_64(ri, true);
-                match lhs_ty.as_ref().map(unwrap_ref_ty) {
-                    Some(t) if is_signed_int_ir_ty(t) => {
+                let target_ty = if compound {
+                    lhs_ty.as_ref().map(unwrap_ref_ty)
+                } else {
+                    op_ty.as_ref().map(unwrap_ref_ty)
+                };
+                match target_ty {
+                    Some(t @ (IrTy::I8 | IrTy::I16 | IrTy::I32)) => {
+                        let q_hi = if !ri_s.contains(0) {
+                            let q = li_s.iv_div(ri_s);
+                            (!q.is_empty()).then_some(q.hi)
+                        } else {
+                            let mut max_hi: Option<i128> = None;
+                            for part in [
+                                (ri_s.lo <= -1).then(|| Interval::new(ri_s.lo, -1)),
+                                (ri_s.hi >= 1).then(|| Interval::new(1, ri_s.hi)),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            {
+                                let q = li_s.iv_div(part);
+                                if q.is_empty() {
+                                    max_hi = None;
+                                    break;
+                                }
+                                max_hi = Some(max_hi.map_or(q.hi, |cur| cur.max(q.hi)));
+                            }
+                            max_hi
+                        };
+                        crate::domain::int_ty_bounds(t)
+                            .is_some_and(|(_, hi)| q_hi.is_none_or(|qh| qh > hi))
+                    }
+                    Some(t) if compound && is_signed_int_ir_ty(t) => {
                         ri_s.contains(-1)
                             && crate::domain::int_ty_bounds(t)
-                                .is_some_and(|(lo, _)| li.contains(lo))
+                                .is_some_and(|(lo, _)| li_s.contains(lo))
                     }
-                    _ => (ri_s.lo < 0 && li_s.hi > 0) || (li_s.lo < 0 && ri_s.hi > 0),
+                    _ if compound => (ri_s.lo < 0 && li_s.hi > 0) || (li_s.lo < 0 && ri_s.hi > 0),
+                    _ => false,
                 }
             };
             if signed_min_risk || quotient_escapes {
@@ -2006,7 +2037,14 @@ impl<'a> Analyzer<'a> {
             return;
         };
         let (exact, child_traps) = match (op, rhs) {
-            (Some(op), Some(rhs)) => env.exact_arith_interval(op, lhs, rhs, &self.consts),
+            (Some(op), Some(rhs)) => {
+                let target_signed = self
+                    .func
+                    .arith_sites
+                    .get(&site)
+                    .map(crate::domain::is_signed_int_ir_ty);
+                env.exact_arith_interval(op, lhs, rhs, &self.consts, target_signed)
+            }
             _ => {
                 let (li, _, traps) = env.eval_interval_checked(lhs, &self.consts);
                 (li.iv_neg(), traps)
@@ -3092,10 +3130,15 @@ fn eval_const_bin(
             let Some((lo, hi)) = crate::domain::int_ty_bounds(&w) else {
                 return ConstEval::Unknown;
             };
+            let (a, b) = if is_signed_int_ir_ty(&w) {
+                (i128::from(li), i128::from(ri))
+            } else {
+                (i128::from(lu), i128::from(ru))
+            };
             let exact = match op {
-                BinOp::Add => lv.checked_add(rv),
-                BinOp::Sub => lv.checked_sub(rv),
-                BinOp::Mul => lv.checked_mul(rv),
+                BinOp::Add => a.checked_add(b),
+                BinOp::Sub => a.checked_sub(b),
+                BinOp::Mul => a.checked_mul(b),
                 _ => return ConstEval::Unknown,
             };
             match exact {
@@ -3107,13 +3150,19 @@ fn eval_const_bin(
             let w = arith_int_ty(&lt, is_int_literal_expr(lhs), &rt, is_int_literal_expr(rhs));
             let w_signed = is_signed_int_ir_ty(&w);
             if w_signed {
-                let Some((lo, _)) = crate::domain::int_ty_bounds(&w) else {
+                let Some((lo, hi)) = crate::domain::int_ty_bounds(&w) else {
                     return ConstEval::Unknown;
                 };
                 if ri == 0 || (li == i64::MIN && ri == -1) || (i128::from(li) == lo && ri == -1) {
                     return ConstEval::Trap;
                 }
                 let res = if op == BinOp::Div { li / ri } else { li % ri };
+                if op == BinOp::Div
+                    && matches!(w, IrTy::I8 | IrTy::I16 | IrTy::I32)
+                    && i128::from(res) > hi
+                {
+                    return ConstEval::Trap;
+                }
                 match coerce_const_i128(i128::from(res), &w) {
                     Some(c) => ConstEval::Val(c, w),
                     None => ConstEval::Unknown,
