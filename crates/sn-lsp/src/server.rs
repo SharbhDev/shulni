@@ -39,6 +39,10 @@ pub const MAX_URI_BYTES: usize = 4_096;
 /// Maximum incremental edits accepted in one `textDocument/didChange` notification.
 pub const MAX_CONTENT_CHANGES_PER_NOTIFICATION: usize = 4_096;
 
+const MAX_GRAPH_SUMMARY_WIT_CONTRACT_BYTES: usize = 128;
+const MAX_GRAPH_SUMMARY_ERROR_BYTES: usize = 512;
+const MAX_GRAPH_SUMMARY_COUNT: i64 = 10_000_000;
+
 fn is_invisible_or_control(ch: char) -> bool {
     ch.is_control() || crate::scrub::is_disallowed_invisible(ch)
 }
@@ -242,6 +246,53 @@ impl LspServer {
             depot_dir: self.depot_dir.as_deref(),
             position_encoding: self.position_encoding,
         }
+    }
+
+    #[cfg(any(feature = "in-process-oracle", test))]
+    fn graph_summary_rel_path(&self, raw_path: &str) -> String {
+        let join_normal_components = |p: &Path| -> Option<String> {
+            let parts: Vec<&str> = p
+                .components()
+                .filter_map(|c| match c {
+                    std::path::Component::Normal(s) => s.to_str(),
+                    _ => None,
+                })
+                .filter(|s| !s.is_empty())
+                .collect();
+            if parts.is_empty() {
+                return None;
+            }
+            let joined = parts.join("/");
+            if joined.contains(':') {
+                None
+            } else {
+                Some(joined)
+            }
+        };
+
+        let norm = workspace::normalize_path(Path::new(raw_path));
+        for folder in self
+            .workspace_folders
+            .iter()
+            .chain(self.workspace_root.iter())
+        {
+            let root = workspace::normalize_path(folder);
+            if let Ok(rel) = norm.strip_prefix(&root)
+                && let Some(joined) = join_normal_components(rel)
+            {
+                return joined;
+            }
+        }
+        if norm.is_relative()
+            && let Some(joined) = join_normal_components(&norm)
+        {
+            return joined;
+        }
+        norm.file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty() && !s.contains(':') && !s.contains('/') && !s.contains('\\'))
+            .map(str::to_owned)
+            .unwrap_or_else(|| "unnamed.sn".to_owned())
     }
 
     fn open_overlays(&self) -> BTreeMap<PathBuf, String> {
@@ -1924,9 +1975,9 @@ impl LspServer {
                                     worker.lsp_query("graph_summary", &path, 0, 0, Some(ver))
                                 && !worker.is_degraded()
                                 && resp.get("ok").and_then(Json::as_bool) == Some(true)
-                                && let Some(payload) = resp.get("payload")
+                                && let Some(summary) = worker_graph_summary_to_lsp(&resp)
                             {
-                                return reply_ok(id, payload.clone());
+                                return reply_ok(id, summary);
                             }
                             return reply_ok(id, Json::Null);
                         }
@@ -1934,7 +1985,8 @@ impl LspServer {
                         let res = arg_uri
                             .and_then(|u| self.docs.get(u))
                             .map(|doc| {
-                                match srx_sn::graph::index_source_to_graph(&doc.path, &doc.text) {
+                                let rel_path = self.graph_summary_rel_path(&doc.path);
+                                match srx_sn::graph::index_source_to_graph(&rel_path, &doc.text) {
                                     Ok(shard) => Json::obj([
                                         ("root_blake3", Json::s(&shard.root_blake3)),
                                         ("node_count", Json::Number(shard.nodes.len() as i64)),
@@ -1945,7 +1997,7 @@ impl LspServer {
                                     ]),
                                     Err(err) => Json::obj([(
                                         "error",
-                                        Json::s(srx_sn::inspect::scrub_secret_text(&err)),
+                                        Json::s(sanitize_graph_summary_error(&err)),
                                     )]),
                                 }
                             })
@@ -5005,6 +5057,121 @@ fn sanitize_error_token(raw: &str) -> String {
     cleaned[..end].to_owned()
 }
 
+fn is_nonzero_lower_hex_64(raw: &str) -> bool {
+    raw.len() == 64
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && raw.bytes().any(|b| b != b'0')
+}
+
+fn sanitize_graph_summary_wit_contract(raw: &str) -> Option<String> {
+    if raw.is_empty() || raw.len() > MAX_GRAPH_SUMMARY_WIT_CONTRACT_BYTES {
+        return None;
+    }
+    if !raw
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'@' | b'.' | b'-' | b'_' | b'/'))
+    {
+        return None;
+    }
+    if sanitize_worker_text(raw) != raw {
+        return None;
+    }
+    Some(raw.to_owned())
+}
+
+fn sanitize_graph_summary_error(raw: &str) -> String {
+    const MAX_SCAN_BYTES: usize = 4_096;
+    let mut scan_end = raw.len().min(MAX_SCAN_BYTES);
+    while scan_end > 0 && !raw.is_char_boundary(scan_end) {
+        scan_end -= 1;
+    }
+    let scrubbed = sanitize_worker_text(&raw[..scan_end]);
+    let cleaned: String = scrubbed
+        .chars()
+        .map(|c| {
+            if c.is_control() || crate::scrub::is_disallowed_invisible(c) {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_ascii();
+    let mut end = trimmed.len().min(MAX_GRAPH_SUMMARY_ERROR_BYTES);
+    while end > 0 && !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    trimmed[..end].to_owned()
+}
+
+fn worker_graph_summary_to_lsp(envelope: &Json) -> Option<Json> {
+    let payload = envelope.get("payload")?.as_object()?;
+    if let Some(kind) = payload.get("kind")
+        && kind.as_str() != Some("graph_summary")
+    {
+        return None;
+    }
+    if payload.contains_key("error") {
+        if payload.contains_key("root_blake3") {
+            return None;
+        }
+        let raw_err = payload.get("error").and_then(Json::as_str)?;
+        let wit_contract = if payload.contains_key("wit_contract") {
+            Some(
+                payload
+                    .get("wit_contract")
+                    .and_then(Json::as_str)
+                    .and_then(sanitize_graph_summary_wit_contract)?,
+            )
+        } else {
+            None
+        };
+        let mut out = BTreeMap::new();
+        out.insert("kind".to_owned(), Json::s("graph_summary"));
+        out.insert(
+            "error".to_owned(),
+            Json::s(sanitize_graph_summary_error(raw_err)),
+        );
+        if let Some(wc) = wit_contract {
+            out.insert("wit_contract".to_owned(), Json::s(wc));
+        }
+        return Some(Json::Object(out));
+    }
+    let root = payload
+        .get("root_blake3")
+        .and_then(Json::as_str)
+        .filter(|s| is_nonzero_lower_hex_64(s))?;
+    let node_count = payload
+        .get("node_count")
+        .and_then(Json::as_i64)
+        .filter(|n| (0..=MAX_GRAPH_SUMMARY_COUNT).contains(n))?;
+    let wit_contract = payload
+        .get("wit_contract")
+        .and_then(Json::as_str)
+        .and_then(sanitize_graph_summary_wit_contract)?;
+    let modules = if payload.contains_key("modules") {
+        Some(
+            payload
+                .get("modules")
+                .and_then(Json::as_i64)
+                .filter(|n| (0..=MAX_GRAPH_SUMMARY_COUNT).contains(n))?,
+        )
+    } else {
+        None
+    };
+    let mut out = BTreeMap::new();
+    out.insert("kind".to_owned(), Json::s("graph_summary"));
+    out.insert("root_blake3".to_owned(), Json::s(root));
+    out.insert("node_count".to_owned(), Json::Number(node_count));
+    if let Some(m) = modules {
+        out.insert("modules".to_owned(), Json::Number(m));
+    }
+    out.insert("wit_contract".to_owned(), Json::s(wit_contract));
+    Some(Json::Object(out))
+}
+
 fn worker_linked_editing_to_lsp(envelope: &Json) -> Option<Json> {
     const DEFAULT_WORD_PATTERN: &str = "[A-Za-z_][A-Za-z0-9_]*";
     let linked = envelope.get("payload").and_then(|p| p.get("linked"))?;
@@ -5461,8 +5628,11 @@ impl LspServer {
 #[cfg(test)]
 mod tests {
     use super::{
-        LspServer, MAX_CONTENT_CHANGES_PER_NOTIFICATION, MAX_DOCUMENT_BYTES, MAX_OPEN_DOCUMENTS,
-        MAX_URI_BYTES, fit_message_limit,
+        LspServer, MAX_CONTENT_CHANGES_PER_NOTIFICATION, MAX_DOCUMENT_BYTES,
+        MAX_GRAPH_SUMMARY_COUNT, MAX_GRAPH_SUMMARY_ERROR_BYTES,
+        MAX_GRAPH_SUMMARY_WIT_CONTRACT_BYTES, MAX_OPEN_DOCUMENTS, MAX_URI_BYTES, fit_message_limit,
+        is_invisible_or_control, is_nonzero_lower_hex_64, sanitize_graph_summary_error,
+        worker_graph_summary_to_lsp,
     };
     use crate::json::{self, Json};
     use crate::transport::MAX_LSP_MESSAGE_BYTES;
@@ -6426,6 +6596,295 @@ mod tests {
             })
         }));
         assert!(!srv.docs.contains_key("file:///tmp/c.sn"));
+        Ok(())
+    }
+
+    #[test]
+    fn worker_graph_summary_validates_schema_scrubs_errors_and_drops_extra_keys() {
+        let valid_hash = "a".repeat(64);
+        assert!(is_nonzero_lower_hex_64(&valid_hash));
+        let ok_with_modules = Json::obj([(
+            "payload",
+            Json::obj([
+                ("kind", Json::s("graph_summary")),
+                ("root_blake3", Json::s(&valid_hash)),
+                ("node_count", Json::Number(7)),
+                ("modules", Json::Number(2)),
+                ("wit_contract", Json::s("sharbh:core@2.0.0")),
+                ("extra", Json::s("injected")),
+            ]),
+        )]);
+        let mapped = worker_graph_summary_to_lsp(&ok_with_modules);
+        assert_eq!(
+            mapped,
+            Some(Json::obj([
+                ("kind", Json::s("graph_summary")),
+                ("root_blake3", Json::s(&valid_hash)),
+                ("node_count", Json::Number(7)),
+                ("modules", Json::Number(2)),
+                ("wit_contract", Json::s("sharbh:core@2.0.0")),
+            ]))
+        );
+
+        let ok_no_modules = Json::obj([(
+            "payload",
+            Json::obj([
+                ("root_blake3", Json::s(&valid_hash)),
+                ("node_count", Json::Number(0)),
+                ("wit_contract", Json::s("sharbh:core@2.0.0")),
+            ]),
+        )]);
+        assert_eq!(
+            worker_graph_summary_to_lsp(&ok_no_modules)
+                .as_ref()
+                .and_then(|v| v.get("modules")),
+            None
+        );
+
+        let bad_cases = [
+            Json::obj([("payload", Json::s("not-an-object"))]),
+            Json::obj([(
+                "payload",
+                Json::obj([
+                    ("kind", Json::s("wrong_kind")),
+                    ("root_blake3", Json::s(&valid_hash)),
+                    ("node_count", Json::Number(1)),
+                    ("wit_contract", Json::s("sharbh:core@2.0.0")),
+                ]),
+            )]),
+            Json::obj([(
+                "payload",
+                Json::obj([
+                    ("root_blake3", Json::s("A".repeat(64))),
+                    ("node_count", Json::Number(1)),
+                    ("wit_contract", Json::s("sharbh:core@2.0.0")),
+                ]),
+            )]),
+            Json::obj([(
+                "payload",
+                Json::obj([
+                    ("root_blake3", Json::s("abcd")),
+                    ("node_count", Json::Number(1)),
+                    ("wit_contract", Json::s("sharbh:core@2.0.0")),
+                ]),
+            )]),
+            Json::obj([(
+                "payload",
+                Json::obj([
+                    ("root_blake3", Json::s("0".repeat(64))),
+                    ("node_count", Json::Number(1)),
+                    ("wit_contract", Json::s("sharbh:core@2.0.0")),
+                ]),
+            )]),
+            Json::obj([(
+                "payload",
+                Json::obj([
+                    ("root_blake3", Json::s(&valid_hash)),
+                    ("node_count", Json::Number(-1)),
+                    ("wit_contract", Json::s("sharbh:core@2.0.0")),
+                ]),
+            )]),
+            Json::obj([(
+                "payload",
+                Json::obj([
+                    ("root_blake3", Json::s(&valid_hash)),
+                    ("node_count", Json::Number(MAX_GRAPH_SUMMARY_COUNT + 1)),
+                    ("wit_contract", Json::s("sharbh:core@2.0.0")),
+                ]),
+            )]),
+            Json::obj([(
+                "payload",
+                Json::obj([
+                    ("root_blake3", Json::s(&valid_hash)),
+                    ("node_count", Json::Number(1)),
+                    ("modules", Json::Number(-1)),
+                    ("wit_contract", Json::s("sharbh:core@2.0.0")),
+                ]),
+            )]),
+            Json::obj([(
+                "payload",
+                Json::obj([
+                    ("root_blake3", Json::s(&valid_hash)),
+                    ("node_count", Json::Number(1)),
+                    ("modules", Json::s("two")),
+                    ("wit_contract", Json::s("sharbh:core@2.0.0")),
+                ]),
+            )]),
+            Json::obj([(
+                "payload",
+                Json::obj([
+                    ("root_blake3", Json::s(&valid_hash)),
+                    ("node_count", Json::Number(1)),
+                    ("wit_contract", Json::s("sharbh:core@2.0.0\x1b[31m")),
+                ]),
+            )]),
+            Json::obj([(
+                "payload",
+                Json::obj([
+                    ("root_blake3", Json::s(&valid_hash)),
+                    ("node_count", Json::Number(1)),
+                    ("wit_contract", Json::s("sk_live_secret123456")),
+                ]),
+            )]),
+            Json::obj([(
+                "payload",
+                Json::obj([
+                    ("root_blake3", Json::s(&valid_hash)),
+                    ("node_count", Json::Number(1)),
+                    (
+                        "wit_contract",
+                        Json::s("a".repeat(MAX_GRAPH_SUMMARY_WIT_CONTRACT_BYTES + 1)),
+                    ),
+                ]),
+            )]),
+            Json::obj([(
+                "payload",
+                Json::obj([
+                    ("root_blake3", Json::s(&valid_hash)),
+                    ("error", Json::s("conflict")),
+                ]),
+            )]),
+            Json::obj([(
+                "payload",
+                Json::obj([
+                    ("error", Json::s("boom")),
+                    ("wit_contract", Json::s("bad wit!")),
+                ]),
+            )]),
+        ];
+        for case in bad_cases {
+            assert_eq!(worker_graph_summary_to_lsp(&case), None);
+        }
+
+        let err_env = Json::obj([(
+            "payload",
+            Json::obj([
+                ("kind", Json::s("graph_summary")),
+                (
+                    "error",
+                    Json::s("bad\x1b[31m tok=SRX-PQC-\x1b(BSK1:canary99\x07\nend"),
+                ),
+                ("wit_contract", Json::s("sharbh:core@2.0.0")),
+                ("extra", Json::s("drop")),
+            ]),
+        )]);
+        let err_mapped = worker_graph_summary_to_lsp(&err_env);
+        let err_text = err_mapped
+            .as_ref()
+            .and_then(|v| v.get("error"))
+            .and_then(Json::as_str)
+            .unwrap_or("");
+        assert!(err_text.contains("[REDACTED:K-INV-12]"));
+        assert!(!err_text.contains("canary99"));
+        assert!(!err_text.contains('\x1b'));
+        assert!(!err_text.contains('\x07'));
+        assert!(!err_text.contains('\n'));
+        assert_eq!(
+            err_mapped
+                .as_ref()
+                .and_then(|v| v.get("wit_contract"))
+                .and_then(Json::as_str),
+            Some("sharbh:core@2.0.0")
+        );
+        assert_eq!(err_mapped.as_ref().and_then(|v| v.get("extra")), None);
+
+        let long_err_env =
+            Json::obj([("payload", Json::obj([("error", Json::s("é".repeat(400)))]))]);
+        let long_err = worker_graph_summary_to_lsp(&long_err_env)
+            .and_then(|v| v.get("error").and_then(Json::as_str).map(str::to_owned))
+            .unwrap_or_default();
+        assert!(long_err.len() <= MAX_GRAPH_SUMMARY_ERROR_BYTES);
+        assert!(!long_err.is_empty());
+    }
+
+    #[test]
+    fn execute_command_graph_summary_handles_in_process_and_scrubs_errors() -> Result<(), String> {
+        let samples = [
+            "csi \x1b[31msecret=sk_live_secret123456\x1b[0m",
+            "c1 \u{009B}31mSRX-PQC-SK1:c1canary",
+            "nf SRX-PQC-\x1b(BSK1:nfcanary",
+            "ctrl \x00\x07\nsk_live_ctrlcanary1234",
+        ];
+        for sample in samples {
+            let cleaned = sanitize_graph_summary_error(sample);
+            assert!(cleaned.contains("[REDACTED:K-INV-12]"));
+            assert!(!cleaned.contains("canary"));
+            assert!(!cleaned.contains("secret123456"));
+            assert!(!cleaned.chars().any(is_invisible_or_control));
+        }
+        let multi = sanitize_graph_summary_error(&"é".repeat(400));
+        assert!(multi.len() <= MAX_GRAPH_SUMMARY_ERROR_BYTES);
+        assert!(!multi.is_empty());
+
+        let mut srv = LspServer::default();
+        let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"workspaceFolders":[{"uri":"file:///tmp/ws","name":"ws"}]}}"#;
+        assert!(!srv.handle_message(init).is_empty());
+        assert_eq!(
+            srv.graph_summary_rel_path("/tmp/ws/src/math.sn"),
+            "src/math.sn"
+        );
+        assert_eq!(
+            srv.graph_summary_rel_path("/tmp/graph_summary_test.sn"),
+            "graph_summary_test.sn"
+        );
+        assert_eq!(srv.graph_summary_rel_path("lib/mod.sn"), "lib/mod.sn");
+
+        let uri = "file:///tmp/graph_summary_test.sn";
+        let open = format!(
+            r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{uri}","version":1,"text":"pub fn main() -> U32 ! {{}} {{ 1 }}"}}}}}}"#
+        );
+        assert!(!srv.handle_message(&open).is_empty());
+
+        let cmd = format!(
+            r#"{{"jsonrpc":"2.0","id":42,"method":"workspace/executeCommand","params":{{"command":"sn-lsp.graphSummary","arguments":["{uri}"]}}}}"#
+        );
+        let out = srv.handle_message(&cmd);
+        assert_eq!(out.len(), 1);
+        let parsed = json::parse_json(&out[0])?;
+        let result = parsed
+            .get("result")
+            .ok_or_else(|| "missing result field".to_owned())?;
+        #[cfg(feature = "in-process-oracle")]
+        {
+            let root = result
+                .get("root_blake3")
+                .and_then(Json::as_str)
+                .ok_or_else(|| "missing root_blake3".to_owned())?;
+            assert!(is_nonzero_lower_hex_64(root));
+            let node_count = result
+                .get("node_count")
+                .and_then(Json::as_i64)
+                .ok_or_else(|| "missing node_count".to_owned())?;
+            assert!(node_count >= 0);
+            assert_eq!(
+                result.get("wit_contract").and_then(Json::as_str),
+                Some("sharbh:core@2.0.0")
+            );
+
+            let bad_uri = "file:///tmp/ws/src/bad_summary.sn";
+            let bad_open = format!(
+                r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{bad_uri}","version":1,"text":"pub fn bad( {{ let x = \"sk_live_inproc_canary99\"; }}"}}}}}}"#
+            );
+            assert!(!srv.handle_message(&bad_open).is_empty());
+            let bad_cmd = format!(
+                r#"{{"jsonrpc":"2.0","id":43,"method":"workspace/executeCommand","params":{{"command":"sn-lsp.graphSummary","arguments":["{bad_uri}"]}}}}"#
+            );
+            let bad_out = srv.handle_message(&bad_cmd);
+            assert_eq!(bad_out.len(), 1);
+            let bad_parsed = json::parse_json(&bad_out[0])?;
+            let err_str = bad_parsed
+                .get("result")
+                .and_then(|v| v.get("error"))
+                .and_then(Json::as_str)
+                .ok_or_else(|| "missing error field".to_owned())?;
+            assert!(!err_str.is_empty());
+            assert!(!err_str.contains("inproc_canary99"));
+            assert!(!err_str.chars().any(is_invisible_or_control));
+        }
+        #[cfg(not(feature = "in-process-oracle"))]
+        {
+            assert_eq!(result, &Json::Null);
+        }
         Ok(())
     }
 }
