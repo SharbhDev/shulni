@@ -1,6 +1,7 @@
 //! Native self-hosted `srx-sn` CLI driver and `cargo xtask compiler build-native` (`ADR-0009`).
 
 use crate::cc_driver::{CStd, CcDriver, CcToolchain};
+use crate::compiler_native_blake3::BLAKE3_C_SRC;
 use crate::compiler_native_budget::BUDGET_C_SRC;
 use crate::compiler_native_cas::{CAS_C_SRC, smoke_test_native_cas};
 use crate::compiler_native_cas_scan::CAS_SCAN_C_SRC;
@@ -9,6 +10,8 @@ use crate::compiler_native_fix::{FIX_AND_FMT_C_SRC, smoke_test_native_fix};
 use crate::compiler_native_frontier::FRONTIER_C_SRC;
 use crate::compiler_native_fs::PKG_AND_FS_C_SRC;
 use crate::compiler_native_graph::GRAPH_C_SRC;
+use crate::compiler_native_graph_store::GRAPH_STORE_C_SRC;
+use crate::compiler_native_graph_store_codec::GRAPH_STORE_CODEC_C_SRC;
 use crate::compiler_native_guide::guide_c_source;
 use crate::compiler_native_inspect::INSPECT_WAVE_C_SRC;
 use crate::compiler_native_map_trap::MAP_TRAP_C_SRC;
@@ -254,6 +257,9 @@ pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
                 + MCP_C_SRC.len()
                 + WASM_EMIT_C_SRC.len()
                 + WASM_CLI_C_SRC.len()
+                + BLAKE3_C_SRC.len()
+                + GRAPH_STORE_CODEC_C_SRC.len()
+                + GRAPH_STORE_C_SRC.len()
                 + CLI_MAIN_C_SRC.len(),
         );
         s.push_str(PKG_AND_FS_C_SRC);
@@ -279,6 +285,9 @@ pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
         s.push_str(MCP_C_SRC);
         s.push_str(WASM_EMIT_C_SRC);
         s.push_str(WASM_CLI_C_SRC);
+        s.push_str(BLAKE3_C_SRC);
+        s.push_str(GRAPH_STORE_CODEC_C_SRC);
+        s.push_str(GRAPH_STORE_C_SRC);
         s.push_str(CLI_MAIN_C_SRC);
         s
     })
@@ -508,6 +517,7 @@ fn smoke_test_native_compiler(
     smoke_test_native_cas(repo_root, bin_path)?;
     smoke_test_native_budget(repo_root, bin_path, oracle_bin)?;
     smoke_test_native_graph(repo_root, bin_path, oracle_bin)?;
+    smoke_test_native_graph_store(bin_path, oracle_bin)?;
     smoke_test_native_frontier(bin_path, oracle_bin)?;
     smoke_test_native_worker(bin_path)?;
     smoke_test_native_fix(bin_path)?;
@@ -1319,13 +1329,6 @@ pub fn driver(x: U32) -> U32 ! {Io} {\n\
         crate::write_atomic_nofollow(&bad_sn, b"pub fn broken( -> U32 ! {} { 0 }\n")?;
         let bad_s = bad_sn.to_string_lossy().into_owned();
         let _ = run_map_trap_case(bin_path, &["graph", &bad_s], 1, None, "graph bad syntax")?;
-        let _ = run_map_trap_case(
-            bin_path,
-            &["graph", "index", &fx_s],
-            2,
-            None,
-            "graph index unsupported",
-        )?;
         for bad_args in [
             ["graph"].as_slice(),
             &["graph", "--json", "--json", &fx_s],
@@ -1342,6 +1345,263 @@ pub fn driver(x: U32) -> U32 ! {Io} {\n\
             symlink(&fx, &sym).map_err(|e| e.to_string())?;
             let sym_s = sym.to_string_lossy().into_owned();
             let _ = run_map_trap_case(bin_path, &["graph", &sym_s], 3, None, "graph symlink")?;
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&tmp);
+    res
+}
+
+fn smoke_test_native_graph_store(bin_path: &Path, oracle_bin: Option<&Path>) -> Result<(), String> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!(
+        "sn-xtask-native-gstore-smoke-{}-{nanos}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let res = (|| -> Result<(), String> {
+        crate::ensure_safe_dir_nofollow(&tmp)?;
+        let fx = tmp.join("fixture.sn");
+        let depot = tmp.join("depot");
+        let out_dir = tmp.join("exported");
+        let o_depot = tmp.join("oracle_depot");
+        let fx_src = b"pub struct Packet {\n\
+    tag: U8,\n\
+    len: U32,\n\
+}\n\
+pub enum Mode {\n\
+    Idle,\n\
+    Busy,\n\
+}\n\
+pub fn guarded(x: U32) -> U32 ! {}\n\
+    requires x < 100 else 0\n\
+{\n\
+    x\n\
+}\n";
+        crate::write_atomic_nofollow(&fx, fx_src)?;
+        let fx_s = fx.to_string_lossy().into_owned();
+        let d_s = depot.to_string_lossy().into_owned();
+        let out_s = out_dir.to_string_lossy().into_owned();
+
+        let idx_out = run_map_trap_case(
+            bin_path,
+            &["graph", "index", "--depot-dir", &d_s, &fx_s],
+            0,
+            None,
+            "graph index",
+        )?;
+        if !idx_out.starts_with("indexed root=") || !idx_out.contains("nodes=") {
+            return Err(format!("unexpected graph index stdout: {idx_out}"));
+        }
+        let exp_sn = run_map_trap_case(
+            bin_path,
+            &["graph", "export", "--depot-dir", &d_s, "--format", "sn"],
+            0,
+            None,
+            "graph export sn",
+        )?;
+        let exp_git = run_map_trap_case(
+            bin_path,
+            &["graph", "export", "--depot-dir", &d_s, "--format", "git"],
+            0,
+            None,
+            "graph export git",
+        )?;
+        if !exp_git.starts_with("--- /dev/null\n+++ b/fixture.sn\n@@ -0,0 +1,") {
+            return Err(format!("unexpected graph export git stdout: {exp_git}"));
+        }
+        let _ = run_map_trap_case(
+            bin_path,
+            &["graph", "export", "--depot-dir", &d_s, "--out-dir", &out_s],
+            0,
+            None,
+            "graph export --out-dir",
+        )?;
+        let exp_file = out_dir.join("fixture.sn");
+        let exp_file_s = exp_file.to_string_lossy().into_owned();
+        let imp_out = run_map_trap_case(
+            bin_path,
+            &[
+                "graph",
+                "import",
+                "--depot-dir",
+                &d_s,
+                "--check",
+                &exp_file_s,
+            ],
+            0,
+            None,
+            "graph import --check",
+        )?;
+        if !imp_out.starts_with("OK: graph import --check root=") {
+            return Err(format!("unexpected graph import stdout: {imp_out}"));
+        }
+
+        if let Some(oracle) = oracle_bin {
+            let od_s = o_depot.to_string_lossy().into_owned();
+            let _ = run_map_trap_case(
+                oracle,
+                &["graph", "index", "--depot-dir", &od_s, &fx_s],
+                0,
+                None,
+                "oracle graph index",
+            )?;
+            let o_sn = run_map_trap_case(
+                oracle,
+                &["graph", "export", "--depot-dir", &od_s, "--format", "sn"],
+                0,
+                None,
+                "oracle graph export sn (oracle shard)",
+            )?;
+            let n_from_o_sn = run_map_trap_case(
+                bin_path,
+                &["graph", "export", "--depot-dir", &od_s, "--format", "sn"],
+                0,
+                None,
+                "native graph export sn (oracle shard)",
+            )?;
+            if n_from_o_sn != o_sn {
+                return Err("oracle->native graph export sn mismatch".to_owned());
+            }
+            let o_git = run_map_trap_case(
+                oracle,
+                &["graph", "export", "--depot-dir", &od_s, "--format", "git"],
+                0,
+                None,
+                "oracle graph export git (oracle shard)",
+            )?;
+            let n_from_o_git = run_map_trap_case(
+                bin_path,
+                &["graph", "export", "--depot-dir", &od_s, "--format", "git"],
+                0,
+                None,
+                "native graph export git (oracle shard)",
+            )?;
+            if n_from_o_git != o_git {
+                return Err("oracle->native graph export git mismatch".to_owned());
+            }
+            let o_from_n_sn = run_map_trap_case(
+                oracle,
+                &["graph", "export", "--depot-dir", &d_s, "--format", "sn"],
+                0,
+                None,
+                "oracle graph export sn (native shard)",
+            )?;
+            if o_from_n_sn != exp_sn {
+                return Err("native->oracle graph export sn mismatch".to_owned());
+            }
+            let o_from_n_git = run_map_trap_case(
+                oracle,
+                &["graph", "export", "--depot-dir", &d_s, "--format", "git"],
+                0,
+                None,
+                "oracle graph export git (native shard)",
+            )?;
+            if o_from_n_git != exp_git {
+                return Err("native->oracle graph export git mismatch".to_owned());
+            }
+        }
+
+        // Mutated .sn drift -> exit 1.
+        let drifted = tmp.join("fixture.sn");
+        crate::write_atomic_nofollow(&drifted, b"pub fn guarded(x: U32) -> U32 ! {} { x + 1 }\n")?;
+        let _ = run_map_trap_case(
+            bin_path,
+            &["graph", "import", "--depot-dir", &d_s, "--check", &fx_s],
+            1,
+            None,
+            "graph import drift",
+        )?;
+
+        // BiDi Trojan Source -> exit 1.
+        let bidi = tmp.join("bidi.sn");
+        crate::write_atomic_nofollow(&bidi, "pub fn bad\u{202E}() -> U32 ! {} { 0 }\n".as_bytes())?;
+        let bidi_s = bidi.to_string_lossy().into_owned();
+        let _ = run_map_trap_case(
+            bin_path,
+            &["graph", "index", "--depot-dir", &d_s, &bidi_s],
+            1,
+            None,
+            "graph index bidi",
+        )?;
+
+        // Corrupted shard -> exit 3.
+        let bad_depot = tmp.join("bad_depot");
+        crate::ensure_safe_dir_nofollow(&bad_depot)?;
+        let bad_d_s = bad_depot.to_string_lossy().into_owned();
+        let shard_raw = fs::read_to_string(depot.join("graph-v1.shard"))
+            .map_err(|e| format!("read shard failed: {e}"))?;
+        let tampered = shard_raw.replace("schema_ver=1", "schema_ver=+1");
+        crate::write_atomic_nofollow(&bad_depot.join("graph-v1.shard"), tampered.as_bytes())?;
+        let _ = run_map_trap_case(
+            bin_path,
+            &["graph", "export", "--depot-dir", &bad_d_s],
+            3,
+            None,
+            "graph export bad schema_ver",
+        )?;
+
+        // CLI argument validation errors -> exit 3.
+        for bad_args in [
+            ["graph", "import", "--depot-dir", &d_s, &exp_file_s].as_slice(),
+            &[
+                "graph",
+                "index",
+                "--depot-dir",
+                &d_s,
+                "--depot-dir",
+                &d_s,
+                &fx_s,
+            ],
+            &["graph", "index", "--bogus", &fx_s],
+            &["graph", "index", "--depot-dir", " -bad", &fx_s],
+            &["graph", "export", "--depot-dir", &d_s, "--format", "yaml"],
+            &[
+                "graph",
+                "export",
+                "--depot-dir",
+                &d_s,
+                "--out-dir",
+                "dir/ /out",
+            ],
+            &[
+                "graph",
+                "import",
+                "--check",
+                "--check",
+                "--depot-dir",
+                &d_s,
+                &exp_file_s,
+            ],
+        ] {
+            let _ = run_map_trap_case(bin_path, bad_args, 3, None, "graph store bad arg")?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let sym_depot = tmp.join("sym_depot");
+            symlink(&depot, &sym_depot).map_err(|e| e.to_string())?;
+            let sd_s = sym_depot.to_string_lossy().into_owned();
+            let _ = run_map_trap_case(
+                bin_path,
+                &["graph", "export", "--depot-dir", &sd_s],
+                3,
+                None,
+                "graph export symlink depot",
+            )?;
+            let sym_out = tmp.join("sym_out");
+            symlink(&out_dir, &sym_out).map_err(|e| e.to_string())?;
+            let so_s = sym_out.to_string_lossy().into_owned();
+            let _ = run_map_trap_case(
+                bin_path,
+                &["graph", "export", "--depot-dir", &d_s, "--out-dir", &so_s],
+                3,
+                None,
+                "graph export symlink out-dir",
+            )?;
         }
         Ok(())
     })();
@@ -1615,6 +1875,11 @@ mod tests {
         assert!(src.contains("s0_cmd_graph"));
         assert!(src.contains("s0_extern_subframe_size"));
         assert!(src.contains("s0_put_effect_mask_arr"));
+        assert!(src.contains("s0_blake3_hex"));
+        assert!(src.contains("s0_cmd_graph_index"));
+        assert!(src.contains("s0_cmd_graph_export"));
+        assert!(src.contains("s0_cmd_graph_import"));
+        assert!(src.contains("SRX-GRAPH-V1"));
         assert!(src.contains("s0_cmd_frontier_encode"));
         assert!(src.contains("s0_cmd_frontier_decode"));
         assert!(src.contains("SRX-FRONTIER-V1:"));
