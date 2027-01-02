@@ -98,14 +98,26 @@ pub(crate) const FRONTIER_C_SRC: &str = concat!(
     "\n",
     "static int s0_fr_validate_path(const char *p, int reject_leading_dash) {\n",
     "    size_t i = 0u, seg_st = 0u, len = 0u;\n",
+    "    int has_fwd = 0, has_back = 0;\n",
     "    if (!p || p[0] == '\\0') return 0;\n",
     "    if (reject_leading_dash && p[0] == '-') return 0;\n",
     "    if (s0_path_has_bad_chars(p)) return 0;\n",
     "    len = strlen(p);\n",
+    "    if (p[0] == ' ' || p[0] == '\\t' || p[len - 1u] == ' ' || p[len - 1u] == '\\t') return 0;\n",
+    "    for (i = 0u; i < len; ++i) {\n",
+    "        if (p[i] == '/') has_fwd = 1;\n",
+    "        else if (p[i] == '\\\\') has_back = 1;\n",
+    "    }\n",
+    "    if (has_fwd && has_back) return 0;\n",
     "    for (i = 0u; i <= len; ++i) {\n",
     "        if (i == len || p[i] == '/' || p[i] == '\\\\') {\n",
     "            size_t slen = i - seg_st;\n",
+    "            int is_drive = (seg_st == 0u && slen == 2u\n",
+    "                && isalpha((unsigned char)p[0]) && p[1] == ':');\n",
     "            if (slen == 2u && p[seg_st] == '.' && p[seg_st + 1u] == '.') return 0;\n",
+    "            if (slen > 0u && !is_drive && memchr(p + seg_st, ':', slen) != NULL) return 0;\n",
+    "            if (slen > 0u && p[i - 1u] == ' ') return 0;\n",
+    "            if (slen > 1u && p[i - 1u] == '.') return 0;\n",
     "            if (slen > 0u && s0_fr_is_win_reserved_stem(p + seg_st, slen)) return 0;\n",
     "            seg_st = i + 1u;\n",
     "        }\n",
@@ -115,7 +127,7 @@ pub(crate) const FRONTIER_C_SRC: &str = concat!(
     "\n",
     "static int s0_fr_check_out_path_nofollow(const char *p) {\n",
     "    char parent[S0_MAX_PATH];\n",
-    "    if (s0_is_symlink_path(p)) return 0;\n",
+    "    if (s0_is_symlink_path(p) || s0_is_dir_nosymlink(p)) return 0;\n",
     "    s0_parent_dir(p, parent, sizeof(parent));\n",
     "    if (parent[0] != '\\0' && !s0_check_path_nofollow(parent, 1)) return 0;\n",
     "    return 1;\n",
@@ -441,6 +453,7 @@ pub(crate) const FRONTIER_C_SRC: &str = concat!(
     "}\n",
     "\n",
     "static int s0_fr_put_json_str_sb(S0StrBuf *sb, const char *s) {\n",
+    "    static const char hex[] = \"0123456789abcdef\";\n",
     "    size_t i = 0u, len = strlen(s);\n",
     "    for (i = 0u; i < len; ++i) {\n",
     "        unsigned char c = (unsigned char)s[i];\n",
@@ -449,7 +462,12 @@ pub(crate) const FRONTIER_C_SRC: &str = concat!(
     "        else if (c == '\\n') { if (!s0_sb_puts(sb, \"\\\\n\")) return 0; }\n",
     "        else if (c == '\\r') { if (!s0_sb_puts(sb, \"\\\\r\")) return 0; }\n",
     "        else if (c == '\\t') { if (!s0_sb_puts(sb, \"\\\\t\")) return 0; }\n",
-    "        else { if (!s0_sb_put_mem(sb, &s[i], 1u)) return 0; }\n",
+    "        else if (c < 0x20u || c == 0x7Fu) {\n",
+    "            char esc[6];\n",
+    "            esc[0] = '\\\\'; esc[1] = 'u'; esc[2] = '0'; esc[3] = '0';\n",
+    "            esc[4] = hex[(c >> 4) & 0xFu]; esc[5] = hex[c & 0xFu];\n",
+    "            if (!s0_sb_put_mem(sb, esc, 6u)) return 0;\n",
+    "        } else { if (!s0_sb_put_mem(sb, &s[i], 1u)) return 0; }\n",
     "    }\n",
     "    return 1;\n",
     "}\n",
@@ -614,6 +632,10 @@ mod tests {
         assert!(FRONTIER_C_SRC.contains("s0_fr_encode_base45"));
         assert!(FRONTIER_C_SRC.contains("s0_fr_decode_base45"));
         assert!(FRONTIER_C_SRC.contains("SRX-FRONTIER-V1:"));
+        assert!(FRONTIER_C_SRC.contains("s0_is_dir_nosymlink(p)"));
+        assert!(FRONTIER_C_SRC.contains("has_fwd && has_back"));
+        assert!(FRONTIER_C_SRC.contains("memchr(p + seg_st, ':', slen)"));
+        assert!(FRONTIER_C_SRC.contains("esc[1] = 'u'; esc[2] = '0'; esc[3] = '0';"));
         assert!(!FRONTIER_C_SRC.contains("strncpy"));
         assert!(!FRONTIER_C_SRC.contains("FindFirstFileA"));
         for line in FRONTIER_C_SRC.lines() {
