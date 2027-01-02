@@ -32,7 +32,7 @@ pub(crate) const GRAPH_STORE_C_SRC: &str = concat!(
     "    FILE *f = NULL;\n",
     "    unsigned long pid = 0ul;\n",
     "    if (!s0_gs_check_ancestors_nofollow(path)) return 0;\n",
-    "    if (s0_is_symlink_path(path)) return 0;\n",
+    "    if (s0_is_symlink_path(path) || s0_is_regular_dir(path)) return 0;\n",
     "    s0_parent_dir(path, dir, sizeof(dir));\n",
     "    if (!s0_mkdir_p_nosymlink(dir)) return 0;\n",
     "#ifdef _WIN32\n",
@@ -50,6 +50,7 @@ pub(crate) const GRAPH_STORE_C_SRC: &str = concat!(
     "    if (!f) return 0;\n",
     "#else\n",
     "    {\n",
+    "        struct stat st;\n",
     "        int flags = O_WRONLY | O_CREAT | O_EXCL;\n",
     "        int fd = -1;\n",
     "#ifdef O_NOFOLLOW\n",
@@ -60,6 +61,9 @@ pub(crate) const GRAPH_STORE_C_SRC: &str = concat!(
     "#endif\n",
     "        fd = open(tmp, flags, 0600);\n",
     "        if (fd < 0) return 0;\n",
+    "        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {\n",
+    "            close(fd); (void)remove(tmp); return 0;\n",
+    "        }\n",
     "        f = fdopen(fd, \"wb\");\n",
     "        if (!f) { close(fd); (void)remove(tmp); return 0; }\n",
     "    }\n",
@@ -68,6 +72,10 @@ pub(crate) const GRAPH_STORE_C_SRC: &str = concat!(
     "        fclose(f); (void)remove(tmp); return 0;\n",
     "    }\n",
     "    if (fclose(f) != 0) { (void)remove(tmp); return 0; }\n",
+    "    if (!s0_gs_check_ancestors_nofollow(path) || s0_is_symlink_path(path)\n",
+    "        || s0_is_regular_dir(path)) {\n",
+    "        (void)remove(tmp); return 0;\n",
+    "    }\n",
     "    if (rename(tmp, path) != 0) {\n",
     "#ifdef _WIN32\n",
     "        (void)remove(path);\n",
@@ -368,8 +376,12 @@ pub(crate) const GRAPH_STORE_C_SRC: &str = concat!(
     "    if (!s0_gs_write_shard(depot, &sh, shard_path, sizeof(shard_path))) {\n",
     "        s0_gs_shard_free(&sh); fputs(\"Failed writing graph shard.\\n\", stderr); return 3;\n",
     "    }\n",
-    "    fprintf(stdout, \"indexed root=%s nodes=%lu shard=%s\\n\",\n",
-    "        sh.root_blake3, (unsigned long)sh.count, shard_path);\n",
+    "    {\n",
+    "        const char *sp = s0_scrub_k_inv_12(shard_path, strlen(shard_path))\n",
+    "            ? shard_path : \"[REDACTED:K-INV-12]\";\n",
+    "        fprintf(stdout, \"indexed root=%s nodes=%lu shard=%s\\n\",\n",
+    "            sh.root_blake3, (unsigned long)sh.count, sp);\n",
+    "    }\n",
     "    s0_gs_shard_free(&sh);\n",
     "    return 0;\n",
     "}\n",
@@ -497,7 +509,7 @@ pub(crate) const GRAPH_STORE_C_SRC: &str = concat!(
     "            s0_parent_dir(dest, parent, sizeof(parent));\n",
     "            if (!s0_gs_check_ancestors_nofollow(dest) || !s0_mkdir_p_nosymlink(parent)\n",
     "                || s0_is_symlink_path(dest)\n",
-    "                || s0_write_file(dest, content.data, content.len) != 0) {\n",
+    "                || !s0_gs_write_atomic_0600(dest, content.data, content.len)) {\n",
     "                s0_gs_bb_free(&content); fputs(\"Failed writing exported view.\\n\", stderr); goto done;\n",
     "            }\n",
     "        } else if (content.len > 0u && fwrite(content.data, 1u, content.len, stdout) != content.len) {\n",
@@ -609,6 +621,7 @@ mod tests {
         assert!(GRAPH_STORE_C_SRC.contains("s0_cmd_graph_export"));
         assert!(GRAPH_STORE_C_SRC.contains("s0_cmd_graph_import"));
         assert!(GRAPH_STORE_C_SRC.contains("s0_gs_index_source"));
+        assert!(GRAPH_STORE_C_SRC.contains("s0_scrub_k_inv_12"));
         assert!(!GRAPH_STORE_C_SRC.contains("strncpy"));
         assert!(!GRAPH_STORE_C_SRC.contains("FindFirstFileA"));
         for line in GRAPH_STORE_C_SRC.lines() {

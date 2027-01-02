@@ -19,10 +19,62 @@ pub(crate) const WASM_CLI_C_SRC: &str = concat!(
     "    return 0;\n",
     "}\n",
     "\n",
+    "static int s0_wasm_check_ancestors_nofollow(const char *path) {\n",
+    "    char prefix[S0_MAX_PATH];\n",
+    "    size_t len = 0u, i = 0u;\n",
+    "    if (!path || path[0] == '\\0') return 0;\n",
+    "    len = strlen(path);\n",
+    "    if (len >= S0_MAX_PATH) return 0;\n",
+    "    for (i = 0u; i < len; ++i) {\n",
+    "        if (path[i] == '/' || path[i] == '\\\\') {\n",
+    "            if (i == 0u) continue;\n",
+    "            if (i == 2u && isalpha((unsigned char)path[0]) && path[1] == ':') continue;\n",
+    "            if (i == 1u && path[0] == '.') continue;\n",
+    "            memcpy(prefix, path, i); prefix[i] = '\\0';\n",
+    "            if (s0_is_system_root_symlink(prefix)) continue;\n",
+    "            if (s0_is_symlink_path(prefix)) return 0;\n",
+    "        }\n",
+    "    }\n",
+    "    return 1;\n",
+    "}\n",
+    "\n",
+    "static int s0_wasm_is_ws(char c) {\n",
+    "    return c == ' ' || c == '\\t' || c == '\\r' || c == '\\n';\n",
+    "}\n",
+    "\n",
+    "static int s0_wasm_valid_ident(const char *s, size_t len) {\n",
+    "    size_t i = 0u;\n",
+    "    if (!s || len == 0u || len >= S0_MAX_STEM) return 0;\n",
+    "    for (i = 0u; i < len; ++i) {\n",
+    "        unsigned char c = (unsigned char)s[i];\n",
+    "        if (!isalnum(c) && c != '_') return 0;\n",
+    "    }\n",
+    "    return 1;\n",
+    "}\n",
+    "\n",
     "static int s0_wasm_valid_path_arg(const char *p, int reject_dash) {\n",
+    "    size_t i = 0u, n = 0u, seg_st = 0u;\n",
+    "    int has_slash = 0, has_bslash = 0;\n",
     "    if (!p || p[0] == '\\0' || s0_path_has_bad_chars(p)) return 0;\n",
+    "    n = strlen(p);\n",
+    "    if (s0_wasm_is_ws(p[0]) || s0_wasm_is_ws(p[n - 1u])) return 0;\n",
     "    if (reject_dash && p[0] == '-') return 0;\n",
     "    if (s0_wasm_has_traversal(p)) return 0;\n",
+    "    for (i = 0u; i <= n; ++i) {\n",
+    "        if (i < n && p[i] == '/') has_slash = 1;\n",
+    "        if (i < n && p[i] == '\\\\') has_bslash = 1;\n",
+    "        if (i == n || p[i] == '/' || p[i] == '\\\\') {\n",
+    "            size_t slen = i - seg_st;\n",
+    "            if (slen > 0u) {\n",
+    "                size_t k = 0u;\n",
+    "                int all_ws = 1;\n",
+    "                for (k = 0u; k < slen; ++k) if (!s0_wasm_is_ws(p[seg_st + k])) { all_ws = 0; break; }\n",
+    "                if (all_ws || s0_is_windows_reserved_stem(p + seg_st, slen)) return 0;\n",
+    "            }\n",
+    "            seg_st = i + 1u;\n",
+    "        }\n",
+    "    }\n",
+    "    if (has_slash && has_bslash) return 0;\n",
     "    return 1;\n",
     "}\n",
     "\n",
@@ -110,10 +162,11 @@ pub(crate) const WASM_CLI_C_SRC: &str = concat!(
     "    const S0WasmEntry *entries, size_t cnt, S0FxBuf *out\n",
     ") {\n",
     "    size_t i = 0u;\n",
+    "    const char *safe_fp = s0_scrub_k_inv_12(file_path, strlen(file_path)) ? file_path : \"[REDACTED:K-INV-12]\";\n",
     "    if (!s0_fx_puts(out, \"schema_version: 1\\ntarget: \\\"wasm32-wasi-0.3\\\"\\nhost_preset: \\\"\")\n",
     "        || !s0_fx_puts(out, opts->preset_name)\n",
     "        || !s0_fx_puts(out, \"\\\"\\nmax_mem_pages: \") || !s0_fx_put_u64(out, (uint64_t)opts->max_mem_pages)\n",
-    "        || !s0_fx_puts(out, \"\\nfile: \") || !s0_fx_put_json_str(out, file_path, strlen(file_path))\n",
+    "        || !s0_fx_puts(out, \"\\nfile: \") || !s0_fx_put_json_str(out, safe_fp, strlen(safe_fp))\n",
     "        || !s0_fx_puts(out, \"\\nsource_hash: \\\"\") || !s0_fx_puts(out, src_hash)\n",
     "        || !s0_fx_puts(out, \"\\\"\\nentries:\\n\")) return 0;\n",
     "    for (i = 0u; i < cnt; ++i) {\n",
@@ -131,17 +184,18 @@ pub(crate) const WASM_CLI_C_SRC: &str = concat!(
     "}\n",
     "\n",
     "static int s0_wasm_parse_roots(const char *csv, S0WasmOpts *opts) {\n",
-    "    size_t i = 0u, n = strlen(csv);\n",
-    "    while (i < n && opts->export_root_cnt < 16u) {\n",
+    "    size_t i = 0u, n = csv ? strlen(csv) : 0u;\n",
+    "    if (n == 0u) return 0;\n",
+    "    while (i <= n) {\n",
     "        size_t st = i, ln = 0u;\n",
     "        while (i < n && csv[i] != ',') ++i;\n",
     "        ln = i - st;\n",
-    "        if (ln > 0u && ln < S0_MAX_STEM) {\n",
-    "            memcpy(opts->export_roots[opts->export_root_cnt], csv + st, ln);\n",
-    "            opts->export_roots[opts->export_root_cnt][ln] = '\\0';\n",
-    "            opts->export_root_cnt++;\n",
-    "        }\n",
-    "        if (i < n) ++i;\n",
+    "        if (!s0_wasm_valid_ident(csv + st, ln) || opts->export_root_cnt >= 16u) return 0;\n",
+    "        memcpy(opts->export_roots[opts->export_root_cnt], csv + st, ln);\n",
+    "        opts->export_roots[opts->export_root_cnt][ln] = '\\0';\n",
+    "        opts->export_root_cnt++;\n",
+    "        if (i == n) break;\n",
+    "        ++i;\n",
     "    }\n",
     "    return opts->export_root_cnt > 0u;\n",
     "}\n",
@@ -151,15 +205,22 @@ pub(crate) const WASM_CLI_C_SRC: &str = concat!(
     "    const S0FxBuf *wit, const S0FxBuf *map\n",
     ") {\n",
     "    char p[S0_MAX_PATH], fn[S0_MAX_STEM + 20u];\n",
-    "    size_t sl = strlen(stem);\n",
-    "    if (sl == 0u || sl + 16u >= sizeof(fn)) return 3;\n",
-    "    if (s0_is_symlink_path(out_dir) || !s0_mkdir_p_nosymlink(out_dir)) return 3;\n",
+    "    size_t sl = strlen(stem), k = 0u;\n",
+    "    if (sl == 0u || sl + 16u >= sizeof(fn) || s0_path_has_bad_chars(stem)) return 3;\n",
+    "    if (s0_is_windows_reserved_stem(stem, sl) || stem[0] == ' ' || stem[0] == '.'\n",
+    "        || stem[sl - 1u] == ' ' || stem[sl - 1u] == '.') return 3;\n",
+    "    for (k = 0u; k < sl; ++k) if (stem[k] == '/' || stem[k] == '\\\\' || stem[k] == ':') return 3;\n",
+    "    if (!s0_wasm_check_ancestors_nofollow(out_dir) || s0_is_symlink_path(out_dir)\n",
+    "        || !s0_mkdir_p_nosymlink(out_dir) || !s0_check_path_nofollow(out_dir, 1)) return 3;\n",
     "    memcpy(fn, stem, sl); memcpy(fn + sl, \".wasm\", 6u);\n",
-    "    if (!s0_join_path(p, sizeof(p), out_dir, fn) || s0_is_symlink_path(p) || s0_write_file(p, wasm->data, wasm->len) != 0) return 3;\n",
+    "    if (!s0_join_path(p, sizeof(p), out_dir, fn) || s0_is_symlink_path(p) || s0_is_dir_nosymlink(p)\n",
+    "        || s0_write_file(p, wasm->data, wasm->len) != 0) return 3;\n",
     "    memcpy(fn + sl, \".wit\", 5u);\n",
-    "    if (!s0_join_path(p, sizeof(p), out_dir, fn) || s0_is_symlink_path(p) || s0_write_file(p, (const uint8_t *)wit->data, wit->len) != 0) return 3;\n",
+    "    if (!s0_join_path(p, sizeof(p), out_dir, fn) || s0_is_symlink_path(p) || s0_is_dir_nosymlink(p)\n",
+    "        || s0_write_file(p, (const uint8_t *)wit->data, wit->len) != 0) return 3;\n",
     "    memcpy(fn + sl, \".wasm.map.yaml\", 15u);\n",
-    "    if (!s0_join_path(p, sizeof(p), out_dir, fn) || s0_is_symlink_path(p) || s0_write_file(p, (const uint8_t *)map->data, map->len) != 0) return 3;\n",
+    "    if (!s0_join_path(p, sizeof(p), out_dir, fn) || s0_is_symlink_path(p) || s0_is_dir_nosymlink(p)\n",
+    "        || s0_write_file(p, (const uint8_t *)map->data, map->len) != 0) return 3;\n",
     "    return 0;\n",
     "}\n",
     "\n",
@@ -185,21 +246,21 @@ pub(crate) const WASM_CLI_C_SRC: &str = concat!(
     "            depot_dir = a + 8u;\n",
     "        } else if (strcmp(a, \"--profile\") == 0) {\n",
     "            const char *pv = NULL;\n",
-    "            if (prof_set || i + 1u >= (size_t)argc) return 3;\n",
+    "            if (prof_set || i + 1u >= (size_t)argc || s0_path_has_bad_chars(argv[i + 1u])) return 3;\n",
     "            pv = argv[++i]; prof_set = 1;\n",
     "            if (strcmp(pv, \"host\") == 0 || strcmp(pv, \"HostOsSlab\") == 0) is_mcu = 0;\n",
     "            else if (strcmp(pv, \"mcu\") == 0 || strcmp(pv, \"rp2350\") == 0 || strcmp(pv, \"McuStaticVault\") == 0 || strcmp(pv, \"McuRp2350\") == 0) is_mcu = 1;\n",
     "            else return 3;\n",
     "        } else if (strcmp(a, \"--contracts\") == 0 || strncmp(a, \"--contracts=\", 12u) == 0) {\n",
     "            const char *cv = (a[11] == '=') ? (a + 12u) : ((i + 1u < (size_t)argc) ? argv[++i] : NULL);\n",
-    "            if (ctr_set || !cv) return 3;\n",
+    "            if (ctr_set || !cv || s0_path_has_bad_chars(cv)) return 3;\n",
     "            ctr_set = 1;\n",
     "            if (strcmp(cv, \"trap\") == 0) opts.trap_contracts = 1;\n",
     "            else if (strcmp(cv, \"erase\") == 0) opts.trap_contracts = 0;\n",
     "            else return 3;\n",
     "        } else if (strcmp(a, \"--preset\") == 0 || strncmp(a, \"--preset=\", 9u) == 0) {\n",
     "            const char *pv = (a[8] == '=') ? (a + 9u) : ((i + 1u < (size_t)argc) ? argv[++i] : NULL);\n",
-    "            if (pre_set || !pv) return 3;\n",
+    "            if (pre_set || !pv || s0_path_has_bad_chars(pv)) return 3;\n",
     "            pre_set = 1;\n",
     "            if (strcmp(pv, \"sbc-tight\") == 0) { opts.max_mem_pages = 128u; s0_copy_str(opts.preset_name, sizeof(opts.preset_name), \"sbc-tight\"); }\n",
     "            else if (strcmp(pv, \"desktop-cli\") == 0) { opts.max_mem_pages = 256u; s0_copy_str(opts.preset_name, sizeof(opts.preset_name), \"desktop-cli\"); }\n",
@@ -215,10 +276,10 @@ pub(crate) const WASM_CLI_C_SRC: &str = concat!(
     "            opts.studio_v1 = 1;\n",
     "        } else if (strcmp(a, \"--export-roots\") == 0 || strncmp(a, \"--export-roots=\", 15u) == 0) {\n",
     "            const char *rv = (a[14] == '=') ? (a + 15u) : ((i + 1u < (size_t)argc) ? argv[++i] : NULL);\n",
-    "            if (!rv || !s0_wasm_parse_roots(rv, &opts)) return 3;\n",
+    "            if (!rv || s0_path_has_bad_chars(rv) || !s0_wasm_parse_roots(rv, &opts)) return 3;\n",
     "        } else if (strcmp(a, \"--strip-export-prefix\") == 0 || strncmp(a, \"--strip-export-prefix=\", 22u) == 0) {\n",
     "            const char *sv = (a[21] == '=') ? (a + 22u) : ((i + 1u < (size_t)argc) ? argv[++i] : NULL);\n",
-    "            if (strip_set || !sv || sv[0] == '\\0') return 3;\n",
+    "            if (strip_set || !sv || s0_path_has_bad_chars(sv) || !s0_wasm_valid_ident(sv, strlen(sv))) return 3;\n",
     "            strip_set = 1; s0_copy_str(opts.strip_prefix, sizeof(opts.strip_prefix), sv);\n",
     "        } else if (a[0] == '-') {\n",
     "            return 3;\n",
@@ -229,6 +290,7 @@ pub(crate) const WASM_CLI_C_SRC: &str = concat!(
     "        }\n",
     "    }\n",
     "    if (!out_dir || in_cnt == 0u) return 3;\n",
+    "    if (depot_dir && (!s0_wasm_check_ancestors_nofollow(depot_dir) || s0_is_symlink_path(depot_dir) || s0_is_regular_file(depot_dir))) return 3;\n",
     "    for (i = 0u; i < in_cnt; ++i) {\n",
     "        srx_lex__SrcBuf_t *src = (srx_lex__SrcBuf_t *)calloc(1u, sizeof(*src));\n",
     "        srx_lex__TokBuf_t *toks = (srx_lex__TokBuf_t *)calloc(1u, sizeof(*toks));\n",
@@ -239,10 +301,11 @@ pub(crate) const WASM_CLI_C_SRC: &str = concat!(
     "        memset(&wb, 0, sizeof(wb)); memset(&wit, 0, sizeof(wit)); memset(&map, 0, sizeof(map)); stem[0] = '\\0';\n",
     "        if (!src || !toks || !ast || !out || !entries) { rc = 4; goto iter_done; }\n",
     "        if (!is_pkg) {\n",
-    "            if (!s0_append_file(src, inputs[i]) || src->len == 0u) { rc = 3; goto iter_done; }\n",
+    "            if (!s0_check_path_nofollow(inputs[i], 0) || !s0_append_file(src, inputs[i]) || src->len == 0u) { rc = 3; goto iter_done; }\n",
     "            s0_wasm_stem_from_path(inputs[i], stem, sizeof(stem));\n",
     "        } else {\n",
-    "            if (!s0_load_pkg_bundle(inputs[i], depot_dir, locked, 0, 1, is_mcu, &lock_err, stem, sizeof(stem), src) || src->len == 0u) {\n",
+    "            if (!s0_wasm_check_ancestors_nofollow(inputs[i]) || s0_is_symlink_path(inputs[i])\n",
+    "                || !s0_load_pkg_bundle(inputs[i], depot_dir, locked, 0, 1, is_mcu, &lock_err, stem, sizeof(stem), src) || src->len == 0u) {\n",
     "                rc = lock_err ? 7 : 3; goto iter_done;\n",
     "            }\n",
     "        }\n",
@@ -450,6 +513,62 @@ pub(crate) fn smoke_test_native_wasm(repo_root: &Path, bin_path: &Path) -> Resul
                 3,
                 "traversal out-dir",
             ),
+            (
+                vec!["emit-wasm", "--out-dir", " -evil", "wave1/lint/rules.sn"],
+                3,
+                "padded dash out-dir",
+            ),
+            (
+                vec![
+                    "emit-wasm",
+                    "--out-dir",
+                    r"dir/sub\out",
+                    "wave1/lint/rules.sn",
+                ],
+                3,
+                "mixed sep out-dir",
+            ),
+            (
+                vec!["emit-wasm", "--out-dir", "CON", "wave1/lint/rules.sn"],
+                3,
+                "reserved out-dir",
+            ),
+            (
+                vec![
+                    "emit-wasm",
+                    "--export-roots",
+                    "a,,b",
+                    "--out-dir",
+                    "a",
+                    "wave1/lint/rules.sn",
+                ],
+                3,
+                "empty export root",
+            ),
+            (
+                vec![
+                    "emit-wasm",
+                    "--export-roots",
+                    "bad;root",
+                    "--out-dir",
+                    "a",
+                    "wave1/lint/rules.sn",
+                ],
+                3,
+                "invalid export root",
+            ),
+            (
+                vec![
+                    "emit-wasm",
+                    "--strip-export-prefix",
+                    "bad;pfx",
+                    "--out-dir",
+                    "a",
+                    "wave1/lint/rules.sn",
+                ],
+                3,
+                "invalid strip prefix",
+            ),
         ] {
             let out = Command::new(bin_path)
                 .args(&args)
@@ -460,6 +579,61 @@ pub(crate) fn smoke_test_native_wasm(repo_root: &Path, bin_path: &Path) -> Resul
                     "{label} exited {:?}, expected {exp_code}",
                     out.status.code()
                 ));
+            }
+        }
+        let sec_dir = tmp.join("ghp_canary123456");
+        crate::ensure_safe_dir_nofollow(&sec_dir)?;
+        let sec_in = sec_dir.join("secret_in.sn");
+        crate::write_atomic_nofollow(&sec_in, b"pub fn ok() -> U32 ! {} { 1 }\n")?;
+        let sec_out = tmp.join("sec_out");
+        let sec_st = Command::new(bin_path)
+            .args(["emit-wasm", "--out-dir"])
+            .arg(&sec_out)
+            .arg(&sec_in)
+            .output()
+            .map_err(|e| format!("Failed spawning K-INV-12 emit-wasm: {e}"))?;
+        if sec_st.status.code() != Some(0) {
+            return Err(format!(
+                "K-INV-12 emit-wasm exited {:?}",
+                sec_st.status.code()
+            ));
+        }
+        let sec_map = fs::read_to_string(sec_out.join("secret_in.wasm.map.yaml"))
+            .map_err(|e| e.to_string())?;
+        if sec_map.contains("ghp_canary123456") || !sec_map.contains("[REDACTED:K-INV-12]") {
+            return Err(format!("K-INV-12 map redaction failed: {sec_map}"));
+        }
+        #[cfg(unix)]
+        {
+            let sym_dir = tmp.join("sym_dir");
+            std::os::unix::fs::symlink(&tmp, &sym_dir).map_err(|e| e.to_string())?;
+            for (label, args) in [
+                (
+                    "symlink input ancestor",
+                    vec![
+                        "emit-wasm".to_owned(),
+                        "--out-dir".to_owned(),
+                        tmp.join("sym_ok").to_string_lossy().into_owned(),
+                        sym_dir.join("sample.sn").to_string_lossy().into_owned(),
+                    ],
+                ),
+                (
+                    "symlink out-dir ancestor",
+                    vec![
+                        "emit-wasm".to_owned(),
+                        "--out-dir".to_owned(),
+                        sym_dir.join("out").to_string_lossy().into_owned(),
+                        sample.to_string_lossy().into_owned(),
+                    ],
+                ),
+            ] {
+                let so = Command::new(bin_path)
+                    .args(&args)
+                    .output()
+                    .map_err(|e| format!("Failed spawning {label}: {e}"))?;
+                if so.status.code() != Some(3) {
+                    return Err(format!("{label} exited {:?}, expected 3", so.status.code()));
+                }
             }
         }
         let cry_out = Command::new(bin_path)
@@ -489,6 +663,9 @@ mod tests {
         for needle in [
             "s0_cmd_emit_wasm",
             "s0_cmd_pkg_emit_wasm",
+            "s0_wasm_check_ancestors_nofollow",
+            "s0_wasm_valid_ident",
+            "s0_scrub_k_inv_12",
             "sharbh:core@2.0.0",
             "wasm32-wasi-0.3",
             "sbc-tight",

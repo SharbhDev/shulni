@@ -1576,9 +1576,57 @@ pub fn guarded(x: U32) -> U32 ! {}\n\
                 &d_s,
                 &exp_file_s,
             ],
+            &["graph", "index", "--depot-dir", " depot ", &fx_s],
+            &[
+                "graph",
+                "export",
+                "--depot-dir",
+                &d_s,
+                "--out-dir",
+                r"dir/sub\out",
+            ],
+            &[
+                "graph",
+                "export",
+                "--depot-dir",
+                &d_s,
+                "--out-dir",
+                "../escape",
+            ],
         ] {
             let _ = run_map_trap_case(bin_path, bad_args, 3, None, "graph store bad arg")?;
         }
+        let sec_depot = tmp.join("ghp_canary123456");
+        let sec_d_s = sec_depot.to_string_lossy().into_owned();
+        let sec_out = run_map_trap_case(
+            bin_path,
+            &["graph", "index", "--depot-dir", &sec_d_s, &fx_s],
+            0,
+            None,
+            "graph index K-INV-12 shard_path",
+        )?;
+        if sec_out.contains("ghp_canary123456") || !sec_out.contains("[REDACTED:K-INV-12]") {
+            return Err(format!("graph index K-INV-12 redaction failed: {sec_out}"));
+        }
+        let bad_csv_depot = tmp.join("bad_csv_depot");
+        crate::ensure_safe_dir_nofollow(&bad_csv_depot)?;
+        let bad_csv_s = bad_csv_depot.to_string_lossy().into_owned();
+        let bad_csv_shard = format!(
+            "SRX-GRAPH-V1\nschema_ver=1\nroot_blake3={}\nnode_count=1\nnode|{}|Fn|f|f.sn|||||nothex\n",
+            "0".repeat(64),
+            "1".repeat(64)
+        );
+        crate::write_atomic_nofollow(
+            &bad_csv_depot.join("graph-v1.shard"),
+            bad_csv_shard.as_bytes(),
+        )?;
+        let _ = run_map_trap_case(
+            bin_path,
+            &["graph", "export", "--depot-dir", &bad_csv_s],
+            3,
+            None,
+            "graph export non-hex parent",
+        )?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::symlink;
@@ -1601,6 +1649,21 @@ pub fn guarded(x: U32) -> U32 ! {}\n\
                 3,
                 None,
                 "graph export symlink out-dir",
+            )?;
+            let sym_sub_s = sym_out.join("sub").to_string_lossy().into_owned();
+            let _ = run_map_trap_case(
+                bin_path,
+                &[
+                    "graph",
+                    "export",
+                    "--depot-dir",
+                    &d_s,
+                    "--out-dir",
+                    &sym_sub_s,
+                ],
+                3,
+                None,
+                "graph export symlink out-dir ancestor",
             )?;
         }
         Ok(())
