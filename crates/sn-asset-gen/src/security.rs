@@ -89,17 +89,16 @@ pub(crate) const fn unix_o_nonblock() -> i32 {
     {
         0o4000
     }
-    #[cfg(all(
-        target_os = "linux",
-        any(
-            target_arch = "mips",
-            target_arch = "mips64",
-            target_arch = "sparc",
-            target_arch = "sparc64"
-        )
-    ))]
+    #[cfg(all(target_os = "linux", any(target_arch = "mips", target_arch = "mips64")))]
     {
         0x0080
+    }
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "sparc", target_arch = "sparc64")
+    ))]
+    {
+        0x4000
     }
     #[cfg(not(any(
         target_os = "macos",
@@ -403,11 +402,14 @@ pub fn validate_safe_rel_path(rel: &str) -> Result<(), String> {
             "Relative path exceeds {MAX_REL_PATH_BYTES} byte limit."
         ));
     }
-    if rel.starts_with('/') || rel.contains('\\') || rel.contains(':') {
-        return Err(format!("Unsafe path rejected: '{rel}'."));
-    }
     if has_control_or_invisible(rel) {
         return Err("Control or invisible character rejected in path.".to_owned());
+    }
+    if rel.starts_with('/') || rel.contains('\\') || rel.contains(':') {
+        return Err(format!(
+            "Unsafe path rejected: '{}'.",
+            sanitize_err_token(rel)
+        ));
     }
     let mut depth = 0usize;
     for seg in rel.split('/') {
@@ -416,13 +418,22 @@ pub fn validate_safe_rel_path(rel: &str) -> Result<(), String> {
             return Err(format!("Path exceeds max depth {MAX_REL_PATH_DEPTH}."));
         }
         if seg.is_empty() || seg == "." || seg == ".." {
-            return Err(format!("Traversal or empty segment rejected: '{rel}'."));
+            return Err(format!(
+                "Traversal or empty segment rejected: '{}'.",
+                sanitize_err_token(rel)
+            ));
         }
         if seg.ends_with(' ') || seg.ends_with('.') {
-            return Err(format!("Trailing dot or space rejected: '{rel}'."));
+            return Err(format!(
+                "Trailing dot or space rejected: '{}'.",
+                sanitize_err_token(rel)
+            ));
         }
         if is_windows_reserved_device_name(seg) {
-            return Err(format!("Reserved Windows device name rejected: '{seg}'."));
+            return Err(format!(
+                "Reserved Windows device name rejected: '{}'.",
+                sanitize_err_token(seg)
+            ));
         }
     }
     Ok(())
@@ -437,11 +448,15 @@ pub(crate) fn validate_cli_path_components(path: &Path) -> Result<(), String> {
             for sub in seg.split(['/', '\\']) {
                 if sub.contains(':') || sub.ends_with(' ') || sub.ends_with('.') {
                     return Err(format!(
-                        "Unsafe colon, trailing dot, or space rejected: '{seg}'."
+                        "Unsafe colon, trailing dot, or space rejected: '{}'.",
+                        sanitize_err_token(seg)
                     ));
                 }
                 if is_windows_reserved_device_name(sub) {
-                    return Err(format!("Reserved Windows device name rejected: '{seg}'."));
+                    return Err(format!(
+                        "Reserved Windows device name rejected: '{}'.",
+                        sanitize_err_token(seg)
+                    ));
                 }
             }
         }
@@ -452,7 +467,16 @@ pub(crate) fn validate_cli_path_components(path: &Path) -> Result<(), String> {
 fn is_system_root_symlink(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
-        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+        let expected = match path.as_os_str().to_str() {
+            Some("/tmp") => "private/tmp",
+            Some("/var") => "private/var",
+            Some("/etc") => "private/etc",
+            _ => return false,
+        };
+        matches!(
+            fs::read_link(path).ok().and_then(|t| t.to_str().map(str::to_owned)),
+            Some(target) if target == expected || target == format!("/{expected}")
+        )
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -733,6 +757,22 @@ pub fn sanitize_stderr_text(raw: &str) -> String {
     if truncated {
         out.push_str(" ... [truncated]");
     }
+    out
+}
+
+const MAX_ERROR_TOKEN_BYTES: usize = 128;
+
+pub(crate) fn sanitize_err_token(raw: &str) -> String {
+    let scrubbed = sanitize_stderr_text(raw);
+    if scrubbed.len() <= MAX_ERROR_TOKEN_BYTES {
+        return scrubbed;
+    }
+    let mut end = MAX_ERROR_TOKEN_BYTES;
+    while end > 0 && !scrubbed.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = scrubbed[..end].to_owned();
+    out.push_str(" ... [truncated]");
     out
 }
 
@@ -1462,5 +1502,29 @@ mod tests {
             sanitize_stderr_text("plain \x1b(Btext\x1b[2 q\x1b G ok\x1b[0m"),
             "plain text ok"
         );
+    }
+
+    #[test]
+    fn sanitize_err_token_and_path_validators_scrub_and_bound() {
+        let secret = sanitize_err_token("\x1b[31mBearer tok_sec_1");
+        assert!(!secret.contains('\x1b'));
+        assert!(!secret.contains("tok_sec_1"));
+        assert!(secret.contains("[REDACTED:K-INV-12]"));
+
+        let long = sanitize_err_token(&"x".repeat(400));
+        assert!(long.len() < 180, "unbounded token: {}", long.len());
+        assert!(long.ends_with(" ... [truncated]"));
+
+        let rel_err = validate_safe_rel_path("/\x1b[31mBearer tok_rel_2")
+            .err()
+            .unwrap_or_default();
+        assert!(!rel_err.contains('\x1b'));
+        assert!(!rel_err.contains("tok_rel_2"));
+
+        let cli_err = validate_cli_path_components(Path::new("dir/Bearer tok_cli_3:ads"))
+            .err()
+            .unwrap_or_default();
+        assert!(!cli_err.contains("tok_cli_3"));
+        assert!(cli_err.contains("[REDACTED:K-INV-12]"));
     }
 }

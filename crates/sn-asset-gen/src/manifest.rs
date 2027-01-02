@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostics::Diagnostic;
-use crate::security::{is_bidi_or_invisible, validate_safe_rel_path};
+use crate::security::{is_bidi_or_invisible, sanitize_err_token, validate_safe_rel_path};
 use crate::tables::{find_forbidden_crypto_token, is_iso_c_keyword};
 
 pub const MAX_MANIFEST_BYTES: usize = 1_048_576;
@@ -94,13 +94,19 @@ pub fn validate_ident(ident: &str, label: &str, path: &str) -> Result<(), Diagno
     if ident.len() > MAX_ASSET_NAME_LEN {
         return Err(Diagnostic::invalid_spec(
             path,
-            format!("{label} '{ident}' exceeds {MAX_ASSET_NAME_LEN} character limit."),
+            format!(
+                "{label} '{}' exceeds {MAX_ASSET_NAME_LEN} character limit.",
+                sanitize_err_token(ident)
+            ),
         ));
     }
     if ident.starts_with("sn_") || ident.starts_with("srx_") || ident.starts_with('_') {
         return Err(Diagnostic::invalid_spec(
             path,
-            format!("{label} '{ident}' uses reserved prefix ('sn_', 'srx_', or '_')."),
+            format!(
+                "{label} '{}' uses reserved prefix ('sn_', 'srx_', or '_').",
+                sanitize_err_token(ident)
+            ),
         ));
     }
     let mut chars = ident.chars();
@@ -115,7 +121,10 @@ pub fn validate_ident(ident: &str, label: &str, path: &str) -> Result<(), Diagno
     {
         return Err(Diagnostic::invalid_spec(
             path,
-            format!("{label} '{ident}' must match [a-z][a-z0-9_]*. "),
+            format!(
+                "{label} '{}' must match [a-z][a-z0-9_]*. ",
+                sanitize_err_token(ident)
+            ),
         ));
     }
     let pascal = to_pascal_case(ident);
@@ -124,13 +133,19 @@ pub fn validate_ident(ident: &str, label: &str, path: &str) -> Result<(), Diagno
     {
         return Err(Diagnostic::secret_leak(
             path,
-            format!("{label} '{ident}' matches forbidden crypto token '{tok}'."),
+            format!(
+                "{label} '{}' matches forbidden crypto token '{tok}'.",
+                sanitize_err_token(ident)
+            ),
         ));
     }
     if is_iso_c_keyword(ident) {
         return Err(Diagnostic::invalid_spec(
             path,
-            format!("{label} '{ident}' is a reserved ISO C11/C23/C++23 keyword."),
+            format!(
+                "{label} '{}' is a reserved ISO C11/C23/C++23 keyword.",
+                sanitize_err_token(ident)
+            ),
         ));
     }
     Ok(())
@@ -175,7 +190,11 @@ fn parse_toml_string(raw: &str) -> Result<String, String> {
                 Some('n') => out.push('\n'),
                 Some('r') => out.push('\r'),
                 Some('t') => out.push('\t'),
-                Some(other) => return Err(format!("Unsupported string escape '\\{other}'.")),
+                Some(other) => {
+                    let mut buf = [0u8; 4];
+                    let safe = sanitize_err_token(other.encode_utf8(&mut buf));
+                    return Err(format!("Unsupported string escape '\\{safe}'."));
+                }
                 None => return Err("Trailing backslash in string literal.".to_owned()),
             }
         } else if ch == '"' {
@@ -203,12 +222,18 @@ fn parse_toml_value(raw: &str) -> Result<TomlVal, String> {
         if trimmed.len() > 1 && trimmed.starts_with('0') {
             return Err("Leading zeros are not allowed in integer literals.".to_owned());
         }
-        let val = trimmed
-            .parse::<u64>()
-            .map_err(|_| format!("Unsigned integer overflow: '{trimmed}'."))?;
+        let val = trimmed.parse::<u64>().map_err(|_| {
+            format!(
+                "Unsigned integer overflow: '{}'.",
+                sanitize_err_token(trimmed)
+            )
+        })?;
         return Ok(TomlVal::Uint(val));
     }
-    Err(format!("Unsupported TOML value '{trimmed}'."))
+    Err(format!(
+        "Unsupported TOML value '{}'.",
+        sanitize_err_token(trimmed)
+    ))
 }
 
 fn insert_unique(
@@ -221,7 +246,10 @@ fn insert_unique(
     if table.insert(key.clone(), val).is_some() {
         return Err(Diagnostic::invalid_spec(
             path,
-            format!("Line {line_no}: duplicate key '{key}'."),
+            format!(
+                "Line {line_no}: duplicate key '{}'.",
+                sanitize_err_token(&key)
+            ),
         ));
     }
     Ok(())
@@ -328,7 +356,10 @@ pub fn parse_manifest(src: &str, path_label: &str) -> Result<AssetsManifest, Dia
             } else {
                 return Err(Diagnostic::invalid_spec(
                     path_label,
-                    format!("Line {line_no}: unknown section '{line}'."),
+                    format!(
+                        "Line {line_no}: unknown section '{}'.",
+                        sanitize_err_token(line)
+                    ),
                 ));
             }
             continue;
@@ -343,7 +374,7 @@ pub fn parse_manifest(src: &str, path_label: &str) -> Result<AssetsManifest, Dia
         if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
             return Err(Diagnostic::invalid_spec(
                 path_label,
-                format!("Line {line_no}: invalid key '{key}'."),
+                format!("Line {line_no}: invalid key '{}'.", sanitize_err_token(key)),
             ));
         }
         let val = parse_toml_value(raw_val)
@@ -352,7 +383,10 @@ pub fn parse_manifest(src: &str, path_label: &str) -> Result<AssetsManifest, Dia
             Section::None => {
                 return Err(Diagnostic::invalid_spec(
                     path_label,
-                    format!("Line {line_no}: key '{key}' outside [limits] or [[asset]]."),
+                    format!(
+                        "Line {line_no}: key '{}' outside [limits] or [[asset]].",
+                        sanitize_err_token(key)
+                    ),
                 ));
             }
             Section::Limits => {
@@ -368,7 +402,7 @@ pub fn parse_manifest(src: &str, path_label: &str) -> Result<AssetsManifest, Dia
         if k != "profile" && k != "max_total_rodata_bytes" {
             return Err(Diagnostic::invalid_spec(
                 path_label,
-                format!("Unknown [limits] key '{k}'."),
+                format!("Unknown [limits] key '{}'.", sanitize_err_token(k)),
             ));
         }
     }
@@ -379,7 +413,7 @@ pub fn parse_manifest(src: &str, path_label: &str) -> Result<AssetsManifest, Dia
         Some(TomlVal::Str(s)) => {
             return Err(Diagnostic::invalid_spec(
                 path_label,
-                format!("Unknown [limits].profile '{s}'."),
+                format!("Unknown [limits].profile '{}'.", sanitize_err_token(s)),
             ));
         }
         Some(_) => {
@@ -438,7 +472,7 @@ pub fn parse_manifest(src: &str, path_label: &str) -> Result<AssetsManifest, Dia
             ) {
                 return Err(Diagnostic::invalid_spec(
                     path_label,
-                    format!("Unknown [[asset]] key '{k}'."),
+                    format!("Unknown [[asset]] key '{}'.", sanitize_err_token(k)),
                 ));
             }
         }
@@ -464,7 +498,10 @@ pub fn parse_manifest(src: &str, path_label: &str) -> Result<AssetsManifest, Dia
             other => {
                 return Err(Diagnostic::unsupported_kind(
                     path_label,
-                    format!("Unsupported asset kind '{other}' (expected 'raw_bytes' or 'csv')."),
+                    format!(
+                        "Unsupported asset kind '{}' (expected 'raw_bytes' or 'csv').",
+                        sanitize_err_token(other)
+                    ),
                 ));
             }
         };
@@ -473,7 +510,10 @@ pub fn parse_manifest(src: &str, path_label: &str) -> Result<AssetsManifest, Dia
         if is_under_src_gen(&src) {
             return Err(Diagnostic::invalid_spec(
                 path_label,
-                format!("Asset src '{src}' must stay outside src/gen/."),
+                format!(
+                    "Asset src '{}' must stay outside src/gen/.",
+                    sanitize_err_token(&src)
+                ),
             ));
         }
         let out = expect_str(&table, "out", path_label)?;
@@ -483,7 +523,8 @@ pub fn parse_manifest(src: &str, path_label: &str) -> Result<AssetsManifest, Dia
             return Err(Diagnostic::invalid_spec(
                 path_label,
                 format!(
-                    "Asset out '{out}' must reside under src/gen/ with a non-hidden '.sn' filename."
+                    "Asset out '{}' must reside under src/gen/ with a non-hidden '.sn' filename.",
+                    sanitize_err_token(&out)
                 ),
             ));
         }
@@ -496,7 +537,10 @@ pub fn parse_manifest(src: &str, path_label: &str) -> Result<AssetsManifest, Dia
         if !seen_outs.insert(out.to_ascii_lowercase()) {
             return Err(Diagnostic::invalid_spec(
                 path_label,
-                format!("Duplicate or case-colliding asset out path '{out}'."),
+                format!(
+                    "Duplicate or case-colliding asset out path '{}'.",
+                    sanitize_err_token(&out)
+                ),
             ));
         }
         let max_u64 = expect_uint(&table, "max_rodata_bytes", path_label)?;
@@ -708,6 +752,57 @@ max_rodata_bytes = 1024
         assert_eq!(
             parse_manifest(&oversized, "m").err().map(|d| d.code),
             Some(DiagCode::AssetRodataCap)
+        );
+    }
+
+    #[test]
+    fn parse_manifest_and_validate_ident_scrub_and_bound_error_tokens() {
+        let ident_err = validate_ident("Bearer tok_ident_1", "Asset name", "m")
+            .err()
+            .map(|d| d.message)
+            .unwrap_or_default();
+        assert!(!ident_err.contains("tok_ident_1"));
+        assert!(ident_err.contains("[REDACTED:K-INV-12]"));
+
+        let long_ident_err = validate_ident(&"a".repeat(400), "Asset name", "m")
+            .err()
+            .map(|d| d.message)
+            .unwrap_or_default();
+        assert!(
+            long_ident_err.len() < 240,
+            "unbounded ident err: {}",
+            long_ident_err.len()
+        );
+
+        for (src, secret) in [
+            ("[Bearer tok_sec_2]\n", "tok_sec_2"),
+            ("[limits]\nprofile = Bearer tok_val_3\n", "tok_val_3"),
+            ("[limits]\nprofile = \"Bearer tok_prof_4\"\n", "tok_prof_4"),
+            (
+                "[[asset]]\nname = \"a\"\nkind = \"SRX-PQC-SK1:tok_kind_5\"\n",
+                "tok_kind_5",
+            ),
+        ] {
+            let msg = parse_manifest(src, "m")
+                .err()
+                .map(|d| d.message)
+                .unwrap_or_default();
+            assert!(!msg.contains(secret), "leaked {secret} in {msg:?}");
+            assert!(
+                msg.contains("[REDACTED:K-INV-12]"),
+                "missing redaction in {msg:?}"
+            );
+        }
+
+        let big_sec = format!("[{}]\n", "s".repeat(400));
+        let big_msg = parse_manifest(&big_sec, "m")
+            .err()
+            .map(|d| d.message)
+            .unwrap_or_default();
+        assert!(
+            big_msg.len() < 240,
+            "unbounded manifest err: {}",
+            big_msg.len()
         );
     }
 }

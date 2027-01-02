@@ -70,7 +70,22 @@ pub fn parse_args(raw_args: &[OsString]) -> Result<CliArgs, String> {
                 if manifest_path.is_some() {
                     return Err("Expected exactly one <manifest-path> argument.".to_owned());
                 }
+                if (path.contains('/') && path.contains('\\'))
+                    || path.ends_with(['/', '\\'])
+                    || matches!(
+                        path.rsplit(['/', '\\']).next(),
+                        None | Some("") | Some(".") | Some("..")
+                    )
+                {
+                    return Err(
+                        "Manifest path must be a file path without mixed or trailing separators."
+                            .to_owned(),
+                    );
+                }
                 let candidate = PathBuf::from(path);
+                if candidate.file_name().is_none() {
+                    return Err("Manifest path must include a file name.".to_owned());
+                }
                 validate_cli_path_components(&candidate)?;
                 manifest_path = Some(candidate);
             }
@@ -182,6 +197,15 @@ mod tests {
             r"dir\out.\sn.assets.toml",
             r"dir\sub \sn.assets.toml",
             r"dir\sn.assets.toml:ads",
+            "dir/",
+            r"dir\",
+            ".",
+            "..",
+            "dir/.",
+            "dir/..",
+            r"dir\.",
+            r"dir\..",
+            r"dir/sub\sn.assets.toml",
         ] {
             assert!(
                 parse_args(&[OsString::from(bad_path)]).is_err(),
