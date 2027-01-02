@@ -6,6 +6,7 @@ use crate::compiler_native_cas::{CAS_C_SRC, smoke_test_native_cas};
 use crate::compiler_native_cas_scan::CAS_SCAN_C_SRC;
 use crate::compiler_native_depot::DEPOT_C_SRC;
 use crate::compiler_native_fs::PKG_AND_FS_C_SRC;
+use crate::compiler_native_graph::GRAPH_C_SRC;
 use crate::compiler_native_guide::guide_c_source;
 use crate::compiler_native_inspect::INSPECT_WAVE_C_SRC;
 use crate::compiler_native_map_trap::MAP_TRAP_C_SRC;
@@ -90,6 +91,7 @@ const CLI_MAIN_C_SRC: &str = concat!(
     "    if (strcmp(cmd, \"cas-index\") == 0) return s0_cmd_cas_index(argc, argv);\n",
     "    if (strcmp(cmd, \"cas-patch\") == 0) return s0_cmd_cas_patch(argc, argv);\n",
     "    if (strcmp(cmd, \"budget\") == 0) return s0_cmd_budget(argc, argv);\n",
+    "    if (strcmp(cmd, \"graph\") == 0) return s0_cmd_graph(argc, argv);\n",
     "    if (strcmp(cmd, \"worker\") == 0) return s0_cmd_worker(argc, argv);\n",
     "    if (strcmp(cmd, \"check\") == 0) {\n",
     "        is_pkg = 0; is_emit = 0; is_lock = 0;\n",
@@ -204,7 +206,7 @@ const CLI_MAIN_C_SRC: &str = concat!(
 ///
 /// Supports `--version`/`-V`, `check`, `emit-c11`/`emit-c23`, `pkg-check`,
 /// `pkg-emit-c11`/`pkg-emit-c23`, `pkg-lock`, `stdlib-index`, `grammar-ebnf`,
-/// `guide`, `inspect-wave`, `map-trap`, `cas-index`, `cas-patch`, `budget`, and `worker`,
+/// `guide`, `inspect-wave`, `map-trap`, `cas-index`, `cas-patch`, `budget`, `graph`, and `worker`,
 /// with cryptographic `sn.lock` SHA-256 verification and `SRX_SN_BACKEND=rust` exit code `4`.
 pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
     static DRIVER: OnceLock<String> = OnceLock::new();
@@ -222,6 +224,7 @@ pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
                 + CAS_SCAN_C_SRC.len()
                 + CAS_C_SRC.len()
                 + BUDGET_C_SRC.len()
+                + GRAPH_C_SRC.len()
                 + WORKER_QUERIES_C_SRC.len()
                 + WORKER_QUERIES_EXT1_C_SRC.len()
                 + WORKER_QUERIES_EXT2_C_SRC.len()
@@ -239,6 +242,7 @@ pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
         s.push_str(CAS_SCAN_C_SRC);
         s.push_str(CAS_C_SRC);
         s.push_str(BUDGET_C_SRC);
+        s.push_str(GRAPH_C_SRC);
         s.push_str(WORKER_QUERIES_C_SRC);
         s.push_str(WORKER_QUERIES_EXT1_C_SRC);
         s.push_str(WORKER_QUERIES_EXT2_C_SRC);
@@ -471,6 +475,7 @@ fn smoke_test_native_compiler(
     smoke_test_native_map_trap(bin_path, oracle_bin)?;
     smoke_test_native_cas(repo_root, bin_path)?;
     smoke_test_native_budget(repo_root, bin_path, oracle_bin)?;
+    smoke_test_native_graph(repo_root, bin_path, oracle_bin)?;
     smoke_test_native_worker(bin_path)?;
     let retired = Command::new(bin_path)
         .env("SRX_SN_BACKEND", "rust")
@@ -1181,6 +1186,132 @@ fn smoke_test_native_budget(
     res
 }
 
+fn smoke_test_native_graph(
+    repo_root: &Path,
+    bin_path: &Path,
+    oracle_bin: Option<&Path>,
+) -> Result<(), String> {
+    let rules = repo_root.join("wave1/lint/rules.sn");
+    let rules_s = rules.to_string_lossy().into_owned();
+    let out = run_map_trap_case(bin_path, &["graph", &rules_s], 0, None, "graph rules.sn")?;
+    let out_j = run_map_trap_case(
+        bin_path,
+        &["graph", "--json", &rules_s],
+        0,
+        None,
+        "graph --json rules.sn",
+    )?;
+    if out != out_j {
+        return Err("native graph and graph --json outputs differ on rules.sn".to_owned());
+    }
+    if let Some(oracle) = oracle_bin {
+        let o_out = run_map_trap_case(oracle, &["graph", &rules_s], 0, None, "oracle graph")?;
+        if out != o_out {
+            return Err(format!(
+                "graph oracle mismatch on rules.sn:\nnative={out}\noracle={o_out}"
+            ));
+        }
+    }
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!(
+        "sn-xtask-native-graph-smoke-{}-{nanos}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let res = (|| -> Result<(), String> {
+        crate::ensure_safe_dir_nofollow(&tmp)?;
+        let fx = tmp.join("fixture.sn");
+        crate::write_atomic_nofollow(
+            &fx,
+            b"pub struct Packet {\n\
+    tag: U8,\n\
+    id: U64,\n\
+    len: U32,\n\
+}\n\
+pub enum Mode {\n\
+    Idle,\n\
+    Busy,\n\
+}\n\
+pub extern fn io_tick(x: U32) -> U32 ! {Io}\n\
+@no_trap\n\
+pub fn pure_xor(a: U32, b: U32) -> U32 ! {} {\n\
+    a ^ b\n\
+}\n\
+pub fn guarded_id(x: U32) -> U32 ! {}\n\
+    requires x < 100 else 0\n\
+{\n\
+    x\n\
+}\n\
+pub fn driver(x: U32) -> U32 ! {Io} {\n\
+    let a = pure_xor(x, 1)\n\
+    let b = io_tick(a)\n\
+    pure_xor(b, 2)\n\
+}\n",
+        )?;
+        let fx_s = fx.to_string_lossy().into_owned();
+        let fx_out = run_map_trap_case(bin_path, &["graph", &fx_s], 0, None, "graph fixture")?;
+        for needle in [
+            "\"schema_version\":1",
+            "\"abi_version\":1",
+            "\"no_trap_fns\":1",
+            "\"requires_guard_fns\":1",
+            "\"has_yield\":true",
+            "\"is_no_trap\":true",
+            "\"effects\":[\"Io\"]",
+            "\"edges\":[[\"driver\",\"pure_xor\"],[\"driver\",\"io_tick\"],[\"driver\",\"pure_xor\"]]",
+        ] {
+            if !fx_out.contains(needle) {
+                return Err(format!("native graph fixture missing {needle}: {fx_out}"));
+            }
+        }
+        if let Some(oracle) = oracle_bin {
+            let o_fx =
+                run_map_trap_case(oracle, &["graph", &fx_s], 0, None, "oracle graph fixture")?;
+            if fx_out != o_fx {
+                return Err(format!(
+                    "graph oracle mismatch on fixture:\nnative={fx_out}\noracle={o_fx}"
+                ));
+            }
+        }
+
+        let bad_sn = tmp.join("bad.sn");
+        crate::write_atomic_nofollow(&bad_sn, b"pub fn broken( -> U32 ! {} { 0 }\n")?;
+        let bad_s = bad_sn.to_string_lossy().into_owned();
+        let _ = run_map_trap_case(bin_path, &["graph", &bad_s], 1, None, "graph bad syntax")?;
+        let _ = run_map_trap_case(
+            bin_path,
+            &["graph", "index", &fx_s],
+            2,
+            None,
+            "graph index unsupported",
+        )?;
+        for bad_args in [
+            ["graph"].as_slice(),
+            &["graph", "--json", "--json", &fx_s],
+            &["graph", "--bogus", &fx_s],
+            &["graph", &fx_s, &fx_s],
+            &["graph", "bad\u{202E}.sn"],
+        ] {
+            let _ = run_map_trap_case(bin_path, bad_args, 3, None, "graph bad arg")?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let sym = tmp.join("sym.sn");
+            symlink(&fx, &sym).map_err(|e| e.to_string())?;
+            let sym_s = sym.to_string_lossy().into_owned();
+            let _ = run_map_trap_case(bin_path, &["graph", &sym_s], 3, None, "graph symlink")?;
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&tmp);
+    res
+}
+
 #[cfg(test)]
 mod tests {
     use super::stage0_selfhost_cli_driver_c_source;
@@ -1228,6 +1359,9 @@ mod tests {
         assert!(src.contains("s0_cmd_budget"));
         assert!(src.contains("s0_analyze_stack_closure"));
         assert!(src.contains("rp2350_estimated_sram_bytes"));
+        assert!(src.contains("s0_cmd_graph"));
+        assert!(src.contains("s0_extern_subframe_size"));
+        assert!(src.contains("s0_put_effect_mask_arr"));
         assert!(src.contains("s0_cmd_worker"));
         assert!(src.contains("s0_w_build_lsp_query_payload"));
         assert!(src.contains("s0_w_build_lsp_query_ext1"));
