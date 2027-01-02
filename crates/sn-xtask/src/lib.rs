@@ -23,6 +23,8 @@ mod compiler_native_graph;
 mod compiler_native_guide;
 mod compiler_native_inspect;
 mod compiler_native_map_trap;
+mod compiler_native_mcp;
+mod compiler_native_mcp_tools;
 mod compiler_native_pkg;
 mod compiler_native_repomap;
 mod compiler_native_scrub;
