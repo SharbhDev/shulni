@@ -5,6 +5,7 @@ use crate::compiler_native_blake3::BLAKE3_C_SRC;
 use crate::compiler_native_budget::BUDGET_C_SRC;
 use crate::compiler_native_cas::{CAS_C_SRC, smoke_test_native_cas};
 use crate::compiler_native_cas_scan::CAS_SCAN_C_SRC;
+use crate::compiler_native_core_cli::CORE_CLI_C_SRC;
 use crate::compiler_native_depot::DEPOT_C_SRC;
 use crate::compiler_native_fix::{FIX_AND_FMT_C_SRC, smoke_test_native_fix};
 use crate::compiler_native_frontier::FRONTIER_C_SRC;
@@ -40,16 +41,6 @@ const NATIVE_STAMP_NAME: &str = "native.stamp";
 const MAX_NATIVE_SOURCE_BYTES: u64 = 4 * 1024 * 1024;
 
 const CLI_MAIN_C_SRC: &str = concat!(
-    "static int s0_compile_buf(srx_lex__SrcBuf_t *src, srx_lex__TokBuf_t *toks, srx_parse__AstBuf_t *ast, srx_emit__OutBuf_t *out, int emit_c) {\n",
-    "    uint32_t rc = sn_lex__lex_all(src, toks);\n",
-    "    if (rc == 0u) rc = sn_parse__parse_module(toks, ast);\n",
-    "    if (rc == 0u) rc = sn_check__check_module(ast);\n",
-    "    if (emit_c && rc == 0u) rc = sn_emit__emit_c11_buf(src, ast, out);\n",
-    "    if (rc != 0u) return 7;\n",
-    "    if (emit_c && (out->overflow || out->len == 0u)) return 7;\n",
-    "    return 0;\n",
-    "}\n",
-    "\n",
     "static int s0_check_backend_env(void) {\n",
     "    const char *be = getenv(\"SRX_SN_BACKEND\");\n",
     "    if (!be || be[0] == '\\0') return 0;\n",
@@ -65,27 +56,8 @@ const CLI_MAIN_C_SRC: &str = concat!(
     "}\n",
     "\n",
     "int main(int argc, char **argv) {\n",
-    "    srx_lex__SrcBuf_t *src = NULL;\n",
-    "    srx_lex__TokBuf_t *toks = NULL;\n",
-    "    srx_parse__AstBuf_t *ast = NULL;\n",
-    "    srx_emit__OutBuf_t *out = NULL;\n",
     "    const char *cmd = NULL;\n",
-    "    const char *input = NULL;\n",
-    "    const char *out_file = NULL;\n",
-    "    const char *out_dir = NULL;\n",
-    "    const char *depot_dir = NULL;\n",
-    "    char pkg_name[S0_MAX_STEM];\n",
-    "    int is_pkg = 0;\n",
-    "    int is_emit = 0;\n",
-    "    int is_lock = 0;\n",
-    "    int is_mcu = 0;\n",
-    "    int locked = 0;\n",
-    "    int strict_caps = 1;\n",
-    "    int lock_err = 0;\n",
-    "    int rc = 0;\n",
-    "    int i = 0;\n",
-    "    pkg_name[0] = '\\0';\n",
-    "    rc = s0_check_backend_env();\n",
+    "    int rc = s0_check_backend_env();\n",
     "    if (rc != 0) return rc;\n",
     "    if (argc < 2) return 2;\n",
     "    cmd = argv[1];\n",
@@ -112,112 +84,7 @@ const CLI_MAIN_C_SRC: &str = concat!(
     "    if (strcmp(cmd, \"mcp\") == 0) return s0_cmd_mcp(argc, argv);\n",
     "    if (strcmp(cmd, \"emit-wasm\") == 0) return s0_cmd_emit_wasm(argc, argv);\n",
     "    if (strcmp(cmd, \"pkg-emit-wasm\") == 0) return s0_cmd_pkg_emit_wasm(argc, argv);\n",
-    "    if (strcmp(cmd, \"check\") == 0) {\n",
-    "        is_pkg = 0; is_emit = 0; is_lock = 0;\n",
-    "    } else if (strcmp(cmd, \"emit-c11\") == 0 || strcmp(cmd, \"emit-c23\") == 0) {\n",
-    "        is_pkg = 0; is_emit = 1; is_lock = 0;\n",
-    "    } else if (strcmp(cmd, \"pkg-check\") == 0) {\n",
-    "        is_pkg = 1; is_emit = 0; is_lock = 0;\n",
-    "    } else if (strcmp(cmd, \"pkg-emit-c11\") == 0 || strcmp(cmd, \"pkg-emit-c23\") == 0) {\n",
-    "        is_pkg = 1; is_emit = 1; is_lock = 0;\n",
-    "    } else if (strcmp(cmd, \"pkg-lock\") == 0) {\n",
-    "        is_pkg = 1; is_emit = 0; is_lock = 1;\n",
-    "    } else {\n",
-    "        return 2;\n",
-    "    }\n",
-    "    for (i = 2; i < argc; ++i) {\n",
-    "        const char *a = argv[i];\n",
-    "        if (strcmp(a, \"--profile\") == 0) {\n",
-    "            const char *pv = NULL;\n",
-    "            if (i + 1 >= argc || !s0_valid_opt_val(argv[i + 1])) return 2;\n",
-    "            pv = argv[++i];\n",
-    "            if (strcmp(pv, \"mcu\") == 0 || strcmp(pv, \"rp2350\") == 0 || strcmp(pv, \"McuStaticVault\") == 0 || strcmp(pv, \"McuRp2350\") == 0) {\n",
-    "                is_mcu = 1;\n",
-    "            } else if (strcmp(pv, \"host\") == 0) {\n",
-    "                is_mcu = 0;\n",
-    "            } else {\n",
-    "                return 2;\n",
-    "            }\n",
-    "        } else if (strcmp(a, \"--trap-sink\") == 0 || strcmp(a, \"--abi-dir\") == 0) {\n",
-    "            if (i + 1 >= argc || !s0_valid_opt_val(argv[i + 1])) return 2;\n",
-    "            ++i;\n",
-    "        } else if (is_pkg && strcmp(a, \"--depot\") == 0) {\n",
-    "            if (depot_dir || i + 1 >= argc || !s0_valid_opt_val(argv[i + 1])) return 2;\n",
-    "            depot_dir = argv[++i];\n",
-    "        } else if (strcmp(a, \"--locked\") == 0 && is_pkg && !is_lock) {\n",
-    "            locked = 1;\n",
-    "        } else if (strcmp(a, \"--strict-caps\") == 0 && is_pkg && !is_emit && !is_lock) {\n",
-    "            strict_caps = 1;\n",
-    "        } else if (strcmp(a, \"--legacy-permissive-caps\") == 0 && is_pkg && !is_emit && !is_lock) {\n",
-    "            strict_caps = 0;\n",
-    "        } else if (!is_pkg && is_emit && (strcmp(a, \"-o\") == 0 || strcmp(a, \"--out\") == 0)) {\n",
-    "            if (out_file || i + 1 >= argc || !s0_valid_opt_val(argv[i + 1])) return 2;\n",
-    "            out_file = argv[++i];\n",
-    "        } else if (is_pkg && is_emit && strcmp(a, \"--out-dir\") == 0) {\n",
-    "            if (out_dir || i + 1 >= argc || !s0_valid_opt_val(argv[i + 1])) return 2;\n",
-    "            out_dir = argv[++i];\n",
-    "        } else if (a[0] == '-') {\n",
-    "            return 2;\n",
-    "        } else {\n",
-    "            if (input) return 2;\n",
-    "            input = a;\n",
-    "        }\n",
-    "    }\n",
-    "    if (!input) return 2;\n",
-    "    if (!is_pkg && is_emit && !out_file) return 2;\n",
-    "    if (is_pkg && is_emit && !out_dir) return 2;\n",
-    "    if (is_lock) {\n",
-    "        return s0_write_pkg_lock(input, depot_dir);\n",
-    "    }\n",
-    "    src = (srx_lex__SrcBuf_t *)calloc(1u, sizeof(*src));\n",
-    "    toks = (srx_lex__TokBuf_t *)calloc(1u, sizeof(*toks));\n",
-    "    ast = (srx_parse__AstBuf_t *)calloc(1u, sizeof(*ast));\n",
-    "    out = (srx_emit__OutBuf_t *)calloc(1u, sizeof(*out));\n",
-    "    if (!src || !toks || !ast || !out) {\n",
-    "        free(src); free(toks); free(ast); free(out);\n",
-    "        return 4;\n",
-    "    }\n",
-    "    if (!is_pkg) {\n",
-    "        if (!s0_append_file(src, input) || src->len == 0u) {\n",
-    "            rc = s0_is_regular_file(input) ? 6 : 5;\n",
-    "        } else if (is_mcu) {\n",
-    "            if ((size_t)src->len >= sizeof(src->bytes)) {\n",
-    "                rc = 6;\n",
-    "            } else {\n",
-    "                src->bytes[src->len] = 0u;\n",
-    "                if (!s0_check_caps_and_mcu((const char *)src->bytes, 0, 0xFFFFFFFFu, 1, 1)) {\n",
-    "                    rc = 7;\n",
-    "                }\n",
-    "            }\n",
-    "        }\n",
-    "    } else {\n",
-    "        int check_caps = (!is_emit) ? 1 : 0;\n",
-    "        int ok = s0_load_pkg_bundle(input, depot_dir, locked, check_caps, strict_caps, is_mcu, &lock_err, pkg_name, sizeof(pkg_name), src);\n",
-    "        if (!ok || src->len == 0u) rc = lock_err ? 7 : 5;\n",
-    "    }\n",
-    "    if (rc == 0) rc = s0_compile_buf(src, toks, ast, out, is_emit);\n",
-    "    if (rc == 0 && is_emit) {\n",
-    "        if (!is_pkg) {\n",
-    "            rc = s0_write_file(out_file, out->bytes, (size_t)out->len);\n",
-    "        } else {\n",
-    "            char pkg_out[S0_MAX_PATH];\n",
-    "            char c_name[S0_MAX_STEM + 4u];\n",
-    "            size_t pn_len = strlen(pkg_name);\n",
-    "            if (pn_len + 3u > sizeof(c_name)) {\n",
-    "                rc = 8;\n",
-    "            } else {\n",
-    "                memcpy(c_name, pkg_name, pn_len);\n",
-    "                memcpy(c_name + pn_len, \".c\", 3u);\n",
-    "                if (!s0_join_path(pkg_out, sizeof(pkg_out), out_dir, c_name)) {\n",
-    "                    rc = 8;\n",
-    "                } else {\n",
-    "                    rc = s0_write_file(pkg_out, out->bytes, (size_t)out->len);\n",
-    "                }\n",
-    "            }\n",
-    "        }\n",
-    "    }\n",
-    "    free(src); free(toks); free(ast); free(out);\n",
-    "    return rc;\n",
+    "    return s0_cmd_core(argc, argv);\n",
     "}\n",
 );
 
@@ -260,6 +127,7 @@ pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
                 + BLAKE3_C_SRC.len()
                 + GRAPH_STORE_CODEC_C_SRC.len()
                 + GRAPH_STORE_C_SRC.len()
+                + CORE_CLI_C_SRC.len()
                 + CLI_MAIN_C_SRC.len(),
         );
         s.push_str(PKG_AND_FS_C_SRC);
@@ -288,6 +156,7 @@ pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
         s.push_str(BLAKE3_C_SRC);
         s.push_str(GRAPH_STORE_CODEC_C_SRC);
         s.push_str(GRAPH_STORE_C_SRC);
+        s.push_str(CORE_CLI_C_SRC);
         s.push_str(CLI_MAIN_C_SRC);
         s
     })
@@ -518,6 +387,7 @@ fn smoke_test_native_compiler(
     smoke_test_native_budget(repo_root, bin_path, oracle_bin)?;
     smoke_test_native_graph(repo_root, bin_path, oracle_bin)?;
     smoke_test_native_graph_store(bin_path, oracle_bin)?;
+    smoke_test_native_core_cli(repo_root, bin_path)?;
     smoke_test_native_frontier(bin_path, oracle_bin)?;
     smoke_test_native_worker(bin_path)?;
     smoke_test_native_fix(bin_path)?;
@@ -1672,6 +1542,238 @@ pub fn guarded(x: U32) -> U32 ! {}\n\
     res
 }
 
+fn smoke_test_native_core_cli(repo_root: &Path, bin_path: &Path) -> Result<(), String> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!(
+        "sn-xtask-native-core-cli-{}-{nanos}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let res = (|| -> Result<(), String> {
+        crate::ensure_safe_dir_nofollow(&tmp)?;
+        let math_s = repo_root
+            .join("stdlib/sn-base/src/math.sn")
+            .to_string_lossy()
+            .into_owned();
+        let rules_s = repo_root
+            .join("wave1/lint/rules.sn")
+            .to_string_lossy()
+            .into_owned();
+        let cache_s = tmp.join("cache").to_string_lossy().into_owned();
+        let _ = run_map_trap_case(
+            bin_path,
+            &[
+                "check",
+                "--profile=host",
+                "--no-diag-cap",
+                "--max-diagnostics=8",
+                "--cache-dir",
+                &cache_s,
+                &math_s,
+                &rules_s,
+            ],
+            0,
+            None,
+            "core check multi-file",
+        )?;
+
+        let bad_sn = tmp.join("bad.sn");
+        crate::write_atomic_nofollow(&bad_sn, b"pub fn broken( -> U32 ! {} { 0 }\n")?;
+        let bad_s = bad_sn.to_string_lossy().into_owned();
+        let bad_out = run_map_trap_case(
+            bin_path,
+            &["check", "--json", &bad_s],
+            7,
+            None,
+            "core check --json error",
+        )?;
+        if !bad_out.contains("\"schema_version\":1") || !bad_out.contains("\"handle\":\"@file\"") {
+            return Err(format!("unexpected check --json stdout: {bad_out}"));
+        }
+
+        let fx = tmp.join("fixture.sn");
+        crate::write_atomic_nofollow(&fx, b"pub fn add_one(x: U32) -> U32 ! {} { x + 1 }\n")?;
+        let fx_s = fx.to_string_lossy().into_owned();
+        let out_dir = tmp.join("out");
+        let abi_dir = tmp.join("abi");
+        let out_s = out_dir.to_string_lossy().into_owned();
+        let abi_s = abi_dir.to_string_lossy().into_owned();
+        let _ = run_map_trap_case(
+            bin_path,
+            &[
+                "emit-c11",
+                "--out-dir",
+                &out_s,
+                "--abi-dir",
+                &abi_s,
+                "--contracts=trap",
+                "--trap-sink=platform",
+                "--emit-trap-shim",
+                "--debug-info",
+                &fx_s,
+            ],
+            0,
+            None,
+            "core emit-c11 --out-dir",
+        )?;
+        let map_raw = fs::read_to_string(out_dir.join("fixture.map.yaml"))
+            .map_err(|e| format!("read fixture.map.yaml: {e}"))?;
+        if !map_raw.contains("schema_version: 2")
+            || !map_raw.contains("entries:")
+            || !map_raw.contains("trap_sites:")
+        {
+            return Err(format!("unexpected fixture.map.yaml: {map_raw}"));
+        }
+        let h_raw = fs::read_to_string(abi_dir.join("fixture.h"))
+            .map_err(|e| format!("read fixture.h: {e}"))?;
+        if !h_raw.contains("SRX_ABI_VERSION") {
+            return Err("fixture.h missing SRX_ABI_VERSION".to_owned());
+        }
+        let shim_raw = fs::read_to_string(out_dir.join("sn_trap_runtime.c"))
+            .map_err(|e| format!("read sn_trap_runtime.c: {e}"))?;
+        if !shim_raw.contains("sn_platform_trap") {
+            return Err("sn_trap_runtime.c missing sn_platform_trap".to_owned());
+        }
+
+        let pkg_manifest = repo_root
+            .join("compiler/srx-sn/sn.toml")
+            .to_string_lossy()
+            .into_owned();
+        let pout_dir = tmp.join("pkg_out");
+        let pabi_dir = tmp.join("pkg_abi");
+        let pout_s = pout_dir.to_string_lossy().into_owned();
+        let pabi_s = pabi_dir.to_string_lossy().into_owned();
+        let _ = run_map_trap_case(
+            bin_path,
+            &[
+                "pkg-emit-c11",
+                "--profile=host",
+                "--locked",
+                "--out-dir",
+                &pout_s,
+                "--abi-dir",
+                &pabi_s,
+                "--contracts",
+                "erase",
+                "--emit-trap-shim",
+                "--export-roots=srx_sn_compiler_self_check",
+                &pkg_manifest,
+            ],
+            0,
+            None,
+            "core pkg-emit-c11 full flags",
+        )?;
+        for expected in [
+            pout_dir.join("srx_sn_compiler.c"),
+            pout_dir.join("srx_sn_compiler.map.yaml"),
+            pabi_dir.join("srx_sn_compiler.h"),
+            pout_dir.join("sn_trap_runtime.c"),
+        ] {
+            if !expected.is_file() {
+                return Err(format!(
+                    "missing pkg-emit-c11 artifact: {}",
+                    expected.display()
+                ));
+            }
+        }
+
+        let _ = run_map_trap_case(
+            bin_path,
+            &["pkg-lock", "--check", &pkg_manifest],
+            0,
+            None,
+            "core pkg-lock --check",
+        )?;
+        let drift_pkg = tmp.join("drift_pkg");
+        let drift_src = drift_pkg.join("src");
+        crate::ensure_safe_dir_nofollow(&drift_src)?;
+        let drift_man = drift_pkg.join("sn.toml");
+        crate::write_atomic_nofollow(
+            &drift_man,
+            b"[package]\nname = \"drift\"\nversion = \"0.1.0\"\nentry = \"src/main.sn\"\n",
+        )?;
+        crate::write_atomic_nofollow(
+            &drift_src.join("main.sn"),
+            b"pub fn main() -> U32 ! {} { 0 }\n",
+        )?;
+        let drift_man_s = drift_man.to_string_lossy().into_owned();
+        let _ = run_map_trap_case(
+            bin_path,
+            &["pkg-lock", &drift_man_s],
+            0,
+            None,
+            "core pkg-lock write",
+        )?;
+        crate::write_atomic_nofollow(
+            &drift_src.join("main.sn"),
+            b"pub fn main() -> U32 ! {} { 1 }\n",
+        )?;
+        let _ = run_map_trap_case(
+            bin_path,
+            &["pkg-lock", "--check", &drift_man_s],
+            7,
+            None,
+            "core pkg-lock --check drift",
+        )?;
+
+        let out_file_s = tmp.join("single.c").to_string_lossy().into_owned();
+        for bad_args in [
+            ["emit-c11", "-o", &out_file_s, "--out-dir", &out_s, &fx_s].as_slice(),
+            &["emit-c11", "--out-dir", &out_s, "--contracts=foo", &fx_s],
+            &["emit-c11", "--out-dir", &out_s, "--trap-sink=foo", &fx_s],
+            &[
+                "pkg-emit-c11",
+                "--out-dir",
+                &pout_s,
+                "--export-roots=bad-name",
+                &pkg_manifest,
+            ],
+            &["check", "--json", "--json", &fx_s],
+            &["pkg-lock", "--check", "--check", &pkg_manifest],
+            &["emit-c11", "--out-dir", " -bad", &fx_s],
+        ] {
+            let _ = run_map_trap_case(bin_path, bad_args, 2, None, "core cli bad arg")?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let sym_out = tmp.join("sym_out");
+            symlink(&out_dir, &sym_out).map_err(|e| e.to_string())?;
+            let sym_out_s = sym_out.to_string_lossy().into_owned();
+            let _ = run_map_trap_case(
+                bin_path,
+                &["emit-c11", "--out-dir", &sym_out_s, &fx_s],
+                8,
+                None,
+                "core emit-c11 symlink out-dir",
+            )?;
+            let sym_abi = tmp.join("sym_abi");
+            symlink(&abi_dir, &sym_abi).map_err(|e| e.to_string())?;
+            let sym_abi_s = sym_abi.to_string_lossy().into_owned();
+            let _ = run_map_trap_case(
+                bin_path,
+                &[
+                    "emit-c11",
+                    "--out-dir",
+                    &out_s,
+                    "--abi-dir",
+                    &sym_abi_s,
+                    &fx_s,
+                ],
+                8,
+                None,
+                "core emit-c11 symlink abi-dir",
+            )?;
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&tmp);
+    res
+}
+
 fn smoke_test_native_frontier(bin_path: &Path, oracle_bin: Option<&Path>) -> Result<(), String> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1960,6 +2062,11 @@ mod tests {
         assert!(src.contains("s0_cmd_emit_wasm"));
         assert!(src.contains("s0_cmd_pkg_emit_wasm"));
         assert!(src.contains("s0_wasm_emit_module"));
+        assert!(src.contains("s0_cmd_core"));
+        assert!(src.contains("s0_core_check_pkg_lock"));
+        assert!(src.contains("sn_trap_runtime.c"));
+        assert!(src.contains("--export-roots"));
+        assert!(src.contains("--emit-trap-shim"));
     }
 
     #[test]

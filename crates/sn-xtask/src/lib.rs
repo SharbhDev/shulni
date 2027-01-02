@@ -16,6 +16,7 @@ mod compiler_native_blake3;
 mod compiler_native_budget;
 mod compiler_native_cas;
 mod compiler_native_cas_scan;
+mod compiler_native_core_cli;
 mod compiler_native_depot;
 mod compiler_native_fix;
 mod compiler_native_frontier;
