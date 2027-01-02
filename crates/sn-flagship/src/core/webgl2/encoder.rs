@@ -17,10 +17,10 @@ use crate::core::protocol::{
     GAME_ID_DISC, GAME_ID_DIVE, GAME_ID_DOME, GAME_ID_DRIFT, GAME_ID_FORT, GAME_ID_GOLF,
     GAME_ID_HELI, GAME_ID_HOCKEY, GAME_ID_HOP, GAME_ID_INVADE, GAME_ID_JOUST, GAME_ID_LANDER,
     GAME_ID_LIFT, GAME_ID_LODE, GAME_ID_MAZE, GAME_ID_METEOR, GAME_ID_METRO, GAME_ID_MISSILE,
-    GAME_ID_PINBALL, GAME_ID_POOL, GAME_ID_RAID, GAME_ID_RALLY, GAME_ID_ROLL, GAME_ID_ROVER,
-    GAME_ID_SERVE, GAME_ID_SLICE, GAME_ID_SLIDE, GAME_ID_STACK, GAME_ID_STAR, GAME_ID_TANK,
-    GAME_ID_TOWER, GAME_ID_VAULT, GAME_ID_VIAL, GAME_ID_VIPER, GAME_ID_VORTEX, HEADER_SIZE,
-    InputState, MAX_AUDIO_EVENTS, MESH_COUNT, MeshId, OPT_CVD_SAFE, OPT_HIGH_CONTRAST,
+    GAME_ID_PINBALL, GAME_ID_PIPE, GAME_ID_POOL, GAME_ID_RAID, GAME_ID_RALLY, GAME_ID_ROLL,
+    GAME_ID_ROVER, GAME_ID_SERVE, GAME_ID_SLICE, GAME_ID_SLIDE, GAME_ID_STACK, GAME_ID_STAR,
+    GAME_ID_TANK, GAME_ID_TOWER, GAME_ID_VAULT, GAME_ID_VIAL, GAME_ID_VIPER, GAME_ID_VORTEX,
+    HEADER_SIZE, InputState, MAX_AUDIO_EVENTS, MESH_COUNT, MeshId, OPT_CVD_SAFE, OPT_HIGH_CONTRAST,
     OPT_REDUCED_MOTION, OPT_RESTART, RC_INVALID_GAME, RC_OK, RC_OVERFLOW, push_f32, push_mat4,
     push_u32,
 };
@@ -49,6 +49,7 @@ use crate::core::maze::MazeGame;
 use crate::core::meteor::MeteorGame;
 use crate::core::missile::MissileGame;
 use crate::core::pinball::PinballGame;
+use crate::core::pipe::PipeGame;
 use crate::core::pool::PoolGame;
 use crate::core::raid::RaidGame;
 use crate::core::rally::RallyGame;
@@ -120,6 +121,7 @@ enum ActiveGame<W: WorldPack> {
     Chef(Box<ChefGame<W>>),
     Serve(Box<ServeGame<W>>),
     Rally(Box<RallyGame<W>>),
+    Pipe(Box<PipeGame<W>>),
 }
 
 macro_rules! dispatch_game {
@@ -172,6 +174,7 @@ macro_rules! dispatch_game {
             Self::Chef($g) => $body,
             Self::Serve($g) => $body,
             Self::Rally($g) => $body,
+            Self::Pipe($g) => $body,
         }
     };
 }
@@ -345,6 +348,9 @@ impl<W: WorldPack> FlagshipEngine<W> {
             }
             GAME_ID_RALLY => {
                 ActiveGame::Rally(Box::new(RallyGame::new(world, utc_day, 0, safe_flags)))
+            }
+            GAME_ID_PIPE => {
+                ActiveGame::Pipe(Box::new(PipeGame::new(world, utc_day, 0, safe_flags)))
             }
             _ => return Err(RC_INVALID_GAME),
         };
@@ -747,9 +753,9 @@ mod tests {
         DiscMutator, DiveMutator, DomeMutator, DriftMutator, FortMutator, GolfMutator, HeliMutator,
         HockeyMutator, HopMutator, InvadeMutator, JoustMutator, LanderMutator, LiftMutator,
         LodeMutator, Match3Mutator, MazeMutator, MeteorMutator, MissileMutator, PinballMutator,
-        PoolMutator, RaidMutator, RallyMutator, RollMutator, RoverMutator, RunnerMutator,
-        ServeMutator, SliceMutator, SlideMutator, StackMutator, StarMutator, TankMutator,
-        TowerMutator, VialMutator, ViperMutator, VortexMutator, WorldPack,
+        PipeMutator, PoolMutator, RaidMutator, RallyMutator, RollMutator, RoverMutator,
+        RunnerMutator, ServeMutator, SliceMutator, SlideMutator, StackMutator, StarMutator,
+        TankMutator, TowerMutator, VialMutator, ViperMutator, VortexMutator, WorldPack,
     };
 
     #[derive(Clone, Copy)]
@@ -897,6 +903,9 @@ mod tests {
         fn rally_title(self) -> &'static str {
             "TEST"
         }
+        fn pipe_title(self) -> &'static str {
+            "TEST"
+        }
         fn runner_mutator(self) -> RunnerMutator {
             RunnerMutator::SwitchTracks
         }
@@ -1037,6 +1046,9 @@ mod tests {
         }
         fn rally_mutator(self) -> RallyMutator {
             RallyMutator::CedarSmoke
+        }
+        fn pipe_mutator(self) -> PipeMutator {
+            PipeMutator::CedarFreeze
         }
         fn runner_bg_fog(self) -> [f32; 3] {
             [0.1; 3]
@@ -1216,6 +1228,9 @@ mod tests {
             "start"
         }
         fn rally_caption_start(self) -> &'static str {
+            "start"
+        }
+        fn pipe_caption_start(self) -> &'static str {
             "start"
         }
         fn runner_easter_egg_label(self) -> &'static str {

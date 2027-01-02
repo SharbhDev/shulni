@@ -33,6 +33,7 @@ pub mod mesh;
 pub mod meteor;
 pub mod missile;
 pub mod pinball;
+pub mod pipe;
 pub mod pool;
 pub mod protocol;
 pub mod raid;

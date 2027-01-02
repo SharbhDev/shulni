@@ -578,4 +578,27 @@ pub(super) const FLAGSHIP_RECENT: &[GameNarrativeRecord] = &[
         "Check kata 47 in Compiler Studio",
         "cargo xtask learn start 47-flag-combo-bonus"
     ),
+    rec!(
+        "slagpipe",
+        Flagship,
+        "Conduit Grid Bounds Stepper",
+        "Memory and Bounds",
+        "Models square conduit grid traversal with fail-closed boundary checks and cross-pipe upgrades.",
+        "SN-P08",
+        "principles/regions.md",
+        "specs/memory.md",
+        "adr/0002-memory-model.md",
+        "crates/sn-base/src/lib.rs",
+        "memory",
+        "https://doi.org/10.1006/inco.1996.2613",
+        "Tofte & Talpin (1997)",
+        [
+            ("Grid step", "Strict bounds check on every dir"),
+            ("Cross pipe", "Dual orthogonal pass routing"),
+            ("Slag Cross", "Upgrades two tiles and slows flow")
+        ],
+        "/learn/studio/",
+        "Check kata 48 in Compiler Studio",
+        "cargo xtask learn start 48-conduit-step-grid"
+    ),
 ];

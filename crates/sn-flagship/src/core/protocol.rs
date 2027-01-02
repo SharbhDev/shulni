@@ -51,6 +51,7 @@ pub const GAME_ID_DISC: u32 = 44;
 pub const GAME_ID_CHEF: u32 = 45;
 pub const GAME_ID_SERVE: u32 = 46;
 pub const GAME_ID_RALLY: u32 = 47;
+pub const GAME_ID_PIPE: u32 = 48;
 
 pub const CMD_INIT_CAP: usize = 1_048_576; // 1 MiB init buffer
 pub const CMD_FRAME_CAP: usize = 262_144; // 256 KiB per-frame buffer

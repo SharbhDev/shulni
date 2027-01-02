@@ -94,3 +94,5 @@ kata: 46-mug-catch-window|developer|beginner|rustc_test|main.rs|catches_returnin
 hint: 46-mug-catch-window|Combine catch_min_x <= catch_max_x && player_lane == mug_lane with inclusive mug_x bounds.
 kata: 47-flag-combo-bonus|developer|beginner|rustc_test|main.rs|scores_progressive_flag_capture_with_special_multiplier|Score Rally Flag Combo Bonus|Return 0 if flags_collected is 0, else multiply by 100 and double when special_active is true using saturating arithmetic.
 hint: 47-flag-combo-bonus|Guard flags_collected == 0 and chain saturating_mul(100) then saturating_mul(2) if special_active.
+kata: 48-conduit-step-grid|developer|beginner|rustc_test|main.rs|steps_conduit_grid_within_bounds_fail_closed|Step Conduit Grid Fail-Closed|Return None when size is 0, coordinates exceed grid, direction is invalid, or step exits bounds.
+hint: 48-conduit-step-grid|Guard size == 0 || x >= size || y >= size before matching dir 0..=3 with strict bounds checks.

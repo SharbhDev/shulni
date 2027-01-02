@@ -5,8 +5,8 @@ use crate::core::sim::{
     ClimbMutator, CrossMutator, CycleMutator, DashMutator, DefendMutator, DigMutator, DiscMutator,
     DiveMutator, DomeMutator, DriftMutator, FortMutator, GolfMutator, HeliMutator, HockeyMutator,
     HopMutator, InvadeMutator, JoustMutator, LanderMutator, LiftMutator, LodeMutator,
-    Match3Mutator, MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PoolMutator,
-    RaidMutator, RallyMutator, RollMutator, RoverMutator, RunnerMutator, ServeMutator,
+    Match3Mutator, MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PipeMutator,
+    PoolMutator, RaidMutator, RallyMutator, RollMutator, RoverMutator, RunnerMutator, ServeMutator,
     SliceMutator, SlideMutator, StackMutator, StarMutator, TankMutator, TowerMutator, VialMutator,
     ViperMutator, VortexMutator, WorldOptics, WorldPack,
 };
@@ -204,6 +204,10 @@ impl WorldPack for ShulniWorld {
         "FORGE RALLY"
     }
 
+    fn pipe_title(self) -> &'static str {
+        "FORGE PIPE"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
@@ -390,6 +394,10 @@ impl WorldPack for ShulniWorld {
 
     fn rally_mutator(self) -> RallyMutator {
         RallyMutator::SlagTurbo
+    }
+
+    fn pipe_mutator(self) -> PipeMutator {
+        PipeMutator::SlagCross
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -648,6 +656,10 @@ impl WorldPack for ShulniWorld {
 
     fn rally_caption_start(self) -> &'static str {
         "WASD drive, E smoke screen, B triggers Slag Turbo."
+    }
+
+    fn pipe_caption_start(self) -> &'static str {
+        "WASD move cursor, E places pipe, B triggers Slag Cross."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {
