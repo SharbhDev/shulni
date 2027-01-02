@@ -1398,21 +1398,46 @@ pub fn guarded(x: U32) -> U32 ! {}\n\
             "graph index bidi",
         )?;
 
-        // Corrupted shard -> exit 3.
-        let bad_depot = tmp.join("bad_depot");
-        crate::ensure_safe_dir_nofollow(&bad_depot)?;
-        let bad_d_s = bad_depot.to_string_lossy().into_owned();
+        // Corrupted shards -> exit 3.
         let shard_raw = fs::read_to_string(depot.join("graph-v1.shard"))
             .map_err(|e| format!("read shard failed: {e}"))?;
-        let tampered = shard_raw.replace("schema_ver=1", "schema_ver=+1");
-        crate::write_atomic_nofollow(&bad_depot.join("graph-v1.shard"), tampered.as_bytes())?;
-        let _ = run_map_trap_case(
-            bin_path,
-            &["graph", "export", "--depot-dir", &bad_d_s],
-            3,
-            None,
-            "graph export bad schema_ver",
-        )?;
+        for (tampered, label) in [
+            (
+                shard_raw.replace("schema_ver=1", "schema_ver=+1"),
+                "graph export bad schema_ver",
+            ),
+            (
+                shard_raw.replace("schema_ver=1", "schema_ver=01"),
+                "graph export leading-zero schema_ver",
+            ),
+            (
+                shard_raw.replace("|fixture.sn|", "|fix%0Ature.sn|"),
+                "graph export newline escape source_path",
+            ),
+            (
+                shard_raw.replacen("||||", "|BogusEff|||", 1),
+                "graph export invalid effect",
+            ),
+            (
+                shard_raw.replacen("||||", "|,|||", 1),
+                "graph export empty csv item",
+            ),
+        ] {
+            if tampered == shard_raw {
+                return Err(format!("tamper rule had no effect for {label}"));
+            }
+            let bad_depot = tmp.join(format!("bad_{}", label.replace(' ', "_")));
+            crate::ensure_safe_dir_nofollow(&bad_depot)?;
+            let bad_d_s = bad_depot.to_string_lossy().into_owned();
+            crate::write_atomic_nofollow(&bad_depot.join("graph-v1.shard"), tampered.as_bytes())?;
+            let _ = run_map_trap_case(
+                bin_path,
+                &["graph", "export", "--depot-dir", &bad_d_s],
+                3,
+                None,
+                label,
+            )?;
+        }
 
         // CLI argument validation errors -> exit 3.
         for bad_args in [
@@ -1503,12 +1528,20 @@ pub fn guarded(x: U32) -> U32 ! {}\n\
             let sym_depot = tmp.join("sym_depot");
             symlink(&depot, &sym_depot).map_err(|e| e.to_string())?;
             let sd_s = sym_depot.to_string_lossy().into_owned();
+            let sd_nested = sym_depot.join("nested").to_string_lossy().into_owned();
             let _ = run_map_trap_case(
                 bin_path,
                 &["graph", "export", "--depot-dir", &sd_s],
                 3,
                 None,
                 "graph export symlink depot",
+            )?;
+            let _ = run_map_trap_case(
+                bin_path,
+                &["graph", "export", "--depot-dir", &sd_nested],
+                3,
+                None,
+                "graph export symlink ancestor depot",
             )?;
             let sym_out = tmp.join("sym_out");
             symlink(&out_dir, &sym_out).map_err(|e| e.to_string())?;

@@ -3,6 +3,7 @@
 /// Headers, safe string/file/dir utilities, `S0DepSpec`, and `sn.toml` parser (placed before SHA-256).
 pub(crate) const PKG_AND_FS_C_SRC: &str = concat!(
     "#include <ctype.h>\n",
+    "#include <errno.h>\n",
     "#include <stdint.h>\n",
     "#include <stdio.h>\n",
     "#include <stdlib.h>\n",

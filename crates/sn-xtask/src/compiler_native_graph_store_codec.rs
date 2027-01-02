@@ -249,6 +249,12 @@ pub(crate) const GRAPH_STORE_CODEC_C_SRC: &str = concat!(
     "        || strcmp(s, \"Contract\") == 0 || strcmp(s, \"Proof\") == 0 || strcmp(s, \"Decision\") == 0;\n",
     "}\n",
     "\n",
+    "static int s0_gs_valid_effect(const char *s) {\n",
+    "    return strcmp(s, \"Alloc\") == 0 || strcmp(s, \"BlockFfi\") == 0 || strcmp(s, \"Entropy\") == 0\n",
+    "        || strcmp(s, \"Io\") == 0 || strcmp(s, \"PqcKem\") == 0 || strcmp(s, \"PqcSign\") == 0\n",
+    "        || strcmp(s, \"Task\") == 0 || strcmp(s, \"Timer\") == 0;\n",
+    "}\n",
+    "\n",
     "static int s0_gs_cli_path_valid(const char *raw, int reject_leading_dash) {\n",
     "    size_t len = 0u, i = 0u, seg_st = 0u;\n",
     "    int has_slash = 0, has_bslash = 0;\n",
@@ -284,6 +290,8 @@ pub(crate) const GRAPH_STORE_CODEC_C_SRC: &str = concat!(
     "    len = strlen(raw);\n",
     "    if (len == 0u || s0_gs_is_ws_only(raw, len)) return 0;\n",
     "    if (s0_gs_has_forbidden_text((const uint8_t *)raw, len)) return 0;\n",
+    "    if (s0_path_has_bad_chars(raw)) return 0;\n",
+    "    if (strchr(raw, '/') != NULL && strchr(raw, '\\\\') != NULL) return 0;\n",
     "    if (raw[0] == '/' || raw[0] == '\\\\' || strchr(raw, ':') != NULL) return 0;\n",
     "    for (i = 0u; i <= len; ++i) {\n",
     "        if (i == len || raw[i] == '/' || raw[i] == '\\\\') {\n",
@@ -461,6 +469,7 @@ pub(crate) const GRAPH_STORE_CODEC_C_SRC: &str = concat!(
     "    size_t i = 0u;\n",
     "    uint64_t acc = 0u;\n",
     "    if (len == 0u) return 0;\n",
+    "    if (len > 1u && s[0] == '0') return 0;\n",
     "    for (i = 0u; i < len; ++i) {\n",
     "        uint64_t d = 0u;\n",
     "        if (s[i] < '0' || s[i] > '9') return 0;\n",
@@ -564,7 +573,7 @@ pub(crate) const GRAPH_STORE_CODEC_C_SRC: &str = concat!(
     "    n.name = s0_gs_unescape_pipe(f_ptr[2], f_len[2]);\n",
     "    sp_raw = s0_gs_unescape_pipe(f_ptr[3], f_len[3]);\n",
     "    if (!n.name || !sp_raw) goto fail;\n",
-    "    if (n.name[0] == '\\0' || strchr(n.name, '\\n') || strchr(n.name, '\\r')) goto fail;\n",
+    "    if (n.name[0] == '\\0' || s0_gs_is_ws_only(n.name, strlen(n.name)) || s0_path_has_bad_chars(n.name)) goto fail;\n",
     "    if (sp_raw[0] != '\\0') {\n",
     "        char norm[S0_MAX_PATH];\n",
     "        if (!s0_gs_normalize_rel_path(sp_raw, norm, sizeof(norm))) goto fail;\n",
@@ -575,6 +584,9 @@ pub(crate) const GRAPH_STORE_CODEC_C_SRC: &str = concat!(
     "    free(sp_raw); sp_raw = NULL;\n",
     "    if (!s0_gs_hex_decode(f_ptr[4], f_len[4], &n.ir_bytes, &n.ir_len)) goto fail;\n",
     "    if (!s0_gs_split_csv(f_ptr[5], f_len[5], &n.effects)) goto fail;\n",
+    "    for (i = 0u; i < n.effects.count; ++i) {\n",
+    "        if (!s0_gs_valid_effect(n.effects.items[i])) goto fail;\n",
+    "    }\n",
     "    if (!s0_gs_split_csv(f_ptr[6], f_len[6], &n.contracts)) goto fail;\n",
     "    for (i = 0u; i < n.contracts.count; ++i) {\n",
     "        if (!s0_gs_is_lower_hex_64(n.contracts.items[i])) goto fail;\n",
@@ -659,9 +671,13 @@ mod tests {
         assert!(GRAPH_STORE_CODEC_C_SRC.contains("s0_gs_decode_shard"));
         assert!(GRAPH_STORE_CODEC_C_SRC.contains("s0_gs_encode_shard"));
         assert!(GRAPH_STORE_CODEC_C_SRC.contains("s0_gs_compute_node_digest"));
+        assert!(GRAPH_STORE_CODEC_C_SRC.contains("s0_gs_valid_effect"));
+        assert!(!GRAPH_STORE_CODEC_C_SRC.contains("snprintf("));
         assert!(!GRAPH_STORE_CODEC_C_SRC.contains("strncpy"));
+        assert!(!GRAPH_STORE_CODEC_C_SRC.contains("realpath"));
         assert!(!GRAPH_STORE_CODEC_C_SRC.contains("FindFirstFileA"));
         assert!(!GRAPH_STORE_CODEC_C_SRC.contains("strtok"));
+        assert!(!GRAPH_STORE_CODEC_C_SRC.contains("__uint128_t"));
         for line in GRAPH_STORE_CODEC_C_SRC.lines() {
             assert!(
                 line.len() <= 256,
