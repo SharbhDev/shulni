@@ -16,7 +16,8 @@ impl SiteTarget {
             "website" => Ok(Self::Website),
             "gh-pages" => Ok(Self::GhPages),
             other => Err(SiteError::CliUsage(format!(
-                "Unknown target '{other}'. Expected 'website' or 'gh-pages'."
+                "Unknown target '{}'. Expected 'website' or 'gh-pages'.",
+                sanitize_terminal_text(other)
             ))),
         }
     }
@@ -522,11 +523,12 @@ pub fn validate_cli_path(label: &str, path: &Path) -> Result<(), SiteError> {
     }
     if s.trim().is_empty()
         || s != s.trim()
+        || (s.contains('/') && s.contains('\\'))
         || s.chars()
             .any(|c| c == '\0' || c.is_control() || crate::is_bidi_or_invisible(c))
     {
         return Err(SiteError::CliUsage(format!(
-            "Invalid path for '{label}': must be non-empty without control or invisible chars."
+            "Invalid path for '{label}': must be non-empty without mixed separators, control, or invisible chars."
         )));
     }
     for comp in path.components() {
@@ -1524,14 +1526,27 @@ mod tests {
             r"dir\out.\leaf",
             r"dir\sub \leaf",
             r"dir\out:ads",
+            r"dir/sub\out",
         ] {
             assert!(
                 validate_cli_path("--repo", Path::new(bad)).is_err(),
                 "expected rejection for {bad:?}"
             );
         }
+        assert!(validate_cli_path("--out", Path::new(r"dir/sub\out")).is_err());
         assert!(validate_cli_path("--repo", Path::new(".")).is_ok());
         assert!(validate_cli_path("--repo", Path::new("../repo")).is_ok());
+
+        let target_err = SiteTarget::parse("\x1b[31mSRX-SECRET:target_canary99")
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(
+            target_err.contains("[REDACTED:K-INV-12]")
+                && !target_err.contains("target_canary99")
+                && !target_err.contains('\x1b'),
+            "SiteTarget::parse leaked secret or escape in {target_err:?}"
+        );
 
         for (bad_origin, leak) in [
             ("https://user:ghp_secret123@example.com", "ghp_secret123"),

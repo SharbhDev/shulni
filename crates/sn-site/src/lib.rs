@@ -164,7 +164,16 @@ pub(crate) const fn unix_o_nonblock() -> i32 {
 fn is_system_root_symlink(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
-        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+        let expected = match path.as_os_str().to_str() {
+            Some("/tmp") => "private/tmp",
+            Some("/var") => "private/var",
+            Some("/etc") => "private/etc",
+            _ => return false,
+        };
+        matches!(
+            fs::read_link(path).ok().and_then(|t| t.to_str().map(str::to_owned)),
+            Some(target) if target == expected || target == format!("/{expected}")
+        )
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -328,16 +337,36 @@ pub(crate) fn write_regular_atomic(path: &Path, bytes: &[u8]) -> Result<(), Site
         .unwrap_or_else(|| Path::new("."));
     reject_symlink_ancestors(parent)?;
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("site");
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = parent.join(format!(".{name}.{}.{seq}.tmp", std::process::id()));
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+    let pid = std::process::id();
+    let mut opened = None;
+    for _ in 0..64u32 {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{name}.{pid}.{seq}.tmp"));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(unix_o_nofollow() | unix_o_nonblock());
+        }
+        match opts.open(&candidate) {
+            Ok(file) => {
+                opened = Some((candidate, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(SiteError::Io(e)),
+        }
     }
-    let mut file = opts.open(&tmp)?;
+    let Some((tmp, mut file)) = opened else {
+        return Err(SiteError::Io(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!(
+                "failed allocating unique temp file for '{}'",
+                path.display()
+            ),
+        )));
+    };
     let fmeta = match file.metadata() {
         Ok(m) => m,
         Err(e) => {
@@ -353,7 +382,11 @@ pub(crate) fn write_regular_atomic(path: &Path, bytes: &[u8]) -> Result<(), Site
             tmp.display()
         )));
     }
-    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+    if let Err(e) = file
+        .write_all(bytes)
+        .and_then(|()| file.flush())
+        .and_then(|()| file.sync_all())
+    {
         drop(file);
         let _ = fs::remove_file(&tmp);
         return Err(SiteError::Io(e));
@@ -1064,5 +1097,16 @@ mod hardening_tests {
         assert!(is_bidi_or_invisible('\u{E0100}'));
         assert!(has_control_or_invisible("a\u{FE0F}b"));
         assert!(has_control_or_invisible("a\u{E0100}b"));
+    }
+
+    #[test]
+    fn system_root_symlink_verifies_target() {
+        #[cfg(target_os = "macos")]
+        {
+            assert!(is_system_root_symlink(Path::new("/tmp")));
+            assert!(!is_system_root_symlink(Path::new("/private/tmp")));
+        }
+        #[cfg(not(target_os = "macos"))]
+        assert!(!is_system_root_symlink(Path::new("/tmp")));
     }
 }
