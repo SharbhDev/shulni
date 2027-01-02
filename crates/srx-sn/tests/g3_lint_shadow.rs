@@ -1317,27 +1317,52 @@ fn g3_srx_lint_shadow_byte_identical_across_repo_corpus_and_edge_cases() -> Resu
     );
 
     let empty_glossary = Glossary::default();
-    // Test duplicate file path deduplication along with the full repo corpus.
-    let mut corpus_with_dup = md_files.clone();
-    corpus_with_dup.push(md_files[0].clone());
+    // Partition the repo corpus into argv-safe batches so Windows CreateProcessW
+    // (32,767-char command-line cap) never fails with os error 206 as docs grow.
+    const MAX_CORPUS_ARGV_BYTES: usize = 16_000;
+    let mut batches: Vec<Vec<String>> = Vec::new();
+    let mut current: Vec<String> = Vec::new();
+    let mut current_bytes = 0usize;
+    for path in &md_files {
+        let arg_cost = path.len() + 3;
+        if !current.is_empty() && current_bytes + arg_cost > MAX_CORPUS_ARGV_BYTES {
+            batches.push(std::mem::take(&mut current));
+            current_bytes = 0;
+        }
+        current_bytes += arg_cost;
+        current.push(path.clone());
+    }
+    if !current.is_empty() {
+        batches.push(current);
+    }
+    // Test duplicate file path deduplication inside the first batch.
+    if let Some(first_batch) = batches.first_mut()
+        && let Some(first_file) = first_batch.first().cloned()
+    {
+        first_batch.push(first_file);
+    }
 
     for (label, extra_flags, json, errors_only) in [
         ("corpus-plain", &[][..], false, false),
         ("corpus-json", &["--json"][..], true, false),
         ("corpus-errors-only", &["--errors-only"][..], false, true),
     ] {
-        let mut cmd = Command::new(&bin);
-        cmd.args(extra_flags).arg("--").args(&corpus_with_dup);
-        let got = cmd.output().map_err(|e| format!("{label} run: {e}"))?;
-        let (want_out, want_code) =
-            ref_run_lint(&corpus_with_dup, &empty_glossary, json, errors_only)?;
-        assert_eq!(
-            got.status.code(),
-            Some(want_code),
-            "{label}: exit code mismatch (stderr={})",
-            String::from_utf8_lossy(&got.stderr)
-        );
-        assert_byte_identical(label, &got.stdout, &want_out);
+        for (batch_idx, batch) in batches.iter().enumerate() {
+            let batch_label = format!("{label}[{batch_idx}]");
+            let mut cmd = Command::new(&bin);
+            cmd.args(extra_flags).arg("--").args(batch);
+            let got = cmd
+                .output()
+                .map_err(|e| format!("{batch_label} run: {e}"))?;
+            let (want_out, want_code) = ref_run_lint(batch, &empty_glossary, json, errors_only)?;
+            assert_eq!(
+                got.status.code(),
+                Some(want_code),
+                "{batch_label}: exit code mismatch (stderr={})",
+                String::from_utf8_lossy(&got.stderr)
+            );
+            assert_byte_identical(&batch_label, &got.stdout, &want_out);
+        }
     }
 
     // Adversarial edge-case suite.
