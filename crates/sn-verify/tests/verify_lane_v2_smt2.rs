@@ -1408,3 +1408,35 @@ pub fn for_u8_end_255_oob(a: [U64; 50], x: U8) -> U64 ! {} requires x == 0 {
     );
     Ok(())
 }
+
+#[test]
+fn emit_smt2_trapping_module_const_records_skipped_and_trap_guard() -> Result<(), String> {
+    let src = "\
+const A_200: U8 = 200
+const BOOM_ADD: U8 = A_200 + 100
+
+pub fn const_add_ovf() -> U8 ! {} ensures result == 1 {
+    let _x: U8 = BOOM_ADD
+    1
+}
+";
+    let report = emit_source_smt2("const_trap_guard.sn", src, TargetProfile::default(), false)
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    assert!(
+        report.skipped_unsupported_obligations > 0,
+        "trapping module const must increment skipped_unsupported_obligations: {report:#?}"
+    );
+    let ens_obl = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "const_add_ovf" && o.kind == ObligationKind::Ensures)
+        .ok_or("missing const_add_ovf Ensures")?;
+    assert_valid_smt2(&ens_obl.script);
+    assert!(
+        ens_obl.script.contains("(assert false)"),
+        "definitely trapping module const must emit (assert false) trap guard:\n{}",
+        ens_obl.script
+    );
+    Ok(())
+}

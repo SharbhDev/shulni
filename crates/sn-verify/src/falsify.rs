@@ -325,6 +325,7 @@ struct Interp<'a> {
     steps: usize,
     cells: usize,
     loop_depth: usize,
+    const_depth: usize,
 }
 
 impl<'a> Interp<'a> {
@@ -356,6 +357,7 @@ impl<'a> Interp<'a> {
             steps: 0,
             cells: 0,
             loop_depth: 0,
+            const_depth: 0,
         }
     }
 
@@ -637,7 +639,7 @@ impl<'a> Interp<'a> {
         match expr {
             Expr::Int(v, _) => Ok(Val::Int(i128::from(*v))),
             Expr::Bool(b, _) => Ok(Val::Bool(*b)),
-            Expr::Ident(n, _) => {
+            Expr::Ident(n, use_span) => {
                 if n == "break" && self.loop_depth > 0 {
                     return Err(Flow::Break);
                 }
@@ -658,6 +660,27 @@ impl<'a> Interp<'a> {
                         Ok(Val::Bool(c != 0))
                     } else {
                         Ok(Val::Int(c))
+                    }
+                } else if self.const_depth < 8
+                    && let Some(mc) = self.module.consts.iter().find(|mc| mc.name == *n)
+                {
+                    let c_ty = mc.ty.clone();
+                    let val_expr = mc.value.clone();
+                    let top_level = self.const_depth == 0;
+                    let saved_env = std::mem::take(&mut self.env);
+                    let saved_tys = std::mem::take(&mut self.var_tys);
+                    self.const_depth += 1;
+                    let res = self.eval_expr_expected(&val_expr, Some(&c_ty));
+                    self.const_depth -= 1;
+                    self.env = saved_env;
+                    self.var_tys = saved_tys;
+                    match res {
+                        Ok(Val::Int(raw)) => interpret_model_int(raw, &c_ty).ok_or(Flow::Abort),
+                        Ok(other) => Ok(other),
+                        Err(Flow::Fault(k, _, _, msg)) if top_level => {
+                            Err(Flow::Fault(k, use_span.line, use_span.col, msg))
+                        }
+                        Err(e) => Err(e),
                     }
                 } else {
                     Err(Flow::Abort)

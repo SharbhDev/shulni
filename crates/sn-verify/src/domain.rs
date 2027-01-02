@@ -532,6 +532,12 @@ pub struct RelEnv {
     pub result_ok_facts: BTreeMap<String, Vec<(String, Interval)>>,
     /// Integer builtin names shadowed by user functions or externs in the module.
     pub shadowed_builtins: BTreeSet<String>,
+    /// Module constants whose initializers definitely trap at runtime.
+    pub definite_trap_consts: BTreeSet<String>,
+    /// Module constants whose initializers are not proved trap-free.
+    pub may_trap_consts: BTreeSet<String>,
+    /// Names currently bound locally (params, `let`, `for`, `match`, `result`).
+    pub shadowed_consts: BTreeSet<String>,
 }
 
 impl RelEnv {
@@ -899,6 +905,21 @@ impl RelEnv {
             .union(&other.shadowed_builtins)
             .cloned()
             .collect();
+        let definite_trap_consts: BTreeSet<String> = self
+            .definite_trap_consts
+            .intersection(&other.definite_trap_consts)
+            .cloned()
+            .collect();
+        let may_trap_consts: BTreeSet<String> = self
+            .may_trap_consts
+            .union(&other.may_trap_consts)
+            .cloned()
+            .collect();
+        let shadowed_consts: BTreeSet<String> = self
+            .shadowed_consts
+            .intersection(&other.shadowed_consts)
+            .cloned()
+            .collect();
         Self {
             unreachable: false,
             definite_trap: self.definite_trap && other.definite_trap,
@@ -911,7 +932,16 @@ impl RelEnv {
             exact_exprs,
             result_ok_facts,
             shadowed_builtins,
+            definite_trap_consts,
+            may_trap_consts,
+            shadowed_consts,
         }
+    }
+
+    fn is_unshadowed_const(&self, name: &str) -> bool {
+        !self.shadowed_consts.contains(name)
+            && !self.vars.contains_key(name)
+            && !self.ty_bounds.contains_key(name)
     }
 
     fn is_module_const(&self, name: &str, consts: &BTreeMap<String, i128>) -> bool {
@@ -944,7 +974,9 @@ impl RelEnv {
             Expr::Int(v, _) => (Interval::singleton(i128::from(*v)), None, false),
             Expr::Bool(b, _) => (Interval::singleton(i128::from(*b)), None, false),
             Expr::Ident(name, _) => {
-                if self.is_module_const(name, consts) {
+                if self.is_unshadowed_const(name) && self.definite_trap_consts.contains(name) {
+                    (Interval::top(), None, true)
+                } else if self.is_module_const(name, consts) {
                     if let Some(&c) = consts.get(name) {
                         (Interval::singleton(c), None, false)
                     } else if let Some(&b) = self.const_ty_bounds.get(name) {
@@ -1989,7 +2021,10 @@ impl RelEnv {
             return false;
         }
         match expr {
-            Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) | Expr::Ident(_, _) => false,
+            Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) => false,
+            Expr::Ident(name, _) => {
+                self.is_unshadowed_const(name) && self.may_trap_consts.contains(name)
+            }
             Expr::Field { target, .. } | Expr::Borrow { target, .. } => {
                 self.expr_may_trap_inner(target, consts, allow_checked_index)
             }

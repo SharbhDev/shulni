@@ -6,7 +6,7 @@
 use crate::analyzer::{
     MutRefEnv, ObligationKind, ObligationStatus, analyze_function_with_summaries,
     build_module_summaries, build_path_expr, collect_call_arg_mut_roots, collect_expr_mutated,
-    collect_mutated, eval_module_consts, expr_contains_break, expr_mentions_any_ident,
+    collect_mutated, eval_module_consts_info, expr_contains_break, expr_mentions_any_ident,
     is_opaque_secret_fn, is_vacuous_requires_v1, match_arm_binding_ty, match_is_exhaustive,
     path_is_mutated, stmts_contain_break, unwrap_ref_ty,
 };
@@ -271,6 +271,8 @@ struct SmtEmitter<'a> {
     /// `&mut T` parameters and local `&mut` aliases that calls or writes can mutate through.
     mut_ref_env: MutRefEnv,
     consts: BTreeMap<String, i128>,
+    definite_trap_consts: BTreeSet<String>,
+    may_trap_consts: BTreeSet<String>,
     const_sorts: BTreeMap<String, SmtSort>,
     target_unknown: Option<BTreeSet<(&'static str, usize, usize)>>,
     obligations: Vec<Smt2Obligation>,
@@ -287,7 +289,10 @@ impl<'a> SmtEmitter<'a> {
         func: &'a FnIr,
         target_unknown: Option<BTreeSet<(&'static str, usize, usize)>>,
     ) -> Self {
-        let consts = eval_module_consts(module);
+        let const_info = eval_module_consts_info(module);
+        let consts = const_info.values;
+        let definite_trap_consts = const_info.definite_traps;
+        let may_trap_consts = const_info.may_trap;
         let mut const_sorts = BTreeMap::new();
         for c in &module.consts {
             if let Some(sort) = SmtSort::from_ir_ty(&c.ty) {
@@ -299,6 +304,8 @@ impl<'a> SmtEmitter<'a> {
             func,
             mut_ref_env: MutRefEnv::from_fn(func),
             consts,
+            definite_trap_consts,
+            may_trap_consts,
             const_sorts,
             target_unknown,
             obligations: Vec::new(),
@@ -1915,6 +1922,16 @@ impl<'a> SmtEmitter<'a> {
                 }
                 let mut l_ctx = ctx.clone();
                 let _ = self.walk_stmts(body, &mut l_ctx, false);
+            }
+            Expr::Ident(name, span)
+                if !ctx.ssa.contains_key(name)
+                    && !ctx.shadowed_names.contains(name)
+                    && self.may_trap_consts.contains(name) =>
+            {
+                self.record_skipped(ObligationKind::Overflow, span.line, span.col);
+                if self.definite_trap_consts.contains(name) {
+                    ctx.push_trap_guard("false".to_owned());
+                }
             }
             _ => {}
         }

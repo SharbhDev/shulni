@@ -5186,3 +5186,90 @@ pub fn ok_for_u8_end_255(a: [U64; 255], x: U8) -> U64 ! {} {
     );
     Ok(())
 }
+
+#[test]
+fn v2_live_module_const_initializer_trap_soundness() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let src = "\
+const BOOM_DIV: U64 = 1 / 0
+const ONE_U64: U64 = 1
+const BOOM_SHL: U64 = ONE_U64 << 64
+const A_200: U8 = 200
+const BOOM_ADD: U8 = A_200 + 100
+const BOOM_IDX: U64 = [0; 2][5]
+const SAFE_ARR: [U8; 2] = [1, 2]
+
+pub fn buggy_const_div_zero_body() -> U64 ! {} {
+    BOOM_DIV
+}
+
+pub fn buggy_const_shl_oob_ensures() -> U64 ! {} ensures (BOOM_SHL == 0) || true {
+    0
+}
+
+pub fn buggy_const_idx_oob_body() -> U64 ! {} {
+    BOOM_IDX
+}
+
+pub fn buggy_const_add_ovf_ensures() -> U8 ! {} ensures result == 1 {
+    let _x: U8 = BOOM_ADD
+    1
+}
+
+pub fn buggy_const_div_zero_in_requires() -> U64 ! {} requires (BOOM_DIV == 0) || true {
+    10 / 0
+}
+
+pub fn ok_shadowed_boom_const() -> U64 ! {} ensures result == 1 {
+    let BOOM_DIV: U64 = 1
+    BOOM_DIV
+}
+
+pub fn ok_safe_arr_const() -> U8 ! {} ensures result == 1 {
+    let _a: [U8; 2] = SAFE_ARR
+    1
+}
+";
+    let rep = verify_source("v2_const_traps.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+
+    for name in [
+        "buggy_const_div_zero_body",
+        "buggy_const_shl_oob_ensures",
+        "buggy_const_idx_oob_body",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected {name} Refuted in V2, got {f:#?}"
+        );
+    }
+
+    let add_f = rep
+        .find_fn("buggy_const_add_ovf_ensures")
+        .ok_or("missing buggy_const_add_ovf_ensures")?;
+    assert_eq!(add_f.verdict, VerifyVerdict::Unknown, "{add_f:#?}");
+
+    let vac_f = rep
+        .find_fn("buggy_const_div_zero_in_requires")
+        .ok_or("missing buggy_const_div_zero_in_requires")?;
+    assert_eq!(vac_f.verdict, VerifyVerdict::Unknown, "{vac_f:#?}");
+    assert!(vac_f.vacuous, "expected vacuous in V2, got {vac_f:#?}");
+
+    for name in ["ok_shadowed_boom_const", "ok_safe_arr_const"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected {name} Proved in V2, got {f:#?}"
+        );
+    }
+    Ok(())
+}

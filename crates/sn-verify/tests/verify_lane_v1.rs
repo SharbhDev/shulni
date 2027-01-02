@@ -2283,8 +2283,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.54");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.51");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.55");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.52");
 
     let src = "\
 @trusted_extern
@@ -7333,6 +7333,103 @@ pub fn ok_u8_rem_assign_i8(x: U8) -> U8 ! {} ensures result <= 1 {
         "ok_for_u8_end_255",
         "ok_u8_rem_assign_i8",
     ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected {name} Proved, got {f:#?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn v1_module_const_initializer_trap_soundness() -> Result<(), String> {
+    let src = "\
+const BOOM_DIV: U64 = 1 / 0
+const ONE_U64: U64 = 1
+const BOOM_SHL: U64 = ONE_U64 << 64
+const A_200: U8 = 200
+const BOOM_ADD: U8 = A_200 + 100
+const BOOM_IDX: U64 = [0; 2][5]
+const SAFE_ARR: [U8; 2] = [1, 2]
+
+pub fn buggy_const_div_zero_body() -> U64 ! {} {
+    BOOM_DIV
+}
+
+pub fn buggy_const_idx_oob_body() -> U64 ! {} {
+    BOOM_IDX
+}
+
+pub fn buggy_const_shl_oob_ensures() -> U64 ! {} ensures (BOOM_SHL == 0) || true {
+    0
+}
+
+pub fn buggy_const_add_ovf_ensures() -> U8 ! {} ensures result == 1 {
+    let _x: U8 = BOOM_ADD
+    1
+}
+
+pub fn buggy_const_div_zero_in_requires() -> U64 ! {} requires (BOOM_DIV == 0) || true {
+    10 / 0
+}
+
+pub fn ok_shadowed_boom_const() -> U64 ! {} ensures result == 1 {
+    let BOOM_DIV: U64 = 1
+    BOOM_DIV
+}
+
+pub fn ok_safe_arr_const() -> U8 ! {} ensures result == 1 {
+    let _a: [U8; 2] = SAFE_ARR
+    1
+}
+";
+    let rep = verify_source("v1_const_traps.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "buggy_const_div_zero_body",
+        "buggy_const_idx_oob_body",
+        "buggy_const_shl_oob_ensures",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected {name} Refuted, got {f:#?}"
+        );
+    }
+
+    let add_f = rep
+        .find_fn("buggy_const_add_ovf_ensures")
+        .ok_or("missing buggy_const_add_ovf_ensures")?;
+    assert_eq!(add_f.verdict, VerifyVerdict::Unknown, "{add_f:#?}");
+    let ens = add_f
+        .obligations
+        .iter()
+        .find(|o| o.kind == sn_verify::ObligationKind::Ensures)
+        .ok_or_else(|| format!("missing Ensures on buggy_const_add_ovf_ensures: {add_f:#?}"))?;
+    assert_eq!(
+        ens.status,
+        sn_verify::ObligationStatus::Unknown,
+        "{add_f:#?}"
+    );
+
+    let vac_f = rep
+        .find_fn("buggy_const_div_zero_in_requires")
+        .ok_or("missing buggy_const_div_zero_in_requires")?;
+    assert_eq!(vac_f.verdict, VerifyVerdict::Unknown, "{vac_f:#?}");
+    assert!(vac_f.vacuous, "expected vacuous, got {vac_f:#?}");
+    assert!(
+        vac_f
+            .obligations
+            .iter()
+            .any(|o| o.kind == sn_verify::ObligationKind::VacuousRequires),
+        "expected VacuousRequires, got {vac_f:#?}"
+    );
+
+    for name in ["ok_shadowed_boom_const", "ok_safe_arr_const"] {
         let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
         assert_eq!(
             f.verdict,
