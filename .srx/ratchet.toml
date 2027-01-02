@@ -18,10 +18,9 @@ locked = [
   "crates/sn-verify/Cargo.toml",
   "crates/sn-xtask/Cargo.toml",
   "tests/compiler/Cargo.toml",
-]
-unlocked = [
   "fuzz/Cargo.toml",
 ]
+unlocked = []
 
 [static_graph.runtime_default]
 transitive_crates = 163
