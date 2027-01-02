@@ -62,18 +62,6 @@ fn is_unsafe_control_or_bidi(c: char) -> bool {
     crate::is_control_or_invisible(c)
 }
 
-fn is_system_root_symlink(path: &Path) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = path;
-        false
-    }
-}
-
 fn has_unsafe_path_chars(path: &Path) -> bool {
     path.to_string_lossy()
         .chars()
@@ -116,7 +104,7 @@ fn is_executable_file(path: &Path) -> bool {
         for ancestor in parent.ancestors() {
             if ancestor.as_os_str().is_empty()
                 || ancestor.parent().is_none()
-                || is_system_root_symlink(ancestor)
+                || crate::is_system_root_symlink(ancestor)
             {
                 continue;
             }

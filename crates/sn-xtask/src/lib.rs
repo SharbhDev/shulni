@@ -706,10 +706,19 @@ pub(crate) fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<St
     String::from_utf8(buf).map_err(|e| format!("invalid UTF-8: {e}"))
 }
 
-fn is_system_root_symlink(path: &Path) -> bool {
+pub(crate) fn is_system_root_symlink(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
-        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+        let expected = match path.as_os_str().to_str() {
+            Some("/tmp") => "private/tmp",
+            Some("/var") => "private/var",
+            Some("/etc") => "private/etc",
+            _ => return false,
+        };
+        matches!(
+            fs::read_link(path).ok().and_then(|t| t.to_str().map(str::to_owned)),
+            Some(target) if target == expected || target == format!("/{expected}")
+        )
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -1625,5 +1634,21 @@ mod lib_hardening_tests {
             scrub_terminal_text("plain \x1b(Btext\x1b[0m", 256, false),
             "plain text"
         );
+    }
+
+    #[test]
+    fn is_system_root_symlink_verifies_targets_strictly() {
+        assert!(!is_system_root_symlink(Path::new("/private/tmp")));
+        assert!(!is_system_root_symlink(Path::new("tmp")));
+        #[cfg(target_os = "macos")]
+        {
+            let expected = matches!(
+                fs::read_link("/tmp")
+                    .ok()
+                    .and_then(|t| t.to_str().map(str::to_owned)),
+                Some(t) if t == "private/tmp" || t == "/private/tmp"
+            );
+            assert_eq!(is_system_root_symlink(Path::new("/tmp")), expected);
+        }
     }
 }

@@ -114,7 +114,16 @@ pub(crate) fn parse_strict_unsigned_usize(field: &str, raw: &str) -> Result<usiz
 fn is_system_root_symlink(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
-        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+        let expected = match path.as_os_str().to_str() {
+            Some("/tmp") => "private/tmp",
+            Some("/var") => "private/var",
+            Some("/etc") => "private/etc",
+            _ => return false,
+        };
+        matches!(
+            fs::read_link(path).ok().and_then(|t| t.to_str().map(str::to_owned)),
+            Some(target) if target == expected || target == format!("/{expected}")
+        )
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -138,13 +147,24 @@ pub(crate) fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
 }
 
 pub(crate) fn reject_symlink_dir(dir: &Path) -> Result<(), String> {
-    let meta = fs::symlink_metadata(dir)
-        .map_err(|e| format!("Failed inspecting '{}': {e}", dir.display()))?;
-    if is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
-        return Err(format!(
-            "Refusing to use symlink or non-directory '{}'.",
-            dir.display()
-        ));
+    if is_system_root_symlink(dir) {
+        let meta =
+            fs::metadata(dir).map_err(|e| format!("Failed inspecting '{}': {e}", dir.display()))?;
+        if !meta.file_type().is_dir() {
+            return Err(format!(
+                "Refusing to use symlink or non-directory '{}'.",
+                dir.display()
+            ));
+        }
+    } else {
+        let meta = fs::symlink_metadata(dir)
+            .map_err(|e| format!("Failed inspecting '{}': {e}", dir.display()))?;
+        if is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
+            return Err(format!(
+                "Refusing to use symlink or non-directory '{}'.",
+                dir.display()
+            ));
+        }
     }
     for ancestor in dir.ancestors().skip(1) {
         if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
