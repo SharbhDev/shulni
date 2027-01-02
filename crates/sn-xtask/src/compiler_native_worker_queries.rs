@@ -14,7 +14,7 @@ pub(crate) const WORKER_QUERIES_C_SRC: &str = concat!(
     "typedef struct {\n",
     "    int kind;\n",
     "    char name[S0_MAX_STEM];\n",
-    "    char detail[256];\n",
+    "    char detail[768];\n",
     "    char ret_base[S0_MAX_STEM];\n",
     "    char param_bases[8][S0_MAX_STEM];\n",
     "    char param_names[8][64];\n",

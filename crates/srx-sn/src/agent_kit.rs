@@ -953,13 +953,14 @@ struct SapParser<'a> {
     bytes: &'a [u8],
     pos: usize,
     nodes: usize,
+    max_nodes: usize,
 }
 
 impl<'a> SapParser<'a> {
     fn bump_node(&mut self) -> Result<(), String> {
         self.nodes = self.nodes.saturating_add(1);
-        if self.nodes > MAX_SAP_NODES {
-            return Err(format!("SAP node count exceeds {MAX_SAP_NODES} limit."));
+        if self.nodes > self.max_nodes {
+            return Err(format!("SAP node count exceeds {} limit.", self.max_nodes));
         }
         Ok(())
     }
@@ -1265,6 +1266,14 @@ pub fn sap_parse_object(
     raw_llm_output: &str,
     schema: &[SapFieldSpec],
 ) -> Result<BTreeMap<String, SapValue>, SapError> {
+    sap_parse_object_with_max_nodes(raw_llm_output, schema, MAX_SAP_NODES)
+}
+
+fn sap_parse_object_with_max_nodes(
+    raw_llm_output: &str,
+    schema: &[SapFieldSpec],
+    max_nodes: usize,
+) -> Result<BTreeMap<String, SapValue>, SapError> {
     if raw_llm_output.len() > MAX_SAP_INPUT_BYTES {
         return Err(SapError::Syntax(format!(
             "SAP input exceeds {MAX_SAP_INPUT_BYTES} byte limit."
@@ -1275,6 +1284,7 @@ pub fn sap_parse_object(
         bytes: slice.as_bytes(),
         pos: 0,
         nodes: 0,
+        max_nodes,
     };
     let parsed = parser.parse_obj(0).map_err(SapError::Syntax)?;
     let RawSap::Obj(map) = parsed else {
@@ -1562,18 +1572,23 @@ mod tests {
             Err(SapError::Syntax(_))
         ));
 
+        #[cfg(miri)]
+        let node_limit = 16usize;
+        #[cfg(not(miri))]
+        let node_limit = MAX_SAP_NODES;
         let mut many_items = String::from("{\"author\":\"ok\",\"escaped\":\"ok\",\"items\":[");
-        for i in 0..=MAX_SAP_NODES {
+        for i in 0..=node_limit {
             if i > 0 {
                 many_items.push(',');
             }
             many_items.push('0');
         }
         many_items.push_str("]}");
-        assert!(matches!(
-            sap_parse_object(&many_items, &schema),
-            Err(SapError::Syntax(_))
-        ));
+        #[cfg(miri)]
+        let many_res = sap_parse_object_with_max_nodes(&many_items, &schema, node_limit);
+        #[cfg(not(miri))]
+        let many_res = sap_parse_object(&many_items, &schema);
+        assert!(matches!(many_res, Err(SapError::Syntax(_))));
         Ok(())
     }
 
