@@ -269,11 +269,11 @@ pub(crate) const FIX_AND_FMT_C_SRC: &str = concat!(
     "        return 1;\n",
     "    }\n",
     "    {\n",
-    "        size_t fcap = len * 2u + 256u;\n",
-    "        char *fbuf = (char *)calloc(1u, fcap);\n",
+    "        char *fbuf = NULL;\n",
+    "        size_t flen = 0u;\n",
     "        int changed = 0;\n",
-    "        if (!fbuf) return -1;\n",
-    "        if (!s0_w_format_text(src, len, fbuf, fcap, &changed)) { free(fbuf); return -1; }\n",
+    "        if (!s0_w_format_text_alloc(src, len, &fbuf, &flen, &changed)) { free(fbuf); return -1; }\n",
+    "        (void)flen;\n",
     "        if (changed) {\n",
     "            s0_fx_push_repair(rs, &cnt, \"FMT_DRIFT\", \"mechanical\", \"run_fmt\",\n",
     "                \"Run srx-sn fmt to restore canonical formatting.\",\n",
@@ -342,7 +342,7 @@ pub(crate) const FIX_AND_FMT_C_SRC: &str = concat!(
     "    if (n_paths == 0) { fputs(\"error: fmt requires at least one .sn path\\n\", stderr); return 3; }\n",
     "    for (i = 2; i < argc; ++i) {\n",
     "        char *src = NULL, *fbuf = NULL;\n",
-    "        size_t len = 0u, fcap = 0u;\n",
+    "        size_t len = 0u, flen = 0u;\n",
     "        int changed = 0, wrc = 0;\n",
     "        if (strcmp(argv[i], \"--check\") == 0) continue;\n",
     "        if (s0_fx_read_file(argv[i], &src, &len) != 0) {\n",
@@ -354,9 +354,9 @@ pub(crate) const FIX_AND_FMT_C_SRC: &str = concat!(
     "            fprintf(stderr, \"%s:1:1: [PARSE_ERR] Parse failed.\\n\", safe_tok);\n",
     "            free(src); return 1;\n",
     "        }\n",
-    "        fcap = len * 2u + 256u;\n",
-    "        fbuf = (char *)calloc(1u, fcap);\n",
-    "        if (!fbuf || !s0_w_format_text(src, len, fbuf, fcap, &changed)) {\n",
+    "        if (!s0_w_format_text_alloc(src, len, &fbuf, &flen, &changed)) {\n",
+    "            s0_fx_sanitize_err_token(argv[i], safe_tok, sizeof(safe_tok));\n",
+    "            fprintf(stderr, \"error: failed formatting '%s'\\n\", safe_tok);\n",
     "            free(src); free(fbuf); return 3;\n",
     "        }\n",
     "        if (check_only) {\n",
@@ -371,7 +371,7 @@ pub(crate) const FIX_AND_FMT_C_SRC: &str = concat!(
     "                fprintf(stderr, \"error: failed writing '%s'\\n\", safe_tok);\n",
     "                free(src); free(fbuf); return 3;\n",
     "            }\n",
-    "            wrc = s0_write_file(argv[i], (const uint8_t *)fbuf, strlen(fbuf));\n",
+    "            wrc = s0_write_file(argv[i], (const uint8_t *)fbuf, flen);\n",
     "            if (wrc != 0) {\n",
     "                s0_fx_sanitize_err_token(argv[i], safe_tok, sizeof(safe_tok));\n",
     "                fprintf(stderr, \"error: failed writing '%s'\\n\", safe_tok);\n",
@@ -662,6 +662,84 @@ pub(crate) fn smoke_test_native_fix(bin_path: &Path) -> Result<(), String> {
                 "fmt dirty flag unexpected ({:?}): {bad_err:?}",
                 bad_flag.status.code()
             ));
+        }
+        // #417: deeply nested indentation must expand dynamically without dropping trailing source.
+        let nested_src = format!(
+            "pub fn nested() -> U32 ! {{}} {{{} 1{} }}\npub fn tail() -> U32 ! {{}} {{ 5 }}\n",
+            " if true {".repeat(8),
+            " } else { 0 }".repeat(8)
+        );
+        let n_fmt = tmp.join("nested_fmt.sn");
+        let n_fix = tmp.join("nested_fix.sn");
+        crate::write_atomic_nofollow(&n_fmt, nested_src.as_bytes())?;
+        crate::write_atomic_nofollow(&n_fix, nested_src.as_bytes())?;
+        let n_fmt_s = n_fmt.to_string_lossy().into_owned();
+        let n_fix_s = n_fix.to_string_lossy().into_owned();
+        for (cmd_args, path, label) in [
+            (vec!["fmt", &n_fmt_s], &n_fmt, "fmt"),
+            (vec!["fix", "--json", &n_fix_s], &n_fix, "fix"),
+        ] {
+            let p_s = path.to_string_lossy().into_owned();
+            let pre = Command::new(bin_path)
+                .args(["check", &p_s])
+                .output()
+                .map_err(|e| format!("Failed spawning pre-check {label}: {e}"))?;
+            if pre.status.code() != Some(0) {
+                return Err(format!("nested pre-check {label} exited {:?}", pre.status.code()));
+            }
+            let run = Command::new(bin_path)
+                .args(&cmd_args)
+                .output()
+                .map_err(|e| format!("Failed spawning nested {label}: {e}"))?;
+            if run.status.code() != Some(0) {
+                return Err(format!("nested {label} exited {:?}", run.status.code()));
+            }
+            let body = fs::read_to_string(path).map_err(|e| e.to_string())?;
+            if !body.contains("pub fn tail") {
+                return Err(format!("nested {label} dropped tail:\n{body}"));
+            }
+            let post = Command::new(bin_path)
+                .args(["check", &p_s])
+                .output()
+                .map_err(|e| format!("Failed spawning post-check {label}: {e}"))?;
+            if post.status.code() != Some(0) {
+                return Err(format!("nested post-check {label} exited {:?}:\n{body}", post.status.code()));
+            }
+            let idem = Command::new(bin_path)
+                .args(["fmt", "--check", &p_s])
+                .output()
+                .map_err(|e| format!("Failed spawning fmt --check {label}: {e}"))?;
+            if idem.status.code() != Some(0) {
+                return Err(format!("nested fmt --check {label} exited {:?}:\n{body}", idem.status.code()));
+            }
+        }
+        // #418: closing/opening braces inside line comments must stay untouched.
+        let cmt_src = "pub fn one() -> U32 ! {} {\n    // closing } is just a comment\n    1\n}\npub fn two() -> U32 ! {} { // open }\n    2\n}\n";
+        let cmt = tmp.join("comment_brace.sn");
+        crate::write_atomic_nofollow(&cmt, cmt_src.as_bytes())?;
+        let cmt_s = cmt.to_string_lossy().into_owned();
+        for args in [
+            vec!["check", &cmt_s],
+            vec!["fmt", &cmt_s],
+            vec!["check", &cmt_s],
+            vec!["fmt", "--check", &cmt_s],
+        ] {
+            let out = Command::new(bin_path)
+                .args(&args)
+                .output()
+                .map_err(|e| format!("Failed spawning {args:?}: {e}"))?;
+            if out.status.code() != Some(0) {
+                return Err(format!(
+                    "comment brace {args:?} exited {:?}",
+                    out.status.code()
+                ));
+            }
+        }
+        let cmt_after = fs::read_to_string(&cmt).map_err(|e| e.to_string())?;
+        if !cmt_after.contains("// closing } is just a comment\n")
+            || !cmt_after.contains("// open }\n")
+        {
+            return Err(format!("comment brace altered comment:\n{cmt_after}"));
         }
         #[cfg(unix)]
         {
