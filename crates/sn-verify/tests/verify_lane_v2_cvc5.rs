@@ -5372,3 +5372,72 @@ pub fn ok_const_bitnot_i8() -> I8 ! {} ensures result == -2 {
     }
     Ok(())
 }
+
+#[test]
+fn v2_live_neg_literal_wrap_and_for_var_soundness() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let src = "\
+pub fn buggy_neg_bitnot_div_zero() -> I64 ! {} {
+    if (-(~0)) < 0 {
+        return 0
+    }
+    10 / 0
+}
+
+pub fn buggy_for_neg_i64_min() -> I64 ! {} ensures result == 0 {
+    for i in (-9223372036854775808)..(-9223372036854775807) {
+        if (-i) < 0 {
+            return 0
+        }
+    }
+    1
+}
+
+pub fn safe_neg_bitnot_eq_one() -> Bool ! {} ensures result {
+    (-( ~0 )) == 1
+}
+";
+    let strict_cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver.clone()),
+        strict_no_trap: true,
+        ..VerifyConfig::default()
+    };
+    let rep = verify_source("v2_neg_lit.sn", src, &strict_cfg).map_err(|d| format!("{d:?}"))?;
+    for name in ["buggy_neg_bitnot_div_zero", "buggy_for_neg_i64_min"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected {name} NOT Proved in V2 (strict_no_trap=true), got {f:#?}"
+        );
+    }
+    let ok = rep
+        .find_fn("safe_neg_bitnot_eq_one")
+        .ok_or("missing safe_neg_bitnot_eq_one")?;
+    assert_eq!(
+        ok.verdict,
+        VerifyVerdict::Proved,
+        "expected safe_neg_bitnot_eq_one Proved in V2, got {ok:#?}"
+    );
+
+    let non_strict_cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        strict_no_trap: false,
+        ..VerifyConfig::default()
+    };
+    let rep2 =
+        verify_source("v2_neg_lit_ns.sn", src, &non_strict_cfg).map_err(|d| format!("{d:?}"))?;
+    let f2 = rep2
+        .find_fn("buggy_for_neg_i64_min")
+        .ok_or("missing buggy_for_neg_i64_min")?;
+    assert_ne!(
+        f2.verdict,
+        VerifyVerdict::Proved,
+        "expected buggy_for_neg_i64_min NOT Proved in V2 (strict_no_trap=false), got {f2:#?}"
+    );
+    Ok(())
+}

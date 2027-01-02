@@ -2,7 +2,7 @@
 
 use crate::domain::{
     IntBuiltin, arith_int_ty, int_builtin_ret_ty, int_ty_bounds, is_int_ir_ty, is_int_literal_expr,
-    is_signed_int_ir_ty, parse_int_builtin,
+    is_signed_int_ir_ty, is_syntax_int_literal_expr, parse_int_builtin,
 };
 use crate::emitted::{bit_not_ty, bit_ty};
 use crate::scrub::scrub_secret_text;
@@ -577,7 +577,7 @@ impl<'a> Interp<'a> {
                 expr: inner,
                 ..
             } => {
-                if !is_int_literal_expr(inner)
+                if !is_syntax_int_literal_expr(inner)
                     && let Some(t) = resolve_expr_ty(
                         &self.var_tys,
                         &self.env,
@@ -824,7 +824,7 @@ impl<'a> Interp<'a> {
                 match op {
                     UnOp::Not => Ok(Val::Bool(v == 0)),
                     UnOp::Neg => {
-                        if !is_int_literal_expr(inner)
+                        if !is_syntax_int_literal_expr(inner)
                             && let Some(ty) = resolve_expr_ty(
                                 &self.var_tys,
                                 &self.env,
@@ -1587,7 +1587,7 @@ fn resolve_expr_ty(
             expr: inner,
             ..
         } => {
-            if !is_int_literal_expr(inner)
+            if !is_syntax_int_literal_expr(inner)
                 && let Some(t) = resolve_expr_ty(var_tys, env, module, arm_tys, inner)
                 && is_signed_int_ir_ty(&t)
             {

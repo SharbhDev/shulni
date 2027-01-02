@@ -2,8 +2,8 @@
 
 use crate::domain::{
     IntBuiltin, Interval, LinearForm, RelEnv, arith_int_ty, expr_to_path, int_builtin_ret_ty,
-    is_int_ir_ty, is_int_literal_expr, is_signed_int_ir_ty, parse_int_builtin, wrap_interval_64,
-    wrap_interval_to_ty,
+    is_int_ir_ty, is_int_literal_expr, is_signed_int_ir_ty, is_syntax_int_literal_expr,
+    parse_int_builtin, wrap_interval_64, wrap_interval_to_ty,
 };
 use crate::emitted::{bit_not_ty, bit_ty};
 use crate::falsify;
@@ -2569,7 +2569,7 @@ impl<'a> Analyzer<'a> {
                 let inner_ty = self.infer_expr_ty_in(var_tys, active_locals, inner);
                 if matches!(inner_ty, Some(IrTy::F32 | IrTy::F64)) {
                     inner_ty
-                } else if !is_int_literal_expr(inner)
+                } else if !is_syntax_int_literal_expr(inner)
                     && let Some(ref t) = inner_ty
                     && is_signed_int_ir_ty(t)
                 {
@@ -3270,7 +3270,7 @@ fn const_c11_raw_ty(
             expr: inner,
             ..
         } => {
-            if !is_int_literal_expr(inner)
+            if !is_syntax_int_literal_expr(inner)
                 && let Some(t) = const_c11_raw_ty(inner, known, shadowed_builtins, depth + 1)
                 && is_signed_int_ir_ty(&t)
             {
@@ -3391,7 +3391,7 @@ fn eval_const_typed(
                 };
             match op {
                 srx_sn::frontend::UnOp::Neg => {
-                    if !is_int_literal_expr(inner) && is_signed_int_ir_ty(&ty) {
+                    if !is_syntax_int_literal_expr(inner) && is_signed_int_ir_ty(&ty) {
                         let Some((lo, hi)) = crate::domain::int_ty_bounds(&ty) else {
                             return ConstEval::Unknown;
                         };

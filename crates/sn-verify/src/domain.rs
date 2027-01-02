@@ -373,16 +373,16 @@ pub(crate) fn mark_for_vars(module: &ModuleIr) -> ModuleIr {
     module
 }
 
-pub(crate) fn is_int_literal_expr(e: &Expr) -> bool {
+fn literal_expr_with(e: &Expr, allow_for_var: bool) -> bool {
     match e {
         Expr::Int(..) => true,
         // A `for` variable with literal bounds (`srx_sn::mark_literal_for_vars`).
-        Expr::Ident(name, _) => name.ends_with(srx_sn::LITERAL_MARK),
+        Expr::Ident(name, _) => allow_for_var && name.ends_with(srx_sn::LITERAL_MARK),
         Expr::Unary {
             op: UnOp::Neg | UnOp::BitNot,
             expr,
             ..
-        } => is_int_literal_expr(expr),
+        } => literal_expr_with(expr, allow_for_var),
         Expr::Bin { op, lhs, rhs, .. } => {
             matches!(
                 op,
@@ -396,23 +396,35 @@ pub(crate) fn is_int_literal_expr(e: &Expr) -> bool {
                     | BinOp::BitXor
                     | BinOp::Shl
                     | BinOp::Shr
-            ) && is_int_literal_expr(lhs)
-                && is_int_literal_expr(rhs)
+            ) && literal_expr_with(lhs, allow_for_var)
+                && literal_expr_with(rhs, allow_for_var)
         }
         Expr::If {
             then_body,
             else_body,
             ..
         } => {
-            let tail_lit =
-                |b: &[Stmt]| matches!(b.last(), Some(Stmt::Expr(t)) if is_int_literal_expr(t));
+            let tail_lit = |b: &[Stmt]| matches!(b.last(), Some(Stmt::Expr(t)) if literal_expr_with(t, allow_for_var));
             tail_lit(then_body) && tail_lit(else_body)
         }
         Expr::Match { arms, .. } => {
-            !arms.is_empty() && arms.iter().all(|a| is_int_literal_expr(&a.expr))
+            !arms.is_empty()
+                && arms
+                    .iter()
+                    .all(|a| literal_expr_with(&a.expr, allow_for_var))
         }
         _ => false,
     }
+}
+
+pub(crate) fn is_int_literal_expr(e: &Expr) -> bool {
+    literal_expr_with(e, true)
+}
+
+/// Syntax-only literal check matching `srx_sn::backend_common::is_int_literal_expr`
+/// (excludes `LITERAL_MARK`-suffixed `for` loop variables).
+pub(crate) fn is_syntax_int_literal_expr(e: &Expr) -> bool {
+    literal_expr_with(e, false)
 }
 
 pub(crate) fn arith_int_ty(lhs: &IrTy, lhs_lit: bool, rhs: &IrTy, rhs_lit: bool) -> IrTy {
@@ -1037,18 +1049,16 @@ impl RelEnv {
                 let (out, op_traps) = match op {
                     UnOp::Neg => {
                         let neg_iv = iv.iv_neg();
-                        let inner_signed_ty = (!is_int_literal_expr(inner))
+                        let inner_signed_ty = (!is_syntax_int_literal_expr(inner))
                             .then(|| self.expr_int_ty(inner, consts))
                             .flatten()
                             .filter(is_signed_int_ir_ty);
-                        if is_int_literal_expr(inner) {
-                            (neg_iv, false)
-                        } else if let Some(t) = inner_signed_ty
+                        if let Some(t) = inner_signed_ty
                             && let Some(ty_iv) = Interval::from_ir_ty(&t)
                         {
                             clip_trapping_interval(neg_iv, ty_iv)
                         } else {
-                            // Unsigned unary negation wraps to `I64` in C11 (`srx_sn_wrap_sub_u64`).
+                            // Literal and unsigned unary negation wrap to `I64` in C11 (`srx_sn_wrap_sub_u64`).
                             (wrap_interval_64(neg_iv, true).0, false)
                         }
                     }
@@ -1485,7 +1495,7 @@ impl RelEnv {
                 expr: inner,
                 ..
             } => {
-                if !is_int_literal_expr(inner)
+                if !is_syntax_int_literal_expr(inner)
                     && let Some(t) = self.expr_int_ty(inner, consts)
                     && is_signed_int_ir_ty(&t)
                 {
@@ -1751,11 +1761,19 @@ impl RelEnv {
             self.expr_signedness(rhs, consts),
         );
         if cmp_signed != Some(false)
-            && (li.hi > i128::from(i64::MAX) || ri.hi > i128::from(i64::MAX))
+            && (li.lo < i128::from(i64::MIN)
+                || li.hi > i128::from(i64::MAX)
+                || ri.lo < i128::from(i64::MIN)
+                || ri.hi > i128::from(i64::MAX))
         {
             return;
         }
-        if cmp_signed == Some(false) && (li.lo < 0 || ri.lo < 0) {
+        if cmp_signed == Some(false)
+            && (li.lo < 0
+                || li.hi > i128::from(u64::MAX)
+                || ri.lo < 0
+                || ri.hi > i128::from(u64::MAX))
+        {
             return;
         }
 
@@ -2142,7 +2160,7 @@ impl RelEnv {
                 if self.expr_may_trap_inner(inner, consts, allow_checked_index) {
                     return true;
                 }
-                if *op == UnOp::Neg && !is_int_literal_expr(inner) {
+                if *op == UnOp::Neg && !is_syntax_int_literal_expr(inner) {
                     let Some(ty) = self.expr_int_ty(inner, consts) else {
                         return true;
                     };
@@ -2536,5 +2554,57 @@ mod soundness_tests {
         );
         assert_eq!(form, None);
         assert!(!traps);
+    }
+
+    #[test]
+    fn eval_interval_checked_literal_neg_wraps_to_i64() {
+        let env = RelEnv::default();
+        let sp = Span::single(1, 1);
+        let neg_bitnot_zero = Expr::Unary {
+            op: UnOp::Neg,
+            expr: Box::new(Expr::Unary {
+                op: UnOp::BitNot,
+                expr: Box::new(Expr::Int(0, sp)),
+                span: sp,
+            }),
+            span: sp,
+        };
+        let (iv, _, traps) = env.eval_interval_checked(&neg_bitnot_zero, &BTreeMap::new());
+        assert_eq!(iv, Interval::singleton(1));
+        assert!(!traps);
+
+        let neg_neg_i64_min = Expr::Unary {
+            op: UnOp::Neg,
+            expr: Box::new(Expr::Unary {
+                op: UnOp::Neg,
+                expr: Box::new(Expr::Int(i64::MIN as u64, sp)),
+                span: sp,
+            }),
+            span: sp,
+        };
+        let (iv2, _, traps2) = env.eval_interval_checked(&neg_neg_i64_min, &BTreeMap::new());
+        assert_eq!(iv2, Interval::singleton(i128::from(i64::MIN)));
+        assert!(!traps2);
+    }
+
+    #[test]
+    fn syntax_int_literal_excludes_marked_for_var_and_traps_on_neg_min() {
+        let sp = Span::single(1, 1);
+        let marked = format!("i{}", srx_sn::LITERAL_MARK);
+        let ident = Expr::Ident(marked.clone(), sp);
+        assert!(is_int_literal_expr(&ident));
+        assert!(!is_syntax_int_literal_expr(&ident));
+
+        let mut env = RelEnv::default();
+        let i64_iv = Interval::new(i128::from(i64::MIN), i128::from(i64::MAX));
+        env.set_ty_bound(&marked, i64_iv);
+        env.set_var(&marked, Interval::singleton(i128::from(i64::MIN)), None);
+        let neg_i = Expr::Unary {
+            op: UnOp::Neg,
+            expr: Box::new(ident),
+            span: sp,
+        };
+        let (_, _, traps) = env.eval_interval_checked(&neg_i, &BTreeMap::new());
+        assert!(traps);
     }
 }

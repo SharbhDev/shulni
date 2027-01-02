@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const BATCH_SIZE: usize = 500;
-const CASE_KIND_COUNT: usize = 182;
+const CASE_KIND_COUNT: usize = 185;
 
 const PRELUDE_FN_COUNT: usize = 31;
 const PRELUDE: &str = "\
@@ -578,6 +578,9 @@ enum CaseKind {
     BuggyBitNotShlI8DivOvf,
     BuggyBitNotShlU8DivEnsures,
     BuggyConstArrEnsures,
+    BuggyNegBitNotDivZero,
+    BuggyForNegI64MinEnsures,
+    BuggyForNegAddZeroMinEnsures,
 }
 
 impl CaseKind {
@@ -748,6 +751,9 @@ impl CaseKind {
                 | Self::BuggyBitNotShlI8DivOvf
                 | Self::BuggyBitNotShlU8DivEnsures
                 | Self::BuggyConstArrEnsures
+                | Self::BuggyNegBitNotDivZero
+                | Self::BuggyForNegI64MinEnsures
+                | Self::BuggyForNegAddZeroMinEnsures
                 | Self::BuggyEnsuresOverflowAdd
                 | Self::BuggyEnsuresMultiClauseOverflowLeak
         )
@@ -1527,7 +1533,7 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 CaseKind::BuggyV2BitwiseVacuousRequiresDiv,
             ),
         },
-        _ => match (idx / 16) % 62 {
+        _ => match (idx / 16) % 65 {
             0 => (
                 format!(
                     "pub fn {fn_name}(i: U32) -> U64 ! {{}} requires i <= {arr_len} {{\n    let a: [U64; {arr_len}] = [0; {arr_len}]\n    a[i]\n}}\n"
@@ -1892,11 +1898,29 @@ fn generate_case(idx: usize) -> (String, String, CaseKind) {
                 ),
                 CaseKind::BuggyBitNotShlU8DivEnsures,
             ),
-            _ => (
+            61 => (
                 format!(
                     "pub fn {fn_name}() -> U8 ! {{}} ensures (CONST_BOOM_ARR[0] == 0) || true {{\n    0\n}}\n"
                 ),
                 CaseKind::BuggyConstArrEnsures,
+            ),
+            62 => (
+                format!(
+                    "pub fn {fn_name}() -> I64 ! {{}} {{\n    if (-(~0)) < 0 {{\n        return 0\n    }}\n    10 / 0\n}}\n"
+                ),
+                CaseKind::BuggyNegBitNotDivZero,
+            ),
+            63 => (
+                format!(
+                    "pub fn {fn_name}() -> I64 ! {{}} ensures result == 0 {{\n    for i in (-9223372036854775808)..(-9223372036854775807) {{\n        if (-i) < 0 {{\n            return 0\n        }}\n    }}\n    1\n}}\n"
+                ),
+                CaseKind::BuggyForNegI64MinEnsures,
+            ),
+            _ => (
+                format!(
+                    "pub fn {fn_name}() -> I64 ! {{}} ensures result == 0 {{\n    for i in (-9223372036854775808)..(-9223372036854775807) {{\n        if (-(i + 0)) < 0 {{\n            return 0\n        }}\n    }}\n    1\n}}\n"
+                ),
+                CaseKind::BuggyForNegAddZeroMinEnsures,
             ),
         },
     };
@@ -2390,7 +2414,7 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
     }
 
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    debug_assert_eq!(CASE_KIND_COUNT, 182);
+    debug_assert_eq!(CASE_KIND_COUNT, 185);
     Ok(SoundnessReport {
         total_programs: config.count,
         proved_programs: total_proved,

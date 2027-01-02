@@ -1499,3 +1499,31 @@ pub fn const_arr_ens() -> U8 ! {} ensures (BOOM_ARR[0] == 0) || true {
     );
     Ok(())
 }
+
+#[test]
+fn v2_smt2_for_var_neg_i64_min_emits_distinct_guard() -> Result<(), String> {
+    let src = "\
+pub fn for_neg_i64_min() -> I64 ! {} ensures result == 0 {
+    for i in (-9223372036854775808)..(-9223372036854775807) {
+        if (-i) < 0 {
+            return 0
+        }
+    }
+    1
+}
+";
+    let report = emit_source_smt2("for_neg_min.sn", src, TargetProfile::default(), false)
+        .map_err(|d| format!("check failed: {d:?}"))?;
+    let obl = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "for_neg_i64_min" && o.kind == ObligationKind::Ensures)
+        .ok_or("missing for_neg_i64_min Ensures")?;
+    assert_valid_smt2(&obl.script);
+    assert!(
+        obl.script.contains("(distinct") && obl.script.contains("(_ bv9223372036854775808 64)"),
+        "for-var unary negation must emit signed MIN trap guard:\n{}",
+        obl.script
+    );
+    Ok(())
+}

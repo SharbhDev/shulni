@@ -2283,8 +2283,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.56");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.53");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.57");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.54");
 
     let src = "\
 @trusted_extern
@@ -7518,6 +7518,102 @@ pub fn ok_const_bitnot_i8() -> I8 ! {} ensures result == -2 {
             f.verdict,
             VerifyVerdict::Proved,
             "expected {name} Proved, got {f:#?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn v1_neg_bitnot_wraps_to_one_and_does_not_prune_div_zero() -> Result<(), String> {
+    let src = "\
+pub fn buggy_neg_bitnot_div_zero() -> I64 ! {} {
+    if (-(~0)) < 0 {
+        return 0
+    }
+    10 / 0
+}
+";
+    for strict_no_trap in [false, true] {
+        let cfg = VerifyConfig {
+            strict_no_trap,
+            ..VerifyConfig::default()
+        };
+        let rep = verify_source("neg_bitnot_div.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+        let f = rep
+            .find_fn("buggy_neg_bitnot_div_zero")
+            .ok_or("missing buggy_neg_bitnot_div_zero")?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected NOT Proved (strict_no_trap={strict_no_trap}), got {f:#?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn v1_neg_bitnot_ensures_false_not_proved_and_true_proved() -> Result<(), String> {
+    let src = "\
+pub fn buggy_neg_bitnot_lt_zero() -> Bool ! {} ensures result {
+    if (-(~0)) < 0 {
+        return true
+    }
+    false
+}
+
+pub fn safe_neg_bitnot_eq_one() -> I64 ! {} ensures result == 1 {
+    -(~0)
+}
+";
+    let cfg = VerifyConfig {
+        strict_no_trap: true,
+        ..VerifyConfig::default()
+    };
+    let rep = verify_source("neg_bitnot_ens.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+    let bad = rep
+        .find_fn("buggy_neg_bitnot_lt_zero")
+        .ok_or("missing buggy_neg_bitnot_lt_zero")?;
+    assert_ne!(
+        bad.verdict,
+        VerifyVerdict::Proved,
+        "expected buggy_neg_bitnot_lt_zero NOT Proved, got {bad:#?}"
+    );
+    let ok = rep
+        .find_fn("safe_neg_bitnot_eq_one")
+        .ok_or("missing safe_neg_bitnot_eq_one")?;
+    assert_eq!(
+        ok.verdict,
+        VerifyVerdict::Proved,
+        "expected safe_neg_bitnot_eq_one Proved, got {ok:#?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn v1_for_var_neg_i64_min_traps_and_not_proved() -> Result<(), String> {
+    let src = "\
+pub fn buggy_for_neg_i64_min() -> I64 ! {} ensures result == 0 {
+    for i in (-9223372036854775808)..(-9223372036854775807) {
+        if (-i) < 0 {
+            return 0
+        }
+    }
+    1
+}
+";
+    for strict_no_trap in [false, true] {
+        let cfg = VerifyConfig {
+            strict_no_trap,
+            ..VerifyConfig::default()
+        };
+        let rep = verify_source("for_neg_min.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+        let f = rep
+            .find_fn("buggy_for_neg_i64_min")
+            .ok_or("missing buggy_for_neg_i64_min")?;
+        assert_ne!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected NOT Proved (strict_no_trap={strict_no_trap}), got {f:#?}"
         );
     }
     Ok(())

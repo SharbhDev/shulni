@@ -12,7 +12,7 @@ use crate::analyzer::{
 };
 use crate::domain::{
     IntBuiltin, arith_int_ty, expr_to_path, int_builtin_ret_ty, is_int_ir_ty, is_int_literal_expr,
-    is_signed_int_ir_ty, parse_int_builtin,
+    is_signed_int_ir_ty, is_syntax_int_literal_expr, parse_int_builtin,
 };
 use crate::emitted::{bit_not_ty, bit_ty};
 use crate::json_escape;
@@ -592,7 +592,7 @@ impl<'a> SmtEmitter<'a> {
                 let inner_ty = self.resolve_expr_ty(ctx, inner);
                 if matches!(inner_ty, Some(IrTy::F32 | IrTy::F64)) {
                     inner_ty
-                } else if !is_int_literal_expr(inner)
+                } else if !is_syntax_int_literal_expr(inner)
                     && let Some(ref t) = inner_ty
                     && is_signed_int_ir_ty(t)
                 {
@@ -802,7 +802,7 @@ impl<'a> SmtEmitter<'a> {
                 expr: inner,
                 ..
             } => {
-                if !is_int_literal_expr(inner)
+                if !is_syntax_int_literal_expr(inner)
                     && let Some(SmtSort::Bv { bits, signed: true }) =
                         self.infer_expr_sort(ctx, inner)
                 {
@@ -1107,7 +1107,7 @@ impl<'a> SmtEmitter<'a> {
                                 is_lit: Some(neg_v),
                             });
                         }
-                        if !is_int_literal_expr(inner)
+                        if !is_syntax_int_literal_expr(inner)
                             && matches!(t.sort, SmtSort::Bv { signed: true, .. })
                         {
                             if t.is_lit.is_none()
