@@ -51,7 +51,7 @@
 .carousel-media--contain img { object-fit: contain; padding: 12px; }
 .carousel-media img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .carousel-badge { position: absolute; top: 8px; right: 8px; padding: 2px 6px; border-radius: 4px; background: var(--sn-bg); border: 1px solid var(--sn-border); font-family: var(--sn-font-mono); font-size: 0.7rem; color: var(--sn-muted); }
-.gallery-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--sn-border); font-size: 0.8125rem; color: var(--sn-ink); }
+.gallery-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; font-size: 0.8125rem; color: var(--sn-ink); }
 .carousel-actions { display: inline-flex; gap: 4px; }
 .carousel-btn { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 4px; border: 1px solid var(--sn-border); background: var(--sn-band); color: var(--sn-ink); font-family: var(--sn-font-mono); font-size: 0.72rem; }
 .carousel-dots { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--sn-border); background: var(--sn-bg); }
