@@ -19,10 +19,10 @@ use crate::core::protocol::{
     GAME_ID_LIFT, GAME_ID_LODE, GAME_ID_MAZE, GAME_ID_METEOR, GAME_ID_METRO, GAME_ID_MISSILE,
     GAME_ID_PINBALL, GAME_ID_PIPE, GAME_ID_POOL, GAME_ID_RAID, GAME_ID_RALLY, GAME_ID_ROLL,
     GAME_ID_ROVER, GAME_ID_SERVE, GAME_ID_SLICE, GAME_ID_SLIDE, GAME_ID_STACK, GAME_ID_STAR,
-    GAME_ID_TANK, GAME_ID_TOWER, GAME_ID_VAULT, GAME_ID_VIAL, GAME_ID_VIPER, GAME_ID_VORTEX,
-    HEADER_SIZE, InputState, MAX_AUDIO_EVENTS, MESH_COUNT, MeshId, OPT_CVD_SAFE, OPT_HIGH_CONTRAST,
-    OPT_REDUCED_MOTION, OPT_RESTART, RC_INVALID_GAME, RC_OK, RC_OVERFLOW, push_f32, push_mat4,
-    push_u32,
+    GAME_ID_SWEEP, GAME_ID_TANK, GAME_ID_TOWER, GAME_ID_VAULT, GAME_ID_VIAL, GAME_ID_VIPER,
+    GAME_ID_VORTEX, HEADER_SIZE, InputState, MAX_AUDIO_EVENTS, MESH_COUNT, MeshId, OPT_CVD_SAFE,
+    OPT_HIGH_CONTRAST, OPT_REDUCED_MOTION, OPT_RESTART, RC_INVALID_GAME, RC_OK, RC_OVERFLOW,
+    push_f32, push_mat4, push_u32,
 };
 
 const ALL_INIT_OPT_FLAGS: u32 = OPT_CVD_SAFE | OPT_HIGH_CONTRAST | OPT_REDUCED_MOTION;
@@ -63,6 +63,7 @@ use crate::core::slice::SliceGame;
 use crate::core::slide::SlideGame;
 use crate::core::stack::StackGame;
 use crate::core::star::StarGame;
+use crate::core::sweep::SweepGame;
 use crate::core::tank::TankGame;
 use crate::core::tower::TowerGame;
 use crate::core::vial::VialGame;
@@ -122,6 +123,7 @@ enum ActiveGame<W: WorldPack> {
     Serve(Box<ServeGame<W>>),
     Rally(Box<RallyGame<W>>),
     Pipe(Box<PipeGame<W>>),
+    Sweep(Box<SweepGame<W>>),
 }
 
 macro_rules! dispatch_game {
@@ -175,6 +177,7 @@ macro_rules! dispatch_game {
             Self::Serve($g) => $body,
             Self::Rally($g) => $body,
             Self::Pipe($g) => $body,
+            Self::Sweep($g) => $body,
         }
     };
 }
@@ -351,6 +354,9 @@ impl<W: WorldPack> FlagshipEngine<W> {
             }
             GAME_ID_PIPE => {
                 ActiveGame::Pipe(Box::new(PipeGame::new(world, utc_day, 0, safe_flags)))
+            }
+            GAME_ID_SWEEP => {
+                ActiveGame::Sweep(Box::new(SweepGame::new(world, utc_day, 0, safe_flags)))
             }
             _ => return Err(RC_INVALID_GAME),
         };
@@ -755,7 +761,8 @@ mod tests {
         LodeMutator, Match3Mutator, MazeMutator, MeteorMutator, MissileMutator, PinballMutator,
         PipeMutator, PoolMutator, RaidMutator, RallyMutator, RollMutator, RoverMutator,
         RunnerMutator, ServeMutator, SliceMutator, SlideMutator, StackMutator, StarMutator,
-        TankMutator, TowerMutator, VialMutator, ViperMutator, VortexMutator, WorldPack,
+        SweepMutator, TankMutator, TowerMutator, VialMutator, ViperMutator, VortexMutator,
+        WorldPack,
     };
 
     #[derive(Clone, Copy)]
@@ -906,6 +913,9 @@ mod tests {
         fn pipe_title(self) -> &'static str {
             "TEST"
         }
+        fn sweep_title(self) -> &'static str {
+            "TEST"
+        }
         fn runner_mutator(self) -> RunnerMutator {
             RunnerMutator::SwitchTracks
         }
@@ -1049,6 +1059,9 @@ mod tests {
         }
         fn pipe_mutator(self) -> PipeMutator {
             PipeMutator::CedarFreeze
+        }
+        fn sweep_mutator(self) -> SweepMutator {
+            SweepMutator::CedarProbe
         }
         fn runner_bg_fog(self) -> [f32; 3] {
             [0.1; 3]
@@ -1231,6 +1244,9 @@ mod tests {
             "start"
         }
         fn pipe_caption_start(self) -> &'static str {
+            "start"
+        }
+        fn sweep_caption_start(self) -> &'static str {
             "start"
         }
         fn runner_easter_egg_label(self) -> &'static str {

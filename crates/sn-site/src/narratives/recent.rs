@@ -601,4 +601,27 @@ pub(super) const FLAGSHIP_RECENT: &[GameNarrativeRecord] = &[
         "Check kata 48 in Compiler Studio",
         "cargo xtask learn start 48-conduit-step-grid"
     ),
+    rec!(
+        "slagsweep",
+        Flagship,
+        "Safe Cell Quota Defusal",
+        "Secrecy and ABI",
+        "Models hazard-grid safe-cell quotas with saturating subtraction and 3x3 slag mine scans.",
+        "SN-P09",
+        "principles/secrecy.md",
+        "specs/abi.md",
+        "adr/0006-airgap-proximity.md",
+        "crates/sn-bridge/src/lib.rs",
+        "security",
+        "https://doi.org/10.1109/PROC.1975.9939",
+        "Saltzer & Schroeder (1975)",
+        [
+            ("Quota check", "Saturating remaining safe count"),
+            ("Flood reveal", "Iterative zero-count expansion"),
+            ("Slag Scan", "Flags hidden mines in 3x3 zone")
+        ],
+        "/learn/studio/",
+        "Check kata 49 in Compiler Studio",
+        "cargo xtask learn start 49-safe-cell-quota"
+    ),
 ];

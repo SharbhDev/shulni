@@ -531,6 +531,17 @@ pub enum PipeMutator {
     PrismFlush,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Sweep hazard grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SweepMutator {
+    /// Sharbh `sweep`: `B` probes and reveals a guaranteed safe cell.
+    CedarProbe,
+    /// Shulni `slagsweep`: `B` scans the 3x3 zone and flags hidden mines.
+    SlagScan,
+    /// Prangri `prismsweep`: `B` flags mines and reveals safe neighbors in the 3x3 zone.
+    PrismChord,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -581,6 +592,7 @@ pub trait WorldPack: Copy {
     fn serve_title(self) -> &'static str;
     fn rally_title(self) -> &'static str;
     fn pipe_title(self) -> &'static str;
+    fn sweep_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -629,6 +641,7 @@ pub trait WorldPack: Copy {
     fn serve_mutator(self) -> ServeMutator;
     fn rally_mutator(self) -> RallyMutator;
     fn pipe_mutator(self) -> PipeMutator;
+    fn sweep_mutator(self) -> SweepMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -690,6 +703,7 @@ pub trait WorldPack: Copy {
     fn serve_caption_start(self) -> &'static str;
     fn rally_caption_start(self) -> &'static str;
     fn pipe_caption_start(self) -> &'static str;
+    fn sweep_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 
     /// Per-world cinema optics palette (`Sharbh` Legacy cyan, `Shulni` Ares crimson, `Prangri` ISO silver).

@@ -96,3 +96,5 @@ kata: 47-flag-combo-bonus|developer|beginner|rustc_test|main.rs|scores_progressi
 hint: 47-flag-combo-bonus|Guard flags_collected == 0 and chain saturating_mul(100) then saturating_mul(2) if special_active.
 kata: 48-conduit-step-grid|developer|beginner|rustc_test|main.rs|steps_conduit_grid_within_bounds_fail_closed|Step Conduit Grid Fail-Closed|Return None when size is 0, coordinates exceed grid, direction is invalid, or step exits bounds.
 hint: 48-conduit-step-grid|Guard size == 0 || x >= size || y >= size before matching dir 0..=3 with strict bounds checks.
+kata: 49-safe-cell-quota|developer|beginner|rustc_test|main.rs|computes_remaining_safe_cells_with_saturation|Compute Remaining Safe Cell Quota|Subtract mines and revealed safe cells from total cells using saturating arithmetic.
+hint: 49-safe-cell-quota|Chain cells.saturating_sub(mines).saturating_sub(revealed).

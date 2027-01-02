@@ -48,6 +48,7 @@ pub mod slice;
 pub mod slide;
 pub mod stack;
 pub mod star;
+pub mod sweep;
 pub mod tank;
 pub mod tower;
 pub mod vial;

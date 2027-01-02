@@ -285,7 +285,7 @@ function stepFrame(ts){{
   const ip=ex.flagship_input_ptr()>>>0;
   if(!ip||ip+64>mem.buffer.byteLength)return;
   const dv=new DataView(mem.buffer,ip,64);
-  const aOut=act|stageReq|(gid===3||(gid>=5&&gid<=11)||gid===13||gid===15||gid===17||(gid>=19&&gid<=48)?keysHeld:gid===12?(keysHeld&{IN_ROLL}):0);
+  const aOut=act|stageReq|(gid===3||(gid>=5&&gid<=11)||gid===13||gid===15||gid===17||(gid>=19&&gid<=49)?keysHeld:gid===12?(keysHeld&{IN_ROLL}):0);
   dv.setUint32(0,aOut,true);dv.setUint32(4,opt,true);
   dv.setFloat32(8,lastPtr[0],true);dv.setFloat32(12,lastPtr[1],true);
   dv.setUint8(16,cellSwap[0]);dv.setUint8(17,cellSwap[1]);dv.setUint8(18,cellSwap[2]);dv.setUint8(19,cellSwap[3]);
@@ -420,6 +420,6 @@ mod tests {
         assert!(js.contains("if(!ip||ip+64>mem.buffer.byteLength)return;"));
         assert!(js.contains("if(!need(384))return;"));
         assert!(js.contains("if(ex.flagship_init(gid,day,fullW,fullH,opt)!==0)"));
-        assert!(js.contains("gid===13||gid===15||gid===17||(gid>=19&&gid<=48)?keysHeld:gid===12?"));
+        assert!(js.contains("gid===13||gid===15||gid===17||(gid>=19&&gid<=49)?keysHeld:gid===12?"));
     }
 }
