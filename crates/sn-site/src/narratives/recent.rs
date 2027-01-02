@@ -670,4 +670,27 @@ pub(super) const FLAGSHIP_RECENT: &[GameNarrativeRecord] = &[
         "Check kata 51 in Compiler Studio",
         "cargo xtask learn start 51-relay-lit-count"
     ),
+    rec!(
+        "slaglock",
+        Flagship,
+        "Tumbler Alignment Counter",
+        "Secrecy and ABI",
+        "Counts tumbler rings seated at datum zero and aligns rings with Slag Shim.",
+        "SN-P09",
+        "principles/secrecy.md",
+        "specs/abi.md",
+        "adr/0006-airgap-proximity.md",
+        "crates/sn-bridge/src/lib.rs",
+        "security",
+        "https://doi.org/10.1109/PROC.1975.9939",
+        "Saltzer & Schroeder (1975)",
+        [
+            ("Datum count", "Zero-slot ring alignment tally"),
+            ("Ring coupling", "Adjacent dial phase propagation"),
+            ("Slag Shim", "Snaps unaligned ring to zero")
+        ],
+        "/learn/studio/",
+        "Check kata 52 in Compiler Studio",
+        "cargo xtask learn start 52-tumbler-aligned-count"
+    ),
 ];

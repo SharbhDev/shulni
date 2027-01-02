@@ -102,3 +102,5 @@ kata: 50-dock-lock-count|developer|beginner|rustc_test|main.rs|counts_unique_cra
 hint: 50-dock-lock-count|Deduplicate matching coordinates with a Vec before returning its length.
 kata: 51-relay-lit-count|developer|beginner|rustc_test|main.rs|counts_active_bits_within_25_cell_relay_mask|Count Active 5x5 Relay Bits|Count set bits inside the lower 25-bit relay mask, ignoring bits 25..=31.
 hint: 51-relay-lit-count|Mask with (1u32 << 25) - 1 before calling count_ones().
+kata: 52-tumbler-aligned-count|developer|beginner|rustc_test|main.rs|counts_tumbler_rings_aligned_at_datum_zero|Count Aligned Tumbler Rings|Count how many entries in pos satisfy p % 8 == 0 on an 8-slot tumbler dial.
+hint: 52-tumbler-aligned-count|Iterate pos.iter().filter(|&&p| p % 8 == 0).count().
