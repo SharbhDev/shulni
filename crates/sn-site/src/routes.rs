@@ -2488,7 +2488,7 @@ fn render_studio_page(bundle: &WaveBundle, island_enabled: bool, resolver: &UrlR
 </select></label>\n\
 <button type=\"button\" id=\"sn-run\" class=\"btn btn-primary\">Compile Shulni</button>\n\
 </div>\n\
-<label class=\"sn-studio-field\" for=\"sn-src\">Shulni Source (<code>studio.sn</code>)<textarea id=\"sn-src\" class=\"sn-studio-editor\" rows=\"11\" spellcheck=\"false\">{}</textarea></label>\n\
+<label class=\"sn-studio-field\" for=\"sn-src\"><span>Shulni Source (<code>studio.sn</code>)</span><textarea id=\"sn-src\" class=\"sn-studio-editor\" rows=\"11\" spellcheck=\"false\">{}</textarea></label>\n\
 </div>\n\
 <div class=\"nx-island-controls\">\n\
 <div class=\"nx-studio-actions\"><button type=\"button\" class=\"btn nx-studio-btn\" id=\"studio-copy\">Copy Permalink</button><button type=\"button\" class=\"btn nx-studio-btn\" id=\"studio-reset\">Reset Defaults</button></div>\n\

@@ -234,7 +234,9 @@ p { margin: 0 0 16px; max-width: 68ch; }
 /* Static Architecture Pipeline SVG */
 .arch-frame { border-radius: 6px; padding: 24px; background: var(--sn-band); overflow-x: auto; }
 .pipe-svg { display: block; width: 100%; height: auto; min-width: 640px; }
-.pipe-node rect { fill: var(--sn-bg); stroke: var(--sn-border-strong); stroke-width: 1.25; }
+.pipe-node rect { fill: var(--sn-panel); stroke: var(--nx-ring); stroke-width: 1; filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.14)); }
+svg.nx-flow-svg .nx-flow-box { fill: var(--sn-panel); stroke: var(--nx-ring); filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.14)); }
+svg.nx-flow-svg .nx-flow-node[data-state] .nx-flow-box { stroke: var(--nx-ring); }
 .pipe-tag { font-family: var(--sn-font-mono); font-size: 10px; font-weight: 600; fill: var(--sn-accent); letter-spacing: 0.06em; }
 .pipe-title { font-family: var(--sn-font-sans); font-size: 14px; font-weight: 600; fill: var(--sn-ink); }
 .pipe-sub { font-family: var(--sn-font-mono); font-size: 11px; fill: var(--sn-muted); }
@@ -297,9 +299,9 @@ tbody tr:hover td { background: var(--sn-band); }
 /* Mermaid SVG diagrams */
 .mmd-svg { display: block; max-width: 100%; height: auto; margin: 16px 0; }
 .mmd-svg--scroll { overflow-x: auto; }
-.mmd-group rect { fill: var(--sn-band); stroke: var(--sn-border); stroke-width: 1; }
+.mmd-group rect { fill: var(--sn-band); stroke: var(--nx-ring); stroke-width: 1; }
 .mmd-group text { fill: var(--sn-muted); font-family: var(--sn-font-mono); font-size: 11px; }
-.mmd-node rect { fill: var(--sn-bg); stroke: var(--sn-border-strong); stroke-width: 1.2; }
+.mmd-node rect { fill: var(--sn-panel); stroke: var(--nx-ring); stroke-width: 1; filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.14)); }
 .mmd-node text { fill: var(--sn-ink); font-family: var(--sn-font-sans); font-size: 12px; }
 .mmd-edge { fill: none; stroke: var(--sn-border-strong); stroke-width: 1.5; }
 .mmd-edge--dashed { stroke-dasharray: 5 4; }

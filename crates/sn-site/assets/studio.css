@@ -2,6 +2,8 @@
    Never linked on Tier-1 marketing or documentation routes. */
 
 /* Live Airlocked Shulni Compiler Studio (/learn/studio/) */
+#studio-stage.nx-island-stage { grid-template-columns: minmax(0, 1fr); }
+#studio-stage.nx-island-stage > * { min-width: 0; }
 .sn-studio-grid { display: grid; gap: 12px; align-content: start; }
 .sn-studio-bar { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
 .sn-studio-field { display: grid; gap: 4px; font-size: 0.8125rem; font-weight: 500; color: var(--sn-prose); flex: 1 1 160px; }
