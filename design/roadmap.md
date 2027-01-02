@@ -30,7 +30,7 @@ This table records live features in the current tree and planned milestones. See
 | `sn-base` & `sn-sys` | Native `.sn` stdlib packages `stdlib/sn-base` and `stdlib/sn-sys` (`sn.toml`, `sn.lock`, zero `! {Alloc}`) pass `HostOsSlab` and UBSan alongside the `#![no_std]` Rust bootstrap crates; `PQC_PROFILE` rejects `Aes256GcmSivHostOnly` on `McuStaticVault`, while `math`, `slice`, `lease`, `spsc`, and `reactor` pass `McuStaticVault` (`t-v02-sn-stdlib`). | Live (`v0.2.0` done) |
 | `wave4/stage2/*.sn` | Five POD kernel modules linked via C driver `srx_sn_stage2.c`; full compiler self-host arrives in `v0.4.0` (`SN-DEF-008`). | `v0.4.0` |
 | `Backend Tier 2` (`sn-emit-wasm`) | Implemented in `crates/srx-sn/src/wasm.rs` ahead of Sharbh `v0.4.0` `srx-wasm` (`t-v03-wasm-backend`). | Live (`v0.3.0` done) |
-| `G0`, `G2`, `G5` measurements | Updated performance and SRAM evidence remains open (`SN-DEF-007`). | `v0.1.0` |
+| `G0`, `G2`, `G5` measurements | Updated `G0` and `G2` evidence remains open (`SN-DEF-007`). Gate `G5` passed. | `v0.1.0` |
 | `G11` device clause and `G14` | The RP2350 and Pi Zero 2 W harnesses are ready. Physical receipts remain open (`SN-DEF-010`). | `v0.2.0` |
 | `G17.1`–`G17.2` | NIST ACVP and quiet-host timing runs remain open (`SN-DEF-009`). | `v0.3.0` |
 | Agent edit loop | MCP defaults writes to preview-and-copy. `llms.txt` is an operator procedure. The 60-second blood repair demo is live. | `v0.1.0` |

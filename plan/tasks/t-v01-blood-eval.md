@@ -28,7 +28,7 @@ This task records the Phase 1 `G0` hardware check and supplemental `G2` evaluati
 * The [edit-CAS specification](../../specs/sn.md), section 5, defines the canonical AST hash, lease checks, and atomic merge rules.
 * The [measurement receipt](../../bench/blood/RESULTS.md#2-measured-results) records ARM64 parity at `+0.00%` against the same-dispatch C11 `switch`.
   The separate indirect function-pointer baseline shows `+70.27%`; it is not the equivalent dispatch baseline.
-  The same receipt records RP2350 SRAM use of `36,904 / 262,144 B`.
+  The same receipt records RP2350 SRAM use of `36,972 / 262,144 B`.
 
 ### Clean-Room IP Checklist
 

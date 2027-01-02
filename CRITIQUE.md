@@ -15,7 +15,7 @@ Shulni is a real compiler sketch. It also carries a studio, a game arcade, a fir
 
 ## 2. What holds
 
-The bootstrap compiler exists. `srx-sn` lowers `.sn` modules to ISO C11. ARM64 `G0` reports `+0.00%` versus a C11 `switch`. `G1` `p99` is `55.478 ms`. A cross-compiled `RP2350` probe reports `36,904 / 262,144 B` SRAM. `G2_RESULTS.md` records failed runs and regressions. Those receipts are the credible core.
+The bootstrap compiler exists. `srx-sn` lowers `.sn` modules to ISO C11. ARM64 `G0` reports `+0.00%` versus a C11 `switch`. `G1` `p99` is `55.478 ms`. A cross-compiled `RP2350` probe reports `36,972 / 262,144 B` SRAM. `G2_RESULTS.md` records failed runs and regressions. Those receipts are the credible core.
 
 Apache-2.0, a zero-dependency compiler, and tracked `abi/*.h` headers are sound instincts for a C leaf language.
 

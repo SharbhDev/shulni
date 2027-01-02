@@ -91,5 +91,5 @@ flowchart LR
 ## How Shulni Surpasses or Uses This
 
 1. **What makes it effective today:** Vx types residency, checks capacity against a declared machine file, and names the missing transfer before codegen.
-2. **How Shulni outperforms or replaces it in pure Rust / `.sn`:** Shulni authors MCU, SBC, and ADE programs in `.sn` and emits ISO C11 through `Backend Tier 1`. Live `budget` stays advisory. Gate `G5` stays `harness_ready` until evidence review closes. GPU and NPU kernels stay host-only. Mojo owns GPU/MLIR `Interop`.
+2. **How Shulni outperforms or replaces it in pure Rust / `.sn`:** Shulni authors MCU, SBC, and ADE programs in `.sn` and emits ISO C11 through `Backend Tier 1`. Live `budget` stays advisory. Gate `G5` passed on the live post-link receipt. GPU and NPU kernels stay host-only. Mojo owns GPU/MLIR `Interop`.
 3. **Structural weaknesses Shulni refuses to inherit:** Placement types, MLIR, GPU loops, autodiff, macros, region borrows, in-check solvers, and any claim that Cortex-M7 admission or `within_rp2350_sram` is `G5`.

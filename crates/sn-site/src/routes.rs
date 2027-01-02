@@ -1581,7 +1581,7 @@ fn render_home(
 <tr><td>Effect &amp; arena checker</td><td><span class=\"status-pill status-pill--ok\">Built</span></td><td>Fails closed on undeclared effects and non-proved no-trap paths.</td></tr>\n\
 <tr><td>Strict ISO C11 backend</td><td><span class=\"status-pill status-pill--ok\">Built</span></td><td>Compiles under <code>-std=c11 -pedantic-errors -Werror</code> with ABI header parity.</td></tr>\n\
 <tr><td>WASI 0.3 &amp; browser studio</td><td><span class=\"status-pill status-pill--ok\">Built</span></td><td>Isolated WebAssembly studio under <code>/learn/studio/</code> with SRI pinning.</td></tr>\n\
-<tr><td>RP2350 SRAM budget</td><td><span class=\"status-pill status-pill--info\">Measured</span></td><td>36,904 / 262,144 B static SRAM with zero heap symbols.</td></tr>\n\
+<tr><td>RP2350 SRAM budget</td><td><span class=\"status-pill status-pill--info\">Measured</span></td><td>36,972 / 262,144 B static SRAM with zero heap symbols.</td></tr>\n\
 <tr><td>SBC idle memory ceiling</td><td><span class=\"status-pill status-pill--warn\">Target</span></td><td>&le; 32 MiB idle RSS ceiling tracked for constrained ARM boards.</td></tr>\n\
 </tbody></table></div>\n\
 </section>\n\

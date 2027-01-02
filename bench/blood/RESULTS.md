@@ -31,7 +31,7 @@ This receipt records the live ARM64 `G0` and `G1` run from `cargo xtask bench g0
 | `G2` verifier coverage | `cargo xtask bench verify --self-test --check-tasks bench/llm/tasks.yaml` | `20 / 20` labels covered | **PASS** |
 | `G2` `7B` live eval and BPE | `cargo xtask g2 --model qwen2.5-coder:7b` | `stdlib-index = 829 / 2000`; `360` trials in [G2_RESULTS.md](./G2_RESULTS.md) | **PASS** (BPE) / **MEASURED** |
 | `anomalyco/blood` `-O3` | `blood 0.0.19` (`pin 5b223545`), `blood bench --samples 100` | `checksum = 0x22940573bdb2c518`; `median = 152,607 ns`, `p95 = 180,214 ns`, `0` allocs | `Reference (-O3)` |
-| `RP2350` SRAM (`G5`) | `arm-none-eabi-gcc 16.2.0`, `cargo xtask bench sram` | `36,904 / 262,144 B` (`14.1%`); `core0=16`, `core1=16`, `spsc=8,200`, `data+bss=0`, `isr=4,096`, `crypto=24,576`; zero heap symbols | **PASS** |
+| `RP2350` SRAM (`G5`) | `arm-none-eabi-gcc 16.2.0`, `cargo xtask bench sram --receipt` | `36,972 / 262,144 B` (`14.1%`); `core0=28`, `core1=48`, `.text=548`, `.bss=8,224`, `isr=4,096`, `crypto=24,576`; zero heap symbols | **PASS** |
 | `G2` `14B` tier | `cargo xtask g2 --model qwen2.5-coder:14b` | `stdlib-index = 971 / 2000`; `270` trials in [G2_RESULTS.md](./G2_RESULTS.md) | **PASS** (BPE) / **MEASURED** |
 
 ## 3. Root-Cause Diagnosis

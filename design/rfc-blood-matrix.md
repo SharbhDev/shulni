@@ -87,7 +87,7 @@ Shulni faces four concrete decisions before freezing `v0.1.0`–`v0.2.0` syntax 
 ### Open Questions
 
 * None. All Phases 0–3, pure-Rust `cargo xtask bench` and `cargo xtask g2` tools (zero `.py` scripts), and `t-v01-blood-eval` are complete.
-* **Hardware receipts ([RESULTS.md](../bench/blood/RESULTS.md)):** `G0` ARM64 matches C11 `switch` at `189,000 ns` (`+0.00%`, `0x22940573bdb2c518`); `G1` `10k LOC` `p99 = 55.478 ms`; `RP2350` `G5` SRAM uses `36,904 / 262,144 B` with zero heap symbols; pinned Blood `-O3` runs at `152,607 ns` median (`0` allocs).
+* **Hardware receipts ([RESULTS.md](../bench/blood/RESULTS.md)):** `G0` ARM64 matches C11 `switch` at `189,000 ns` (`+0.00%`, `0x22940573bdb2c518`); `G1` `10k LOC` `p99 = 55.478 ms`; `RP2350` `G5` SRAM uses `36,972 / 262,144 B` with zero heap symbols; pinned Blood `-O3` runs at `152,607 ns` median (`0` allocs).
 * **Symmetric `G2` receipts ([G2_RESULTS.md](../bench/blood/G2_RESULTS.md)):** `srx-sn check` beats pinned `blood check` on both `7B` and `14B` (`revision_trigger: null`). Under GBNF v5, `7B` Shulni leads overall at `53.33%` `pass@repair` (Run 9). On `14B`, Shulni reaches `58.89%` standalone (Run 6), `55.56%` linked with `70.51%` compiler parity (Run 8), and `52.22%` vs `51.11%` `constrained_rust` under stateful repair with `80.00%` `pqc_opacity` (Run 10).
 
 ---
