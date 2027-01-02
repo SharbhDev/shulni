@@ -1027,12 +1027,21 @@ pub struct DepotIndex {
     pub packages: BTreeMap<String, DepotPkgEntry>,
 }
 
-fn unquote_depot_yaml(raw: &str) -> String {
+fn parse_depot_yaml_str(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
-    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        inner.to_owned()
+    if trimmed.starts_with('"') || trimmed.ends_with('"') {
+        let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+            return Err("Malformed quoted string in depot YAML.".to_owned());
+        };
+        if inner.contains('"') || inner.contains('\\') {
+            return Err("Disallowed quote or escape in depot YAML string.".to_owned());
+        }
+        Ok(inner.to_owned())
     } else {
-        trimmed.to_owned()
+        if trimmed.contains('"') || trimmed.contains('\\') {
+            return Err("Disallowed quote or escape in depot YAML value.".to_owned());
+        }
+        Ok(trimmed.to_owned())
     }
 }
 
@@ -1222,7 +1231,7 @@ pub fn parse_depot_index(yaml: &str) -> Result<DepotIndex, String> {
                 return Err("Duplicate root_name in sn.depot.yaml.".to_owned());
             }
             seen_root_name = true;
-            root_name = unquote_depot_yaml(rest);
+            root_name = parse_depot_yaml_str(rest)?;
             if has_control_or_invisible(&root_name) {
                 return Err("sn.depot.yaml root_name contains control/invisible chars.".to_owned());
             }
@@ -1235,7 +1244,7 @@ pub fn parse_depot_index(yaml: &str) -> Result<DepotIndex, String> {
                 return Err("Duplicate root_version in sn.depot.yaml.".to_owned());
             }
             seen_root_version = true;
-            root_version = unquote_depot_yaml(rest);
+            root_version = parse_depot_yaml_str(rest)?;
             if has_control_or_invisible(&root_version) {
                 return Err(
                     "sn.depot.yaml root_version contains control/invisible chars.".to_owned(),
@@ -1261,7 +1270,7 @@ pub fn parse_depot_index(yaml: &str) -> Result<DepotIndex, String> {
             seen_sha256 = false;
             seen_mcu_ready = false;
             cur = Some(DepotPkgEntry {
-                name: unquote_depot_yaml(rest),
+                name: parse_depot_yaml_str(rest)?,
                 version: String::new(),
                 dir_name: String::new(),
                 sha256: String::new(),
@@ -1278,7 +1287,7 @@ pub fn parse_depot_index(yaml: &str) -> Result<DepotIndex, String> {
                     ));
                 }
                 seen_version = true;
-                entry.version = unquote_depot_yaml(rest);
+                entry.version = parse_depot_yaml_str(rest)?;
             } else if let Some(rest) = trimmed.strip_prefix("dir_name:") {
                 if seen_dir_name {
                     return Err(format!(
@@ -1287,7 +1296,7 @@ pub fn parse_depot_index(yaml: &str) -> Result<DepotIndex, String> {
                     ));
                 }
                 seen_dir_name = true;
-                entry.dir_name = unquote_depot_yaml(rest);
+                entry.dir_name = parse_depot_yaml_str(rest)?;
             } else if let Some(rest) = trimmed.strip_prefix("sha256:") {
                 if seen_sha256 {
                     return Err(format!(
@@ -1296,7 +1305,7 @@ pub fn parse_depot_index(yaml: &str) -> Result<DepotIndex, String> {
                     ));
                 }
                 seen_sha256 = true;
-                entry.sha256 = unquote_depot_yaml(rest);
+                entry.sha256 = parse_depot_yaml_str(rest)?;
             } else if let Some(rest) = trimmed.strip_prefix("mcu_ready:") {
                 if seen_mcu_ready {
                     return Err(format!(
@@ -1480,19 +1489,19 @@ pub fn compute_materialized_bundle_sha256(
                     return Err("Duplicate package_name in sn.lock.".to_owned());
                 }
                 seen_name = true;
-                lock_name = unquote_depot_yaml(rest);
+                lock_name = parse_depot_yaml_str(rest)?;
             } else if let Some(rest) = line.strip_prefix("package_version =") {
                 if seen_version {
                     return Err("Duplicate package_version in sn.lock.".to_owned());
                 }
                 seen_version = true;
-                lock_version = unquote_depot_yaml(rest);
+                lock_version = parse_depot_yaml_str(rest)?;
             } else if let Some(rest) = line.strip_prefix("manifest_sha256 =") {
                 if seen_manifest_sha {
                     return Err("Duplicate manifest_sha256 in sn.lock.".to_owned());
                 }
                 seen_manifest_sha = true;
-                lock_manifest_sha = unquote_depot_yaml(rest);
+                lock_manifest_sha = parse_depot_yaml_str(rest)?;
             } else {
                 return Err(format!("Unexpected line in sn.lock header: '{line}'."));
             }
@@ -1500,12 +1509,12 @@ pub fn compute_materialized_bundle_sha256(
             if cur_path.is_some() {
                 return Err("Duplicate path field in sn.lock [[module]] block.".to_owned());
             }
-            cur_path = Some(unquote_depot_yaml(rest));
+            cur_path = Some(parse_depot_yaml_str(rest)?);
         } else if let Some(rest) = line.strip_prefix("sha256 =") {
             if cur_sha.is_some() {
                 return Err("Duplicate sha256 field in sn.lock [[module]] block.".to_owned());
             }
-            cur_sha = Some(unquote_depot_yaml(rest));
+            cur_sha = Some(parse_depot_yaml_str(rest)?);
         } else if line.strip_prefix("name =").is_some() {
             if cur_name_seen {
                 return Err("Duplicate name field in sn.lock [[module]] block.".to_owned());
@@ -3846,5 +3855,46 @@ mod tests {
             parse_c11_toolchain_pins(&yaml),
             vec![("x86_64-linux".to_owned(), sha_ok)]
         );
+    }
+
+    #[test]
+    fn depot_index_and_lock_reject_malformed_quotes_and_escapes() {
+        let sha_ok = "a".repeat(64);
+        let valid_quoted = format!(
+            "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"pkg\"\n    version: \"0.1.0\"\n    dir_name: \"pkg\"\n    sha256: \"{sha_ok}\"\n    mcu_ready: true\n"
+        );
+        let valid_unquoted = format!(
+            "schema_version: 1\nroot_name: app\nroot_version: 0.1.0\npackages:\n  - name: pkg\n    version: 0.1.0\n    dir_name: pkg\n    sha256: {sha_ok}\n    mcu_ready: true\n"
+        );
+        assert!(parse_depot_index(&valid_quoted).is_ok());
+        assert!(parse_depot_index(&valid_unquoted).is_ok());
+
+        for bad_val in ["\"app", "app\"", "\"app\" \"extra\"", "\"app\\\\x\""] {
+            for bad_yaml in [
+                format!(
+                    "schema_version: 1\nroot_name: {bad_val}\nroot_version: \"0.1.0\"\npackages:\n  - name: \"pkg\"\n    version: \"0.1.0\"\n    dir_name: \"pkg\"\n    sha256: \"{sha_ok}\"\n    mcu_ready: true\n"
+                ),
+                format!(
+                    "schema_version: 1\nroot_name: \"app\"\nroot_version: {bad_val}\npackages:\n  - name: \"pkg\"\n    version: \"0.1.0\"\n    dir_name: \"pkg\"\n    sha256: \"{sha_ok}\"\n    mcu_ready: true\n"
+                ),
+                format!(
+                    "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: {bad_val}\n    version: \"0.1.0\"\n    dir_name: \"pkg\"\n    sha256: \"{sha_ok}\"\n    mcu_ready: true\n"
+                ),
+                format!(
+                    "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"pkg\"\n    version: {bad_val}\n    dir_name: \"pkg\"\n    sha256: \"{sha_ok}\"\n    mcu_ready: true\n"
+                ),
+                format!(
+                    "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"pkg\"\n    version: \"0.1.0\"\n    dir_name: {bad_val}\n    sha256: \"{sha_ok}\"\n    mcu_ready: true\n"
+                ),
+                format!(
+                    "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"pkg\"\n    version: \"0.1.0\"\n    dir_name: \"pkg\"\n    sha256: {bad_val}\n    mcu_ready: true\n"
+                ),
+            ] {
+                assert!(
+                    parse_depot_index(&bad_yaml).is_err(),
+                    "expected parse_depot_index rejection for {bad_val:?}:\n{bad_yaml}"
+                );
+            }
+        }
     }
 }
