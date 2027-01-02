@@ -84,7 +84,9 @@ pub fn verify_worker_driver_c_source() -> &'static str {
         "#include <windows.h>\n",
         "#else\n",
         "#include <dirent.h>\n",
+        "#include <fcntl.h>\n",
         "#include <sys/stat.h>\n",
+        "#include <unistd.h>\n",
         "#endif\n",
         "\n",
         "#define VW_MAX_HEADER_BYTES 8192u\n",
@@ -165,6 +167,7 @@ pub fn verify_worker_driver_c_source() -> &'static str {
         "            unsigned char c = (unsigned char)line[k];\n",
         "            if (c < 0x20u || c == 0x7fu) return -1;\n",
         "        }\n",
+        "        if (strchr(line, ':') == NULL) return -1;\n",
         "        if (vw_eq_ci_prefix(line, \"content-length:\")) {\n",
         "            const char *p = line + 15;\n",
         "            size_t val = 0u;\n",
@@ -189,7 +192,7 @@ pub fn verify_worker_driver_c_source() -> &'static str {
         "    buf = (char *)malloc(content_len + 1u);\n",
         "    if (!buf) return -1;\n",
         "    got = fread(buf, 1u, content_len, stdin);\n",
-        "    if (got != content_len) { free(buf); return -1; }\n",
+        "    if (got != content_len || memchr(buf, '\\0', content_len) != NULL) { free(buf); return -1; }\n",
         "    buf[content_len] = '\\0';\n",
         "    *out_buf = buf;\n",
         "    *out_len = content_len;\n",
@@ -199,6 +202,145 @@ pub fn verify_worker_driver_c_source() -> &'static str {
         "static const char *vw_skip_ws(const char *p) {\n",
         "    while (*p == ' ' || *p == '\\t' || *p == '\\r' || *p == '\\n') ++p;\n",
         "    return p;\n",
+        "}\n",
+        "\n",
+        "static int vw_copy_checked(char *dst, size_t cap, const char *src) {\n",
+        "    size_t len = src ? strlen(src) : 0u;\n",
+        "    if (!dst || !src || cap == 0u || len + 1u > cap) return 0;\n",
+        "    memcpy(dst, src, len + 1u);\n",
+        "    return 1;\n",
+        "}\n",
+        "\n",
+        "static int vw_str_eq_ci(const char *a, const char *b) {\n",
+        "    while (*a != '\\0' && *b != '\\0') {\n",
+        "        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return 0;\n",
+        "        ++a; ++b;\n",
+        "    }\n",
+        "    return *a == '\\0' && *b == '\\0';\n",
+        "}\n",
+        "\n",
+        "static int vw_eq_ci_n(const char *a, size_t n, const char *lit) {\n",
+        "    size_t i = 0u;\n",
+        "    if (strlen(lit) != n) return 0;\n",
+        "    for (i = 0u; i < n; ++i) {\n",
+        "        if (tolower((unsigned char)a[i]) != tolower((unsigned char)lit[i])) return 0;\n",
+        "    }\n",
+        "    return 1;\n",
+        "}\n",
+        "\n",
+        "static int vw_is_windows_reserved_stem(const char *s, size_t len) {\n",
+        "    size_t stem = 0u;\n",
+        "    while (stem < len && s[stem] != '.') ++stem;\n",
+        "    if (stem == 3u) {\n",
+        "        return vw_eq_ci_n(s, 3u, \"CON\") || vw_eq_ci_n(s, 3u, \"PRN\")\n",
+        "            || vw_eq_ci_n(s, 3u, \"AUX\") || vw_eq_ci_n(s, 3u, \"NUL\");\n",
+        "    }\n",
+        "    if (stem == 4u && (vw_eq_ci_n(s, 3u, \"COM\") || vw_eq_ci_n(s, 3u, \"LPT\"))) {\n",
+        "        return s[3] >= '1' && s[3] <= '9';\n",
+        "    }\n",
+        "    return 0;\n",
+        "}\n",
+        "\n",
+        "static int vw_is_ident(const char *s, size_t len) {\n",
+        "    size_t i = 0u;\n",
+        "    if (!s || len == 0u) return 0;\n",
+        "    if (!(isalpha((unsigned char)s[0]) || s[0] == '_')) return 0;\n",
+        "    for (i = 1u; i < len; ++i) {\n",
+        "        if (!(isalnum((unsigned char)s[i]) || s[i] == '_')) return 0;\n",
+        "    }\n",
+        "    return !vw_is_windows_reserved_stem(s, len);\n",
+        "}\n",
+        "\n",
+        "static int vw_is_forbidden_utf8(const unsigned char *s, size_t len) {\n",
+        "    size_t i = 0u;\n",
+        "    while (i < len) {\n",
+        "        unsigned char b0 = s[i];\n",
+        "        uint32_t cp = 0u;\n",
+        "        if (b0 < 0x80u) {\n",
+        "            cp = b0; i += 1u;\n",
+        "        } else if ((b0 & 0xE0u) == 0xC0u) {\n",
+        "            if (i + 1u >= len || (s[i + 1u] & 0xC0u) != 0x80u) return 1;\n",
+        "            cp = ((uint32_t)(b0 & 0x1Fu) << 6) | (uint32_t)(s[i + 1u] & 0x3Fu);\n",
+        "            if (cp < 0x80u) return 1;\n",
+        "            i += 2u;\n",
+        "        } else if ((b0 & 0xF0u) == 0xE0u) {\n",
+        "            if (i + 2u >= len || (s[i + 1u] & 0xC0u) != 0x80u\n",
+        "                || (s[i + 2u] & 0xC0u) != 0x80u) return 1;\n",
+        "            cp = ((uint32_t)(b0 & 0x0Fu) << 12) | ((uint32_t)(s[i + 1u] & 0x3Fu) << 6)\n",
+        "                | (uint32_t)(s[i + 2u] & 0x3Fu);\n",
+        "            if (cp < 0x800u || (cp >= 0xD800u && cp <= 0xDFFFu)) return 1;\n",
+        "            i += 3u;\n",
+        "        } else if ((b0 & 0xF8u) == 0xF0u) {\n",
+        "            if (i + 3u >= len || (s[i + 1u] & 0xC0u) != 0x80u\n",
+        "                || (s[i + 2u] & 0xC0u) != 0x80u || (s[i + 3u] & 0xC0u) != 0x80u) return 1;\n",
+        "            cp = ((uint32_t)(b0 & 0x07u) << 18) | ((uint32_t)(s[i + 1u] & 0x3Fu) << 12)\n",
+        "                | ((uint32_t)(s[i + 2u] & 0x3Fu) << 6) | (uint32_t)(s[i + 3u] & 0x3Fu);\n",
+        "            if (cp < 0x10000u || cp > 0x10FFFFu) return 1;\n",
+        "            i += 4u;\n",
+        "        } else {\n",
+        "            return 1;\n",
+        "        }\n",
+        "        if (cp < 0x20u || (cp >= 0x7Fu && cp <= 0x9Fu) || cp == 0x00ADu || cp == 0xFEFFu) return 1;\n",
+        "        if ((cp >= 0x200Bu && cp <= 0x200Fu) || (cp >= 0x2028u && cp <= 0x202Eu)) return 1;\n",
+        "        if ((cp >= 0x2060u && cp <= 0x206Fu) || cp == 0x061Cu) return 1;\n",
+        "    }\n",
+        "    return 0;\n",
+        "}\n",
+        "\n",
+        "static int vw_valid_path_str(const char *p) {\n",
+        "    size_t len = 0u, i = 0u, seg_st = 0u;\n",
+        "    int has_fwd = 0, has_back = 0;\n",
+        "    if (!p || p[0] == '\\0') return 0;\n",
+        "    len = strlen(p);\n",
+        "    if (len >= VW_MAX_PATH) return 0;\n",
+        "    if (p[0] == ' ' || p[0] == '\\t' || p[len - 1u] == ' ' || p[len - 1u] == '\\t') return 0;\n",
+        "    if (vw_is_forbidden_utf8((const unsigned char *)p, len)) return 0;\n",
+        "    for (i = 0u; i < len; ++i) {\n",
+        "        if (p[i] == '/') has_fwd = 1;\n",
+        "        else if (p[i] == '\\\\') has_back = 1;\n",
+        "        else if (p[i] == ':') {\n",
+        "            if (!(i == 1u && isalpha((unsigned char)p[0]) && (len == 2u || p[2] == '/' || p[2] == '\\\\'))) return 0;\n",
+        "        }\n",
+        "    }\n",
+        "    if (has_fwd && has_back) return 0;\n",
+        "    for (i = 0u; i <= len; ++i) {\n",
+        "        if (i == len || p[i] == '/' || p[i] == '\\\\') {\n",
+        "            size_t slen = i - seg_st;\n",
+        "            const char *seg = p + seg_st;\n",
+        "            if (slen > 0u) {\n",
+        "                int is_drv = (seg_st == 0u && slen == 2u && isalpha((unsigned char)seg[0]) && seg[1] == ':');\n",
+        "                if (!is_drv) {\n",
+        "                    size_t k = 0u; int ws_only = 1;\n",
+        "                    for (k = 0u; k < slen; ++k) if (seg[k] != ' ' && seg[k] != '\\t') { ws_only = 0; break; }\n",
+        "                    if (ws_only) return 0;\n",
+        "                    if (seg[slen - 1u] == ' ' || seg[slen - 1u] == '\\t') return 0;\n",
+        "                    if (!(slen == 2u && seg[0] == '.' && seg[1] == '.') && slen > 1u && seg[slen - 1u] == '.') return 0;\n",
+        "                    if (vw_is_windows_reserved_stem(seg, slen)) return 0;\n",
+        "                }\n",
+        "            }\n",
+        "            seg_st = i + 1u;\n",
+        "        }\n",
+        "    }\n",
+        "    return 1;\n",
+        "}\n",
+        "\n",
+        "static int vw_parse_u64(const char **pp, uint64_t *out) {\n",
+        "    const char *p = *pp;\n",
+        "    uint64_t v = 0u;\n",
+        "    size_t digits = 0u;\n",
+        "    if (*p < '0' || *p > '9') return 0;\n",
+        "    if (*p == '0' && p[1] >= '0' && p[1] <= '9') return 0;\n",
+        "    while (*p >= '0' && *p <= '9') {\n",
+        "        uint64_t d = (uint64_t)(*p - '0');\n",
+        "        if (v > (UINT64_MAX - d) / 10u) return 0;\n",
+        "        v = v * 10u + d;\n",
+        "        digits += 1u;\n",
+        "        ++p;\n",
+        "    }\n",
+        "    if (digits == 0u) return 0;\n",
+        "    *out = v;\n",
+        "    *pp = p;\n",
+        "    return 1;\n",
         "}\n",
         "\n",
         "static int vw_parse_json_str(const char **pp, char *dst, size_t cap) {\n",
@@ -231,7 +373,7 @@ pub fn verify_worker_driver_c_source() -> &'static str {
         "            } else {\n",
         "                return 0;\n",
         "            }\n",
-        "        } else if (c < 0x20u) {\n",
+        "        } else if (c < 0x20u || c == 0x7fu) {\n",
         "            return 0;\n",
         "        }\n",
         "        if (n + 1u >= cap) return 0;\n",
@@ -245,9 +387,8 @@ pub fn verify_worker_driver_c_source() -> &'static str {
         "\n",
         "static int vw_parse_req(const char *json, char *op, size_t op_cap, char *path, size_t path_cap, uint8_t *strict_no_trap) {\n",
         "    const char *p = vw_skip_ws(json);\n",
-        "    int saw_ver = 0;\n",
-        "    int saw_op = 0;\n",
-        "    int saw_path = 0;\n",
+        "    int saw_ver = 0, saw_op = 0, saw_path = 0, saw_lane = 0;\n",
+        "    int saw_strict = 0, saw_rlimit = 0, saw_timeout = 0, saw_cache = 0, saw_cvc5 = 0;\n",
         "    *strict_no_trap = 0u;\n",
         "    op[0] = '\\0';\n",
         "    path[0] = '\\0';\n",
@@ -263,33 +404,44 @@ pub fn verify_worker_driver_c_source() -> &'static str {
         "        p = vw_skip_ws(p + 1);\n",
         "        if (strcmp(key, \"schema_version\") == 0) {\n",
         "            uint64_t v = 0u;\n",
-        "            if (*p < '0' || *p > '9') return 0;\n",
-        "            while (*p >= '0' && *p <= '9') { v = v * 10u + (uint64_t)(*p - '0'); ++p; }\n",
-        "            if (v != 1u) return 0;\n",
+        "            if (saw_ver || !vw_parse_u64(&p, &v) || v != 1u) return 0;\n",
         "            saw_ver = 1;\n",
         "        } else if (strcmp(key, \"op\") == 0) {\n",
-        "            if (!vw_parse_json_str(&p, op, op_cap)) return 0;\n",
+        "            if (saw_op || !vw_parse_json_str(&p, op, op_cap)) return 0;\n",
         "            saw_op = 1;\n",
         "        } else if (strcmp(key, \"path\") == 0) {\n",
-        "            if (!vw_parse_json_str(&p, path, path_cap)) return 0;\n",
+        "            if (saw_path || !vw_parse_json_str(&p, path, path_cap)) return 0;\n",
+        "            if (!vw_valid_path_str(path)) return 0;\n",
         "            saw_path = 1;\n",
         "        } else if (strcmp(key, \"lane\") == 0) {\n",
         "            char lane[16];\n",
-        "            if (!vw_parse_json_str(&p, lane, sizeof(lane))) return 0;\n",
+        "            if (saw_lane || !vw_parse_json_str(&p, lane, sizeof(lane))) return 0;\n",
         "            if (strcmp(lane, \"v1\") != 0 && strcmp(lane, \"v2\") != 0) return 0;\n",
+        "            saw_lane = 1;\n",
         "        } else if (strcmp(key, \"strict_no_trap\") == 0) {\n",
+        "            if (saw_strict) return 0;\n",
         "            if (strncmp(p, \"true\", 4u) == 0) { *strict_no_trap = 1u; p += 4; }\n",
         "            else if (strncmp(p, \"false\", 5u) == 0) { *strict_no_trap = 0u; p += 5; }\n",
         "            else return 0;\n",
-        "        } else if (strcmp(key, \"rlimit\") == 0 || strcmp(key, \"timeout_ms\") == 0) {\n",
-        "            if (*p < '0' || *p > '9') return 0;\n",
-        "            while (*p >= '0' && *p <= '9') ++p;\n",
+        "            saw_strict = 1;\n",
+        "        } else if (strcmp(key, \"rlimit\") == 0) {\n",
+        "            uint64_t v = 0u;\n",
+        "            if (saw_rlimit || !vw_parse_u64(&p, &v)) return 0;\n",
+        "            saw_rlimit = 1;\n",
+        "        } else if (strcmp(key, \"timeout_ms\") == 0) {\n",
+        "            uint64_t v = 0u;\n",
+        "            if (saw_timeout || !vw_parse_u64(&p, &v)) return 0;\n",
+        "            saw_timeout = 1;\n",
         "        } else if (strcmp(key, \"cache_dir\") == 0 || strcmp(key, \"cvc5_path\") == 0) {\n",
+        "            int *seen = (strcmp(key, \"cache_dir\") == 0) ? &saw_cache : &saw_cvc5;\n",
+        "            if (*seen) return 0;\n",
         "            if (strncmp(p, \"null\", 4u) == 0) { p += 4; }\n",
         "            else {\n",
         "                char tmp[VW_MAX_PATH];\n",
         "                if (!vw_parse_json_str(&p, tmp, sizeof(tmp))) return 0;\n",
+        "                if (tmp[0] == '\\0' || !vw_valid_path_str(tmp)) return 0;\n",
         "            }\n",
+        "            *seen = 1;\n",
         "        } else {\n",
         "            return 0;\n",
         "        }\n",
@@ -299,7 +451,7 @@ pub fn verify_worker_driver_c_source() -> &'static str {
         "        return 0;\n",
         "    }\n",
         "    if (*p != '\\0') return 0;\n",
-        "    return saw_ver && saw_op && saw_path && path[0] != '\\0';\n",
+        "    return saw_ver && saw_op && saw_path && vw_valid_path_str(path);\n",
         "}\n",
         "\n",
         "static int vw_append_bytes(srx_stage2_core__lex__SrcBuf_t *src, const char *data, size_t n) {\n",
@@ -327,12 +479,105 @@ pub fn verify_worker_driver_c_source() -> &'static str {
         "#endif\n",
         "}\n",
         "\n",
+        "static int vw_is_symlink_path(const char *path) {\n",
+        "#ifdef _WIN32\n",
+        "    DWORD attrs = GetFileAttributesA(path);\n",
+        "    if (attrs == INVALID_FILE_ATTRIBUTES) return 0;\n",
+        "    return (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u;\n",
+        "#else\n",
+        "    struct stat st;\n",
+        "    if (lstat(path, &st) != 0) return 0;\n",
+        "    return S_ISLNK(st.st_mode);\n",
+        "#endif\n",
+        "}\n",
+        "\n",
+        "static int vw_is_regular_dir(const char *path) {\n",
+        "#ifdef _WIN32\n",
+        "    DWORD attrs = GetFileAttributesA(path);\n",
+        "    if (attrs == INVALID_FILE_ATTRIBUTES) return 0;\n",
+        "    if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) return 0;\n",
+        "    return (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u;\n",
+        "#else\n",
+        "    struct stat st;\n",
+        "    if (lstat(path, &st) != 0) return 0;\n",
+        "    return S_ISDIR(st.st_mode);\n",
+        "#endif\n",
+        "}\n",
+        "\n",
+        "static int vw_is_system_root_symlink(const char *path) {\n",
+        "#ifdef __APPLE__\n",
+        "    const char *exp = NULL;\n",
+        "    char target[64];\n",
+        "    ssize_t n = 0;\n",
+        "    if (!path) return 0;\n",
+        "    if (strcmp(path, \"/tmp\") == 0) exp = \"private/tmp\";\n",
+        "    else if (strcmp(path, \"/var\") == 0) exp = \"private/var\";\n",
+        "    else if (strcmp(path, \"/etc\") == 0) exp = \"private/etc\";\n",
+        "    else return 0;\n",
+        "    n = readlink(path, target, sizeof(target) - 1u);\n",
+        "    if (n <= 0 || (size_t)n >= sizeof(target)) return 0;\n",
+        "    target[(size_t)n] = '\\0';\n",
+        "    return strcmp(target, exp) == 0 || (target[0] == '/' && strcmp(target + 1, exp) == 0);\n",
+        "#else\n",
+        "    (void)path;\n",
+        "    return 0;\n",
+        "#endif\n",
+        "}\n",
+        "\n",
+        "static int vw_check_ancestors_nofollow(const char *path) {\n",
+        "    char prefix[VW_MAX_PATH];\n",
+        "    size_t len = 0u, i = 0u;\n",
+        "    if (!vw_valid_path_str(path)) return 0;\n",
+        "    len = strlen(path);\n",
+        "    for (i = 0u; i < len; ++i) {\n",
+        "        if (path[i] == '/' || path[i] == '\\\\') {\n",
+        "            if (i == 0u) continue;\n",
+        "            if (i == 2u && isalpha((unsigned char)path[0]) && path[1] == ':') continue;\n",
+        "            if (i == 1u && path[0] == '.') continue;\n",
+        "            memcpy(prefix, path, i);\n",
+        "            prefix[i] = '\\0';\n",
+        "            if (vw_is_system_root_symlink(prefix)) continue;\n",
+        "            if (vw_is_symlink_path(prefix)) return 0;\n",
+        "        }\n",
+        "    }\n",
+        "    return 1;\n",
+        "}\n",
+        "\n",
+        "static int vw_check_path_nofollow(const char *path, int want_dir) {\n",
+        "    if (!vw_check_ancestors_nofollow(path)) return 0;\n",
+        "    if (vw_is_symlink_path(path)) return 0;\n",
+        "    return want_dir ? vw_is_regular_dir(path) : vw_is_regular_file(path);\n",
+        "}\n",
+        "\n",
+        "static FILE *vw_open_regular_read(const char *path) {\n",
+        "    if (!vw_check_path_nofollow(path, 0)) return NULL;\n",
+        "#ifdef _WIN32\n",
+        "    return fopen(path, \"rb\");\n",
+        "#else\n",
+        "    struct stat st;\n",
+        "    int flags = O_RDONLY;\n",
+        "    int fd = -1;\n",
+        "    FILE *f = NULL;\n",
+        "#ifdef O_NOFOLLOW\n",
+        "    flags |= O_NOFOLLOW;\n",
+        "#endif\n",
+        "#ifdef O_NONBLOCK\n",
+        "    flags |= O_NONBLOCK;\n",
+        "#endif\n",
+        "    fd = open(path, flags);\n",
+        "    if (fd < 0) return NULL;\n",
+        "    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) { close(fd); return NULL; }\n",
+        "    f = fdopen(fd, \"rb\");\n",
+        "    if (!f) { close(fd); return NULL; }\n",
+        "    return f;\n",
+        "#endif\n",
+        "}\n",
+        "\n",
         "static int vw_append_file(srx_stage2_core__lex__SrcBuf_t *src, const char *path) {\n",
         "    FILE *f = NULL;\n",
         "    unsigned char chunk[4096];\n",
         "    size_t n = 0u;\n",
-        "    if (!vw_is_regular_file(path)) return 0;\n",
-        "    f = fopen(path, \"rb\");\n",
+        "    f = vw_open_regular_read(path);\n",
         "    if (!f) return 0;\n",
         "    while ((n = fread(chunk, 1u, sizeof(chunk), f)) > 0u) {\n",
         "        if (!vw_append_bytes(src, (const char *)chunk, n)) { fclose(f); return 0; }\n",
@@ -345,8 +590,8 @@ pub fn verify_worker_driver_c_source() -> &'static str {
         "static int vw_read_file_text(const char *path, char *buf, size_t cap) {\n",
         "    FILE *f = NULL;\n",
         "    size_t n = 0u;\n",
-        "    if (!vw_is_regular_file(path)) return 0;\n",
-        "    f = fopen(path, \"rb\");\n",
+        "    if (cap == 0u) return 0;\n",
+        "    f = vw_open_regular_read(path);\n",
         "    if (!f) return 0;\n",
         "    n = fread(buf, 1u, cap - 1u, f);\n",
         "    if (ferror(f) || !feof(f)) { fclose(f); return 0; }\n",
@@ -408,7 +653,14 @@ pub fn verify_worker_driver_c_source() -> &'static str {
         "\n",
         "static int vw_list_sn_stems(const char *src_dir, char stems[VW_MAX_MODS][VW_MAX_STEM], size_t *out_cnt) {\n",
         "    size_t cnt = 0u;\n",
+        "    if (!vw_check_ancestors_nofollow(src_dir)) return 0;\n",
+        "    if (vw_is_symlink_path(src_dir)) return 0;\n",
         "#ifdef _WIN32\n",
+        "    {\n",
+        "        DWORD dattrs = GetFileAttributesA(src_dir);\n",
+        "        if (dattrs == INVALID_FILE_ATTRIBUTES) { *out_cnt = 0u; return 1; }\n",
+        "        if ((dattrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u || (dattrs & FILE_ATTRIBUTE_DIRECTORY) == 0u) return 0;\n",
+        "    }\n",
         "    char pat[VW_MAX_PATH];\n",
         "    WIN32_FIND_DATAA fd;\n",
         "    HANDLE h = INVALID_HANDLE_VALUE;\n",
@@ -416,31 +668,51 @@ pub fn verify_worker_driver_c_source() -> &'static str {
         "    h = FindFirstFileA(pat, &fd);\n",
         "    if (h == INVALID_HANDLE_VALUE) { *out_cnt = 0u; return 1; }\n",
         "    do {\n",
-        "        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u) continue;\n",
-        "        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) continue;\n",
         "        size_t flen = strlen(fd.cFileName);\n",
-        "        if (flen > 3u && strcmp(fd.cFileName + flen - 3u, \".sn\") == 0 && flen - 3u < VW_MAX_STEM && cnt < VW_MAX_MODS) {\n",
-        "            memcpy(stems[cnt], fd.cFileName, flen - 3u);\n",
-        "            stems[cnt][flen - 3u] = '\\0';\n",
+        "        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) { FindClose(h); return 0; }\n",
+        "        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u) continue;\n",
+        "        if (flen > 3u && strcmp(fd.cFileName + flen - 3u, \".sn\") == 0) {\n",
+        "            size_t slen = flen - 3u;\n",
+        "            if (slen >= VW_MAX_STEM || cnt >= VW_MAX_MODS || !vw_is_ident(fd.cFileName, slen)) { FindClose(h); return 0; }\n",
+        "            memcpy(stems[cnt], fd.cFileName, slen);\n",
+        "            stems[cnt][slen] = '\\0';\n",
         "            cnt += 1u;\n",
         "        }\n",
         "    } while (FindNextFileA(h, &fd));\n",
         "    FindClose(h);\n",
         "#else\n",
-        "    DIR *d = opendir(src_dir);\n",
+        "    struct stat dst;\n",
+        "    DIR *d = NULL;\n",
         "    struct dirent *ent = NULL;\n",
-        "    if (!d) { *out_cnt = 0u; return 1; }\n",
+        "    if (lstat(src_dir, &dst) != 0) { *out_cnt = 0u; return 1; }\n",
+        "    if (S_ISLNK(dst.st_mode) || !S_ISDIR(dst.st_mode)) return 0;\n",
+        "    d = opendir(src_dir);\n",
+        "    if (!d) return 0;\n",
         "    while ((ent = readdir(d)) != NULL) {\n",
         "        size_t flen = strlen(ent->d_name);\n",
-        "        if (flen > 3u && strcmp(ent->d_name + flen - 3u, \".sn\") == 0 && flen - 3u < VW_MAX_STEM && cnt < VW_MAX_MODS) {\n",
-        "            memcpy(stems[cnt], ent->d_name, flen - 3u);\n",
-        "            stems[cnt][flen - 3u] = '\\0';\n",
+        "        if (flen > 3u && strcmp(ent->d_name + flen - 3u, \".sn\") == 0) {\n",
+        "            char epath[VW_MAX_PATH];\n",
+        "            size_t slen = flen - 3u;\n",
+        "            if (!vw_join_path(epath, sizeof(epath), src_dir, ent->d_name)) { closedir(d); return 0; }\n",
+        "            if (vw_is_symlink_path(epath)) { closedir(d); return 0; }\n",
+        "            if (!vw_is_regular_file(epath)) continue;\n",
+        "            if (slen >= VW_MAX_STEM || cnt >= VW_MAX_MODS || !vw_is_ident(ent->d_name, slen)) { closedir(d); return 0; }\n",
+        "            memcpy(stems[cnt], ent->d_name, slen);\n",
+        "            stems[cnt][slen] = '\\0';\n",
         "            cnt += 1u;\n",
         "        }\n",
         "    }\n",
         "    closedir(d);\n",
         "#endif\n",
-        "    if (cnt > 1u) qsort(stems, cnt, VW_MAX_STEM, vw_cmp_stem);\n",
+        "    if (cnt > 1u) {\n",
+        "        size_t i = 0u, j = 0u;\n",
+        "        qsort(stems, cnt, VW_MAX_STEM, vw_cmp_stem);\n",
+        "        for (i = 0u; i < cnt; ++i) {\n",
+        "            for (j = i + 1u; j < cnt; ++j) {\n",
+        "                if (vw_str_eq_ci(stems[i], stems[j])) return 0;\n",
+        "            }\n",
+        "        }\n",
+        "    }\n",
         "    *out_cnt = cnt;\n",
         "    return 1;\n",
         "}\n",
@@ -459,42 +731,98 @@ pub fn verify_worker_driver_c_source() -> &'static str {
         "    return 1;\n",
         "}\n",
         "\n",
+        "static int vw_is_section(const char *s, const char *hdr) {\n",
+        "    size_t hl = strlen(hdr);\n",
+        "    if (strncmp(s, hdr, hl) != 0) return 0;\n",
+        "    s += hl;\n",
+        "    while (*s == ' ' || *s == '\\t') ++s;\n",
+        "    return *s == '\\0' || *s == '#';\n",
+        "}\n",
+        "\n",
+        "static void vw_strip_comment(char *line) {\n",
+        "    int in_q = 0, esc = 0;\n",
+        "    char *p = line;\n",
+        "    while (*p != '\\0') {\n",
+        "        if (in_q) {\n",
+        "            if (esc) esc = 0;\n",
+        "            else if (*p == '\\\\') esc = 1;\n",
+        "            else if (*p == '\"') in_q = 0;\n",
+        "        } else if (*p == '\"') {\n",
+        "            in_q = 1;\n",
+        "        } else if (*p == '#') {\n",
+        "            *p = '\\0';\n",
+        "            return;\n",
+        "        }\n",
+        "        ++p;\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "static const char *vw_find_key_eq(const char *s, const char *key) {\n",
+        "    size_t kl = strlen(key);\n",
+        "    int in_q = 0, esc = 0;\n",
+        "    const char *p = s;\n",
+        "    while (*p != '\\0') {\n",
+        "        if (in_q) {\n",
+        "            if (esc) esc = 0;\n",
+        "            else if (*p == '\\\\') esc = 1;\n",
+        "            else if (*p == '\"') in_q = 0;\n",
+        "            ++p; continue;\n",
+        "        }\n",
+        "        if (*p == '\"') { in_q = 1; ++p; continue; }\n",
+        "        if (strncmp(p, key, kl) == 0 && (p == s || (!isalnum((unsigned char)p[-1]) && p[-1] != '_'))) {\n",
+        "            const char *q = p + kl;\n",
+        "            while (*q == ' ' || *q == '\\t') ++q;\n",
+        "            if (*q == '=') return q;\n",
+        "        }\n",
+        "        ++p;\n",
+        "    }\n",
+        "    return NULL;\n",
+        "}\n",
+        "\n",
         "static int vw_parse_manifest(const char *text, char *entry, size_t entry_cap, char deps[VW_MAX_DEPS][VW_MAX_PATH], size_t *dep_cnt) {\n",
         "    const char *p = text;\n",
-        "    int in_pkg = 0;\n",
-        "    int in_deps = 0;\n",
+        "    int in_pkg = 0, in_deps = 0, saw_entry = 0;\n",
         "    *dep_cnt = 0u;\n",
         "    entry[0] = '\\0';\n",
         "    while (*p != '\\0') {\n",
         "        char line[1024];\n",
         "        size_t n = 0u;\n",
+        "        const char *s = NULL;\n",
         "        while (*p != '\\0' && *p != '\\n') {\n",
-        "            if (n + 1u < sizeof(line) && *p != '\\r') line[n++] = *p;\n",
+        "            if (*p != '\\r') {\n",
+        "                if (n + 1u >= sizeof(line)) return 0;\n",
+        "                line[n++] = *p;\n",
+        "            }\n",
         "            ++p;\n",
         "        }\n",
         "        if (*p == '\\n') ++p;\n",
         "        line[n] = '\\0';\n",
-        "        const char *s = vw_skip_ws(line);\n",
+        "        s = vw_skip_ws(line);\n",
         "        if (*s == '\\0' || *s == '#') continue;\n",
         "        if (*s == '[') {\n",
-        "            in_pkg = (strncmp(s, \"[package]\", 9u) == 0);\n",
-        "            in_deps = (strncmp(s, \"[dependencies]\", 14u) == 0);\n",
+        "            in_pkg = vw_is_section(s, \"[package]\");\n",
+        "            in_deps = vw_is_section(s, \"[dependencies]\");\n",
         "            continue;\n",
         "        }\n",
-        "        if (in_pkg && strncmp(s, \"entry\", 5u) == 0) {\n",
-        "            const char *eq = strchr(s, '=');\n",
-        "            if (eq) (void)vw_extract_quoted(eq + 1, entry, entry_cap);\n",
+        "        vw_strip_comment(line);\n",
+        "        s = vw_skip_ws(line);\n",
+        "        if (*s == '\\0') continue;\n",
+        "        if (in_pkg && strncmp(s, \"entry\", 5u) == 0 && (s[5] == ' ' || s[5] == '\\t' || s[5] == '=')) {\n",
+        "            const char *eq = strchr(s + 5, '=');\n",
+        "            if (saw_entry || !eq || !vw_extract_quoted(eq + 1, entry, entry_cap)) return 0;\n",
+        "            if (vw_is_forbidden_utf8((const unsigned char *)entry, strlen(entry))) return 0;\n",
+        "            saw_entry = 1;\n",
         "        } else if (in_deps) {\n",
-        "            const char *pp = strstr(s, \"path\");\n",
-        "            if (pp && *dep_cnt < VW_MAX_DEPS) {\n",
-        "                const char *eq = strchr(pp, '=');\n",
-        "                if (eq && vw_extract_quoted(eq + 1, deps[*dep_cnt], VW_MAX_PATH)) {\n",
-        "                    *dep_cnt += 1u;\n",
-        "                }\n",
+        "            const char *eq = vw_find_key_eq(s, \"path\");\n",
+        "            if (eq) {\n",
+        "                if (*dep_cnt >= VW_MAX_DEPS) return 0;\n",
+        "                if (!vw_extract_quoted(eq + 1, deps[*dep_cnt], VW_MAX_PATH)) return 0;\n",
+        "                if (vw_is_forbidden_utf8((const unsigned char *)deps[*dep_cnt], strlen(deps[*dep_cnt]))) return 0;\n",
+        "                *dep_cnt += 1u;\n",
         "            }\n",
         "        }\n",
         "    }\n",
-        "    return entry[0] != '\\0';\n",
+        "    return saw_entry && entry[0] != '\\0';\n",
         "}\n",
         "\n",
         "static int vw_load_pkg_rec(\n",
@@ -518,23 +846,24 @@ pub fn verify_worker_driver_c_source() -> &'static str {
         "    char stems[VW_MAX_MODS][VW_MAX_STEM];\n",
         "    size_t stem_cnt = 0u;\n",
         "    if (depth > 4) return 0;\n",
+        "    if (!vw_valid_path_str(manifest_path) || !vw_check_path_nofollow(manifest_path, 0)) return 0;\n",
         "    if (!vw_read_file_text(manifest_path, toml_text, sizeof(toml_text))) return 0;\n",
         "    if (!vw_parse_manifest(toml_text, entry, sizeof(entry), deps, &dep_cnt)) return 0;\n",
-        "    if (strstr(entry, \"..\") != NULL || entry[0] == '/' || entry[0] == '\\\\') return 0;\n",
+        "    if (entry[0] == '\\0' || entry[0] == '/' || entry[0] == '\\\\' || strchr(entry, ':') != NULL) return 0;\n",
+        "    if (strstr(entry, \"..\") != NULL || !vw_valid_path_str(entry)) return 0;\n",
         "    vw_parent_dir(manifest_path, pkg_dir, sizeof(pkg_dir));\n",
         "    if (!is_root) {\n",
         "        for (size_t v = 0u; v < *visited_cnt; ++v) {\n",
         "            if (strcmp(visited[v], pkg_dir) == 0) return 1;\n",
         "        }\n",
-        "        if (*visited_cnt < VW_MAX_VISITED) {\n",
-        "            strncpy(visited[*visited_cnt], pkg_dir, VW_MAX_PATH - 1u);\n",
-        "            visited[*visited_cnt][VW_MAX_PATH - 1u] = '\\0';\n",
-        "            *visited_cnt += 1u;\n",
-        "        }\n",
+        "        if (*visited_cnt >= VW_MAX_VISITED || !vw_copy_checked(visited[*visited_cnt], VW_MAX_PATH, pkg_dir)) return 0;\n",
+        "        *visited_cnt += 1u;\n",
         "    }\n",
         "    for (size_t d = 0u; d < dep_cnt; ++d) {\n",
         "        char dep_dir[VW_MAX_PATH];\n",
         "        char dep_manifest[VW_MAX_PATH];\n",
+        "        if (deps[d][0] == '\\0' || deps[d][0] == '/' || deps[d][0] == '\\\\' || strchr(deps[d], ':') != NULL) return 0;\n",
+        "        if (!vw_valid_path_str(deps[d])) return 0;\n",
         "        if (!vw_join_path(dep_dir, sizeof(dep_dir), pkg_dir, deps[d])) return 0;\n",
         "        if (!vw_join_path(dep_manifest, sizeof(dep_manifest), dep_dir, \"sn.toml\")) return 0;\n",
         "        if (!vw_load_pkg_rec(dep_manifest, 0, depth + 1, src, root_start_off, emitted, emitted_cnt, visited, visited_cnt)) return 0;\n",
@@ -548,15 +877,13 @@ pub fn verify_worker_driver_c_source() -> &'static str {
         "    for (size_t i = 0u; i < stem_cnt; ++i) {\n",
         "        char fname[VW_MAX_STEM + 8u];\n",
         "        char fpath[VW_MAX_PATH];\n",
-        "        snprintf(fname, sizeof(fname), \"%s.sn\", stems[i]);\n",
+        "        int fnl = snprintf(fname, sizeof(fname), \"%s.sn\", stems[i]);\n",
+        "        if (fnl < 0 || (size_t)fnl >= sizeof(fname)) return 0;\n",
         "        if (is_root && strcmp(fname, entry_base) == 0) continue;\n",
         "        if (!is_root && (strcmp(fname, \"lib.sn\") == 0 || strcmp(fname, \"main.sn\") == 0)) continue;\n",
         "        if (vw_has_stem(emitted, *emitted_cnt, stems[i])) continue;\n",
-        "        if (*emitted_cnt < VW_MAX_MODS) {\n",
-        "            strncpy(emitted[*emitted_cnt], stems[i], VW_MAX_STEM - 1u);\n",
-        "            emitted[*emitted_cnt][VW_MAX_STEM - 1u] = '\\0';\n",
-        "            *emitted_cnt += 1u;\n",
-        "        }\n",
+        "        if (*emitted_cnt >= VW_MAX_MODS || !vw_copy_checked(emitted[*emitted_cnt], VW_MAX_STEM, stems[i])) return 0;\n",
+        "        *emitted_cnt += 1u;\n",
         "        if (!vw_join_path(fpath, sizeof(fpath), src_dir, fname)) return 0;\n",
         "        if (!vw_append_str(src, \"mod \")) return 0;\n",
         "        if (!vw_append_str(src, stems[i])) return 0;\n",
@@ -682,10 +1009,13 @@ fn default_worker_bin_path(repo_root: &Path) -> PathBuf {
         .join(crate::compiler::exe_name("sn-verify-worker"))
 }
 
-fn compute_worker_stamp(repo_root: &Path, cc_bin: &str) -> Result<String, String> {
+fn compute_worker_stamp(repo_root: &Path, cc_bin: &str, out_path: &Path) -> Result<String, String> {
     let mut preimage = String::new();
     preimage.push_str("cc=");
     preimage.push_str(cc_bin);
+    preimage.push('\n');
+    preimage.push_str("out=");
+    preimage.push_str(&out_path.to_string_lossy());
     preimage.push('\n');
     for rel in [
         "wave4/selfhost/src/lex.sn",
@@ -783,15 +1113,16 @@ pub fn build_verify_worker(
 
     let toolchain = crate::verify::detect_c11_cc_for_probe()?;
     let build_dir = repo_root.join(WORKER_BUILD_REL);
+    crate::reject_symlink_ancestors(&build_dir)?;
     let stamp_path = build_dir.join(WORKER_STAMP_NAME);
-    let stamp = compute_worker_stamp(repo_root, &toolchain.bin)?;
+    let stamp = compute_worker_stamp(repo_root, &toolchain.bin, &out_path)?;
 
     let bin_ready = fs::symlink_metadata(&out_path)
         .is_ok_and(|m| !crate::is_symlink_or_reparse(&m) && m.file_type().is_file());
     let stamp_match = fs::symlink_metadata(&stamp_path)
         .is_ok_and(|m| !crate::is_symlink_or_reparse(&m) && m.file_type().is_file())
         && crate::read_regular_utf8_capped(&stamp_path, 4096).is_ok_and(|s| s == stamp);
-    if bin_ready && stamp_match {
+    if out_override.is_none() && bin_ready && stamp_match {
         return Ok(out_path);
     }
 
@@ -869,8 +1200,173 @@ pub fn build_verify_worker(
             ver_out.status.code()
         ));
     }
+    smoke_test_verify_worker(&out_path)?;
     crate::write_atomic_nofollow(&stamp_path, stamp.as_bytes())?;
     Ok(out_path)
+}
+
+fn json_escape_str(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn run_worker_frame(bin_path: &Path, body: &[u8]) -> Result<(Option<i32>, String), String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new(bin_path)
+        .args(["worker", "--stdio"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Failed spawning sn-verify-worker smoke test: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let header = format!("Content-Length: {}\r\n\r\n", body.len());
+        stdin
+            .write_all(header.as_bytes())
+            .and_then(|()| stdin.write_all(body))
+            .map_err(|e| format!("Failed writing smoke frame to sn-verify-worker: {e}"))?;
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("Failed waiting for sn-verify-worker smoke test: {e}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    Ok((output.status.code(), stdout))
+}
+
+fn smoke_test_verify_worker(bin_path: &Path) -> Result<(), String> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!(
+        "sn-xtask-verify-worker-smoke-{}-{nanos}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    crate::ensure_safe_dir_nofollow(&tmp)?;
+    let res = (|| -> Result<(), String> {
+        let ok_sn = tmp.join("ok.sn");
+        crate::write_atomic_nofollow(&ok_sn, b"pub fn ok(x: U32) -> U32 ! {} { x }\n")?;
+        let ok_esc = json_escape_str(&ok_sn.to_string_lossy());
+
+        let valid_req = format!("{{\"schema_version\":1,\"op\":\"check\",\"path\":\"{ok_esc}\"}}");
+        let (code, resp) = run_worker_frame(bin_path, valid_req.as_bytes())?;
+        if code != Some(0) || !resp.contains("Content-Length:") || !resp.contains("\"ok\":true") {
+            return Err(format!(
+                "verify-worker valid check failed ({code:?}): {resp}"
+            ));
+        }
+
+        let mut nul_req = valid_req.into_bytes();
+        nul_req.extend_from_slice(b"\0tail");
+        let (code, resp) = run_worker_frame(bin_path, &nul_req)?;
+        if code != Some(2) || !resp.contains("\"ok\":false") {
+            return Err(format!(
+                "verify-worker NUL frame unexpected ({code:?}): {resp}"
+            ));
+        }
+
+        for (label, bad_json) in [
+            (
+                "dup schema_version",
+                format!(
+                    "{{\"schema_version\":1,\"schema_version\":1,\"op\":\"check\",\"path\":\"{ok_esc}\"}}"
+                ),
+            ),
+            (
+                "dup path",
+                format!(
+                    "{{\"schema_version\":1,\"op\":\"check\",\"path\":\"{ok_esc}\",\"path\":\"{ok_esc}\"}}"
+                ),
+            ),
+            (
+                "leading-zero schema_version",
+                format!("{{\"schema_version\":01,\"op\":\"check\",\"path\":\"{ok_esc}\"}}"),
+            ),
+            (
+                "overflow schema_version",
+                format!(
+                    "{{\"schema_version\":18446744073709551617,\"op\":\"check\",\"path\":\"{ok_esc}\"}}"
+                ),
+            ),
+            (
+                "padded whitespace path",
+                "{\"schema_version\":1,\"op\":\"check\",\"path\":\" a.sn\"}".to_owned(),
+            ),
+            (
+                "mixed separator path",
+                "{\"schema_version\":1,\"op\":\"check\",\"path\":\"a/b\\\\c.sn\"}".to_owned(),
+            ),
+        ] {
+            let (code, resp) = run_worker_frame(bin_path, bad_json.as_bytes())?;
+            if code != Some(0) || !resp.contains("\"ok\":false") {
+                return Err(format!(
+                    "verify-worker {label} unexpected ({code:?}): {resp}"
+                ));
+            }
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let real_dir = tmp.join("real");
+            crate::ensure_safe_dir_nofollow(&real_dir)?;
+            let real_sn = real_dir.join("mod.sn");
+            crate::write_atomic_nofollow(&real_sn, b"pub fn ok(x: U32) -> U32 ! {} { x }\n")?;
+            let real_toml = real_dir.join("sn.toml");
+            crate::write_atomic_nofollow(&real_toml, STAGE_STAGE2_CORE_TOML.as_bytes())?;
+            let link_dir = tmp.join("link_dir");
+            symlink(&real_dir, &link_dir).map_err(|e| e.to_string())?;
+            for (label, op, target) in [
+                ("symlink check", "check", link_dir.join("mod.sn")),
+                ("symlink pkg-check", "pkg-check", link_dir.join("sn.toml")),
+            ] {
+                let esc = json_escape_str(&target.to_string_lossy());
+                let req = format!("{{\"schema_version\":1,\"op\":\"{op}\",\"path\":\"{esc}\"}}");
+                let (code, resp) = run_worker_frame(bin_path, req.as_bytes())?;
+                if !resp.contains("\"ok\":false") {
+                    return Err(format!(
+                        "verify-worker {label} unexpected ({code:?}): {resp}"
+                    ));
+                }
+            }
+
+            let pkg_dir = tmp.join("sym_pkg");
+            let ext_src = tmp.join("ext_src");
+            crate::ensure_safe_dir_nofollow(&pkg_dir)?;
+            crate::ensure_safe_dir_nofollow(&ext_src)?;
+            crate::write_atomic_nofollow(
+                &ext_src.join("helper.sn"),
+                b"pub fn h() -> U32 ! {} { 1 }\n",
+            )?;
+            crate::write_atomic_nofollow(
+                &ext_src.join("lib.sn"),
+                b"pub fn main_ok() -> U32 ! {} { 1 }\n",
+            )?;
+            let pkg_toml = pkg_dir.join("sn.toml");
+            crate::write_atomic_nofollow(&pkg_toml, STAGE_STAGE2_CORE_TOML.as_bytes())?;
+            symlink(&ext_src, pkg_dir.join("src")).map_err(|e| e.to_string())?;
+            let esc = json_escape_str(&pkg_toml.to_string_lossy());
+            let req = format!("{{\"schema_version\":1,\"op\":\"pkg-check\",\"path\":\"{esc}\"}}");
+            let (code, resp) = run_worker_frame(bin_path, req.as_bytes())?;
+            if !resp.contains("\"ok\":false") {
+                return Err(format!(
+                    "verify-worker symlink src pkg-check unexpected ({code:?}): {resp}"
+                ));
+            }
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&tmp);
+    res
 }
 
 #[cfg(test)]
@@ -891,5 +1387,13 @@ mod tests {
         assert!(src.contains("S_ISREG"));
         assert!(src.contains("FindFirstFileA"));
         assert!(src.contains("calloc(1u, sizeof(*src))"));
+        assert!(src.contains("O_NOFOLLOW"));
+        assert!(src.contains("O_NONBLOCK"));
+        assert!(src.contains("vw_check_path_nofollow"));
+        assert!(src.contains("vw_is_system_root_symlink"));
+        assert!(src.contains("vw_valid_path_str"));
+        assert!(src.contains("vw_parse_u64"));
+        assert!(src.contains("memchr"));
+        assert!(!src.contains("strncpy"));
     }
 }
