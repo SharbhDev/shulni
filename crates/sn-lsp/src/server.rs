@@ -283,7 +283,10 @@ impl LspServer {
                 return joined;
             }
         }
-        if norm.is_relative()
+        let has_leading_sep = raw_path.starts_with('/') || raw_path.starts_with('\\');
+        if !has_leading_sep
+            && !norm.has_root()
+            && norm.is_relative()
             && let Some(joined) = join_normal_components(&norm)
         {
             return joined;
@@ -6828,6 +6831,10 @@ mod tests {
             "graph_summary_test.sn"
         );
         assert_eq!(srv.graph_summary_rel_path("lib/mod.sn"), "lib/mod.sn");
+        assert_ne!(
+            srv.graph_summary_rel_path("\\tmp\\outside.sn"),
+            "tmp/outside.sn"
+        );
 
         let uri = "file:///tmp/graph_summary_test.sn";
         let open = format!(
