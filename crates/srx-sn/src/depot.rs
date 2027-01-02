@@ -443,12 +443,76 @@ pub fn parse_c11_toolchain_pins(yaml_text: &str) -> Vec<(String, String)> {
     pins
 }
 
+fn strip_c11_line_splices_once(input: &str) -> (String, bool) {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    let mut changed = false;
+    while i < bytes.len() {
+        let prefix_len = if bytes[i] == b'\\' {
+            1
+        } else if bytes[i..].starts_with(b"??/") {
+            3
+        } else {
+            0
+        };
+        if prefix_len > 0 {
+            let mut j = i + prefix_len;
+            while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'\n' {
+                i = j + 1;
+                changed = true;
+                continue;
+            }
+        }
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    (out, changed)
+}
+
+fn strip_c11_token_paste_ops(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let op_len = if bytes[i..].starts_with(b"##") {
+            2
+        } else if bytes[i..].starts_with(b"%:%:") {
+            4
+        } else {
+            0
+        };
+        if op_len > 0 {
+            while out.ends_with([' ', '\t']) {
+                let _ = out.pop();
+            }
+            i += op_len;
+            while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+                i += 1;
+            }
+            continue;
+        }
+        let Some(ch) = input[i..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 fn collapse_c11_line_splices(input: &str) -> String {
     let mut cur = input.to_owned();
     loop {
-        let next = cur.replace("\\\n", "").replace("??/\n", "");
-        if next.len() == cur.len() {
-            return next;
+        let (next, changed) = strip_c11_line_splices_once(&cur);
+        if !changed {
+            return strip_c11_token_paste_ops(&next);
         }
         cur = next;
     }
@@ -3675,5 +3739,24 @@ mod tests {
                 "expected rejection for manifest containing {bad_char:?}"
             );
         }
+    }
+
+    #[test]
+    fn crypto_exclusion_catches_whitespace_line_splices_and_token_pasting() {
+        for forbidden in [
+            "int mlkem\\ \n768 = 1;",
+            "int srx_??/\t \npqc_init = 1;",
+            "#define F srx_ ## pqc_sign\n",
+            "#define G ed25519_ %:%: sign\n",
+        ] {
+            assert!(
+                verify_tier1_c11_crypto_exclusion(forbidden).is_err(),
+                "expected crypto exclusion rejection for {forbidden:?}"
+            );
+        }
+        assert!(
+            verify_tier1_c11_crypto_exclusion("#define JOIN(a, b) a ## b\nint ok = JOIN(1, 2);\n")
+                .is_ok()
+        );
     }
 }
