@@ -601,7 +601,7 @@ impl<'a> SmtEmitter<'a> {
                 ..
             } => {
                 let ty = self.resolve_expr_ty(ctx, inner);
-                Some(bit_not_ty(ty.as_ref(), inner))
+                Some(bit_not_ty(ty.as_ref()))
             }
             Expr::Bin {
                 op: op @ (BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr),
@@ -2184,34 +2184,80 @@ impl<'a> SmtEmitter<'a> {
                     b_ctx.remove_prefix(var);
                     b_ctx.shadowed_names.insert(var.clone());
                     if let (Some(ss), Some(es)) = (start_sort, end_sort)
-                        && let Some(loop_sort) = arith_bv_sort(
+                        && let Some(var_sort) = arith_bv_sort(
                             ss,
                             is_int_literal_expr(start),
                             es,
                             is_int_literal_expr(end),
                         )
-                        && let Some(loop_ty) = loop_sort.to_ir_ty()
+                        && let Some(loop_ty) = var_sort.to_ir_ty()
                     {
-                        let is_signed = matches!(loop_sort, SmtSort::Bv { signed: true, .. });
-                        let (ge_op, lt_op) = if is_signed {
-                            ("bvsge", "bvslt")
-                        } else {
-                            ("bvuge", "bvult")
+                        let is_signed = matches!(var_sort, SmtSort::Bv { signed: true, .. });
+                        let counter_sort = SmtSort::Bv {
+                            bits: 64,
+                            signed: is_signed,
                         };
+                        let narrow = var_sort != counter_sort;
+                        let (ge_op, le_op, lt_op) = if is_signed {
+                            ("bvsge", "bvsle", "bvslt")
+                        } else {
+                            ("bvuge", "bvule", "bvult")
+                        };
+                        let sc64 = s_enc
+                            .as_ref()
+                            .and_then(|st| coerce_term_to_sort(st, counter_sort));
+                        let ec64 = e_enc
+                            .as_ref()
+                            .and_then(|et| coerce_term_to_sort(et, counter_sort));
                         let var_mutated = path_is_mutated(var, &mutated);
-                        let iv_sym = b_ctx.fresh_sym(var, loop_sort);
-                        b_ctx.var_tys.insert(var.clone(), loop_ty);
-                        b_ctx.ssa.insert(var.clone(), (iv_sym.clone(), loop_sort));
-                        if !var_mutated
-                            && let Some(ref st) = s_enc
-                            && let Some(sc) = coerce_term_to_sort(st, loop_sort)
-                        {
-                            b_ctx.asserts.push(format!("({ge_op} {iv_sym} {sc})"));
+                        let iv_sym = b_ctx.fresh_sym(var, var_sort);
+                        b_ctx.var_tys.insert(var.clone(), loop_ty.clone());
+                        b_ctx.ssa.insert(var.clone(), (iv_sym.clone(), var_sort));
+                        if let (Some(sc), Some(ec)) = (&sc64, &ec64) {
+                            b_ctx.asserts.push(format!("({lt_op} {sc} {ec})"));
                         }
-                        if let Some(ref et) = e_enc
-                            && let Some(ec) = coerce_term_to_sort(et, loop_sort)
+                        if !narrow {
+                            if !var_mutated && let Some(ref sc) = sc64 {
+                                b_ctx.asserts.push(format!("({ge_op} {iv_sym} {sc})"));
+                            }
+                            if let Some(ref ec) = ec64 {
+                                b_ctx.asserts.push(format!("({lt_op} {iv_sym} {ec})"));
+                            }
+                        } else if let Some((t_lo, t_hi)) = crate::domain::int_ty_bounds(&loop_ty)
+                            && let Some(i64_sym) = coerce_term_to_sort(
+                                &EncTerm {
+                                    expr: iv_sym.clone(),
+                                    sort: var_sort,
+                                    is_lit: None,
+                                },
+                                counter_sort,
+                            )
                         {
-                            b_ctx.asserts.push(format!("({lt_op} {iv_sym} {ec})"));
+                            let t_hi_plus_1_bv64 = bv_lit_i128(t_hi + 1, 64);
+                            let no_wrap = if is_signed {
+                                let t_lo_bv64 = bv_lit_i128(t_lo, 64);
+                                match (&sc64, &ec64) {
+                                    (Some(sc), Some(ec)) => Some(format!(
+                                        "(and ({ge_op} {sc} {t_lo_bv64}) ({le_op} {ec} {t_hi_plus_1_bv64}))"
+                                    )),
+                                    _ => None,
+                                }
+                            } else {
+                                ec64.as_ref()
+                                    .map(|ec| format!("({le_op} {ec} {t_hi_plus_1_bv64})"))
+                            };
+                            if let Some(nw) = no_wrap {
+                                if !var_mutated && let Some(ref sc) = sc64 {
+                                    b_ctx
+                                        .asserts
+                                        .push(format!("(=> {nw} ({ge_op} {i64_sym} {sc}))"));
+                                }
+                                if let Some(ref ec) = ec64 {
+                                    b_ctx
+                                        .asserts
+                                        .push(format!("(=> {nw} ({lt_op} {i64_sym} {ec}))"));
+                                }
+                            }
                         }
                     }
                     let _ = self.walk_stmts(body, &mut b_ctx, false);

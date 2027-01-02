@@ -1110,6 +1110,7 @@ impl<'a> Analyzer<'a> {
             };
             // `/=` also traps when the place cannot hold the quotient.
             let quotient_escapes = compound && is_div && op_may_be_signed && {
+                let (li_s, _) = wrap_interval_64(li, true);
                 let (ri_s, _) = wrap_interval_64(ri, true);
                 match lhs_ty.as_ref().map(unwrap_ref_ty) {
                     Some(t) if is_signed_int_ir_ty(t) => {
@@ -1117,7 +1118,7 @@ impl<'a> Analyzer<'a> {
                             && crate::domain::int_ty_bounds(t)
                                 .is_some_and(|(lo, _)| li.contains(lo))
                     }
-                    _ => ri_s.lo < 0 && li.hi > 0,
+                    _ => (ri_s.lo < 0 && li_s.hi > 0) || (li_s.lo < 0 && ri_s.hi > 0),
                 }
             };
             if signed_min_risk || quotient_escapes {
@@ -1532,10 +1533,7 @@ impl<'a> Analyzer<'a> {
                         } else {
                             env.eval_interval(&compound, &self.consts).0
                         };
-                        if matches!(
-                            bop,
-                            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
-                        ) {
+                        if matches!(bop, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div) {
                             if let Some(ty_iv) = self
                                 .resolve_path_ty(name, fields)
                                 .and_then(|t| Interval::from_ir_ty(unwrap_ref_ty(&t)))
@@ -1719,26 +1717,42 @@ impl<'a> Analyzer<'a> {
                         && is_int_ir_ty(st)
                         && is_int_ir_ty(et)
                     {
-                        let loop_ty = arith_int_ty(
-                            st,
+                        let var_ty = arith_int_ty(
+                            unwrap_ref_ty(st),
                             is_int_literal_expr(start),
-                            et,
+                            unwrap_ref_ty(et),
                             is_int_literal_expr(end),
                         );
-                        let (lo_iv, lo_kept) =
-                            convert_to_ty(raw_lo_iv, &loop_ty).unwrap_or((raw_lo_iv, true));
-                        let (hi_iv, hi_kept) =
-                            convert_to_ty(raw_hi_iv, &loop_ty).unwrap_or((raw_hi_iv, true));
+                        let counter_ty = if is_signed_int_ir_ty(&var_ty) {
+                            IrTy::I64
+                        } else {
+                            IrTy::U64
+                        };
+                        let narrow = var_ty != counter_ty;
+                        let (lo64_iv, lo_kept) =
+                            convert_to_ty(raw_lo_iv, &counter_ty).unwrap_or((raw_lo_iv, true));
+                        let (hi64_iv, hi_kept) =
+                            convert_to_ty(raw_hi_iv, &counter_ty).unwrap_or((raw_hi_iv, true));
                         let var_mutated = path_is_mutated(var, &mutated);
-                        let iter_hi = hi_iv.hi.saturating_sub(1);
-                        if lo_iv.lo > iter_hi {
+                        if lo64_iv.is_empty() || hi64_iv.is_empty() || lo64_iv.lo >= hi64_iv.hi {
                             body_env.unreachable = true;
                         } else {
-                            let ty_iv = Interval::from_ir_ty(&loop_ty);
-                            let iter_lo = if var_mutated {
-                                ty_iv.map_or(i128::MIN / 4, |t| t.lo)
+                            let ty_iv = Interval::from_ir_ty(&var_ty);
+                            let no_wrap = !narrow
+                                || ty_iv
+                                    .is_some_and(|t| lo64_iv.lo >= t.lo && hi64_iv.hi <= t.hi + 1);
+                            let (iter_lo, iter_hi) = if no_wrap {
+                                let lo = if var_mutated {
+                                    ty_iv.map_or(i128::MIN / 4, |t| t.lo)
+                                } else {
+                                    ty_iv.map_or(lo64_iv.lo, |t| lo64_iv.lo.max(t.lo))
+                                };
+                                let hi = ty_iv.map_or(hi64_iv.hi.saturating_sub(1), |t| {
+                                    hi64_iv.hi.saturating_sub(1).min(t.hi)
+                                });
+                                (lo, hi)
                             } else {
-                                lo_iv.lo
+                                ty_iv.map_or((i128::MIN / 4, i128::MAX / 4), |t| (t.lo, t.hi))
                             };
                             let dot_prefix = format!("{var}.");
                             let saved_tys: Vec<(String, IrTy)> = self
@@ -1749,7 +1763,7 @@ impl<'a> Analyzer<'a> {
                                 .collect();
                             self.var_tys
                                 .retain(|k, _| k != var && !k.starts_with(&dot_prefix));
-                            self.var_tys.insert(var.clone(), loop_ty.clone());
+                            self.var_tys.insert(var.clone(), var_ty.clone());
                             body_env.clear_ty_bounds(var);
                             if let Some(t_iv) = ty_iv {
                                 body_env.set_ty_bound(var, t_iv);
@@ -1757,7 +1771,8 @@ impl<'a> Analyzer<'a> {
                             body_env.set_var(var, Interval::new(iter_lo, iter_hi), None);
                             let mut end_muts = BTreeSet::new();
                             collect_expr_mutated(end, &self.mut_ref_env, &mut end_muts);
-                            if !var_mutated
+                            if no_wrap
+                                && !var_mutated
                                 && lo_kept
                                 && let Some(LinearForm::Alias(ls)) = lo_form
                                 && !path_is_mutated(&ls, &mutated)
@@ -1766,7 +1781,8 @@ impl<'a> Analyzer<'a> {
                             {
                                 body_env.add_diff(&ls, var, 0);
                             }
-                            if hi_kept
+                            if no_wrap
+                                && hi_kept
                                 && let Some(LinearForm::Alias(hs)) = hi_form
                                 && !path_is_mutated(&hs, &mutated)
                                 && !path_conflicts_with(&hs, var)
@@ -2492,7 +2508,7 @@ impl<'a> Analyzer<'a> {
             } => {
                 let ty = resolve_ty_in(self.module, var_tys, inner)
                     .or_else(|| self.infer_expr_ty_in(var_tys, active_locals, inner));
-                Some(bit_not_ty(ty.as_ref(), inner))
+                Some(bit_not_ty(ty.as_ref()))
             }
             Expr::ArrayLit(items, _) => items
                 .first()
@@ -3232,7 +3248,7 @@ fn eval_const_typed(
                 srx_sn::frontend::UnOp::Not => Some((i128::from(v == 0), IrTy::Bool)),
                 srx_sn::frontend::UnOp::BitNot => {
                     let u = u128::from_le_bytes(v.to_le_bytes()) as u64;
-                    let w = bit_not_ty(Some(&ty), inner);
+                    let w = bit_not_ty(Some(&ty));
                     Some((coerce_const_i128(i128::from(!u), &w)?, w))
                 }
             }

@@ -1405,7 +1405,7 @@ impl RelEnv {
                 ..
             } => {
                 let t = self.expr_int_ty(inner, consts)?;
-                Some(bit_not_ty(Some(&t), inner))
+                Some(bit_not_ty(Some(&t)))
             }
             Expr::Bin {
                 op: op @ (BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr),

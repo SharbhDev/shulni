@@ -2283,8 +2283,8 @@ pub fn index_in_loop_with_forward(c: &mut Ctr, n: U64) -> U64 ! {} requires c.v 
 
 #[test]
 fn rfc_p3_transitive_opaque_secret_vacuous_requires_shrink_and_cache() -> Result<(), String> {
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.53");
-    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.50");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION, "sn-verify-v1.54");
+    assert_eq!(sn_verify::cache::VERIFIER_VERSION_V2, "sn-verify-v2.51");
 
     let src = "\
 @trusted_extern
@@ -7245,6 +7245,99 @@ pub fn buggy_try_return_add_trap(x: U8) -> Result<U8, U32> ! {} requires x == 25
             ens.status,
             sn_verify::ObligationStatus::Unknown,
             "{name} Ensures must be Unknown, got {f:#?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn v1_bitnot_signed_lit_narrow_for_range_and_divrem_assign_parity() -> Result<(), String> {
+    let src = "\
+const C_BITNOT_NEG: Bool = (~(-0)) < 0
+
+pub fn buggy_bitnot_neg_lit_cmp() -> Bool ! {} ensures result == false {
+    (~(-0)) < 0
+}
+
+pub fn ok_bitnot_neg_lit_cmp() -> Bool ! {} ensures result == true {
+    if (~(-0)) < 0 {
+        return true
+    }
+    false
+}
+
+pub fn buggy_const_bitnot_neg_lit() -> Bool ! {} ensures result == false {
+    C_BITNOT_NEG
+}
+
+pub fn buggy_bitnot_signed_for_lit() -> U64 ! {} ensures result == 0 {
+    for i in (-1)..2 {
+        if (~i) < 0 {
+            return 1
+        }
+    }
+    0
+}
+
+pub fn buggy_for_u8_end_255_oob(a: [U64; 50], x: U8) -> U64 ! {} requires x == 0 {
+    for i in x..255 {
+        let _v: U64 = a[i]
+    }
+    0
+}
+
+pub fn ok_for_u8_end_255(a: [U64; 255], x: U8) -> U64 ! {} {
+    for i in x..255 {
+        return a[i]
+    }
+    0
+}
+
+pub fn buggy_u8_div_assign_neg_i8(x: U8, y: I8) -> U8 ! {} requires x == 10 requires y == -2 {
+    let a: U8 = x
+    a /= y
+    a
+}
+
+pub fn ok_u8_rem_assign_i8(x: U8) -> U8 ! {} ensures result <= 1 {
+    let a: U8 = x
+    let b: I8 = 2
+    a %= b
+    a
+}
+";
+    let rep = verify_source(
+        "v1_bitnot_forrange_divrem.sn",
+        src,
+        &VerifyConfig::default(),
+    )
+    .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "buggy_bitnot_neg_lit_cmp",
+        "buggy_const_bitnot_neg_lit",
+        "buggy_bitnot_signed_for_lit",
+        "buggy_for_u8_end_255_oob",
+        "buggy_u8_div_assign_neg_i8",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected {name} Refuted, got {f:#?}"
+        );
+    }
+
+    for name in [
+        "ok_bitnot_neg_lit_cmp",
+        "ok_for_u8_end_255",
+        "ok_u8_rem_assign_i8",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Proved,
+            "expected {name} Proved, got {f:#?}"
         );
     }
     Ok(())

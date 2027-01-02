@@ -5115,3 +5115,74 @@ pub fn ok_v2_opaque_else_before_trapping_else(x: U8, h: Handle<U64>) -> U8 ! {} 
     }
     Ok(())
 }
+
+#[test]
+fn v2_live_bitnot_signed_lit_and_narrow_for_range_soundness() -> Result<(), String> {
+    let Some(solver) = detect_live_solver() else {
+        return Ok(());
+    };
+    let cfg = VerifyConfig {
+        lane: VerifyLane::V2,
+        cvc5_path: Some(solver),
+        ..VerifyConfig::default()
+    };
+    let src = "\
+pub fn buggy_bitnot_neg_lit_cmp() -> Bool ! {} ensures result == false {
+    (~(-0)) < 0
+}
+
+pub fn buggy_bitnot_signed_for_lit() -> U64 ! {} ensures result == 0 {
+    for i in (-1)..2 {
+        if (~i) < 0 {
+            return 1
+        }
+    }
+    0
+}
+
+pub fn buggy_for_u8_end_255_oob(a: [U64; 50], x: U8) -> U64 ! {} requires x == 0 {
+    for i in x..255 {
+        let _v: U64 = a[i]
+    }
+    0
+}
+
+pub fn buggy_u8_div_assign_neg_i8(x: U8, y: I8) -> U8 ! {} requires x == 10 requires y == -2 {
+    let a: U8 = x
+    a /= y
+    a
+}
+
+pub fn ok_for_u8_end_255(a: [U64; 255], x: U8) -> U64 ! {} {
+    for i in x..255 {
+        return a[i]
+    }
+    0
+}
+";
+    let rep = verify_source("v2_bitnot_forrange.sn", src, &cfg).map_err(|d| format!("{d:?}"))?;
+
+    for name in [
+        "buggy_bitnot_neg_lit_cmp",
+        "buggy_bitnot_signed_for_lit",
+        "buggy_for_u8_end_255_oob",
+        "buggy_u8_div_assign_neg_i8",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(
+            f.verdict,
+            VerifyVerdict::Refuted,
+            "expected {name} Refuted in V2, got {f:#?}"
+        );
+    }
+
+    let ok_f = rep
+        .find_fn("ok_for_u8_end_255")
+        .ok_or("missing ok_for_u8_end_255")?;
+    assert_eq!(
+        ok_f.verdict,
+        VerifyVerdict::Proved,
+        "expected ok_for_u8_end_255 Proved in V2, got {ok_f:#?}"
+    );
+    Ok(())
+}

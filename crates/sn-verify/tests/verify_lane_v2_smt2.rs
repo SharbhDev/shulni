@@ -1357,3 +1357,54 @@ pub fn conj_req_opaque(x: U64, y: U64, h: Handle<U64>) -> U64 ! {} requires ((x 
     );
     Ok(())
 }
+
+#[test]
+fn emit_smt2_bitnot_signed_lit_and_narrow_for_range_guards() -> Result<(), String> {
+    let src = "\
+pub fn bitnot_neg_lit_cmp() -> Bool ! {} ensures result == false {
+    (~(-0)) < 0
+}
+
+pub fn for_u8_end_255_oob(a: [U64; 50], x: U8) -> U64 ! {} requires x == 0 {
+    for i in x..255 {
+        let _v: U64 = a[i]
+    }
+    0
+}
+";
+    let report = emit_source_smt2(
+        "bitnot_forrange_guards.sn",
+        src,
+        TargetProfile::default(),
+        false,
+    )
+    .map_err(|d| format!("check failed: {d:?}"))?;
+
+    let bitnot_obl = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "bitnot_neg_lit_cmp" && o.kind == ObligationKind::Ensures)
+        .ok_or("missing bitnot_neg_lit_cmp Ensures")?;
+    assert_valid_smt2(&bitnot_obl.script);
+    assert!(
+        bitnot_obl.script.contains("(bvslt (bvnot "),
+        "~(-0) < 0 must emit signed bvslt:\n{}",
+        bitnot_obl.script
+    );
+
+    let for_obl = report
+        .obligations
+        .iter()
+        .find(|o| o.fn_name == "for_u8_end_255_oob" && o.kind == ObligationKind::Bounds)
+        .ok_or("missing for_u8_end_255_oob Bounds")?;
+    assert_valid_smt2(&for_obl.script);
+    assert!(
+        for_obl
+            .script
+            .contains("(bvult ((_ zero_extend 56) x) (_ bv255 64))")
+            && for_obl.script.contains("(bvule (_ bv255 64) (_ bv256 64))"),
+        "narrow for-range must emit 64-bit entry check and wrap guard:\n{}",
+        for_obl.script
+    );
+    Ok(())
+}

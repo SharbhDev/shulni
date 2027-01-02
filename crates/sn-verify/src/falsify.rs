@@ -1357,27 +1357,29 @@ impl<'a> Interp<'a> {
                 let bound_ty = |e| {
                     resolve_expr_ty(&self.var_tys, &self.env, self.module, &self.func.arm_tys, e)
                 };
-                let loop_ty = match (bound_ty(start), bound_ty(end)) {
+                let var_ty = match (bound_ty(start), bound_ty(end)) {
                     (Some(st), Some(et)) => arith_int_ty(
-                        &st,
+                        crate::analyzer::unwrap_ref_ty(&st),
                         is_int_literal_expr(start),
-                        &et,
+                        crate::analyzer::unwrap_ref_ty(&et),
                         is_int_literal_expr(end),
                     ),
                     _ if self.expr_is_signed(start)? || self.expr_is_signed(end)? => IrTy::I64,
                     _ => IrTy::U64,
                 };
-                let is_signed = is_signed_ir_ty(&loop_ty);
+                let is_signed = is_signed_ir_ty(&var_ty);
+                let counter_ty = if is_signed { IrTy::I64 } else { IrTy::U64 };
+                let narrow = var_ty != counter_ty;
                 let lo_raw = self.eval_expr(start)?.as_i128().ok_or(Flow::Abort)?;
                 let hi_raw = self.eval_expr(end)?.as_i128().ok_or(Flow::Abort)?;
-                let lo = interpret_model_int(lo_raw, &loop_ty)
+                let lo = interpret_model_int(lo_raw, &counter_ty)
                     .and_then(|v| v.as_i128())
                     .ok_or(Flow::Abort)?;
-                let hi = interpret_model_int(hi_raw, &loop_ty)
+                let hi = interpret_model_int(hi_raw, &counter_ty)
                     .and_then(|v| v.as_i128())
                     .ok_or(Flow::Abort)?;
                 let prev_val = self.env.get(var).cloned();
-                let prev_ty = self.var_tys.insert(var.clone(), loop_ty);
+                let prev_ty = self.var_tys.insert(var.clone(), var_ty.clone());
                 let mut result: Result<Option<Val>, Flow> = Ok(None);
                 let mut cur = lo;
                 self.loop_depth += 1;
@@ -1386,7 +1388,12 @@ impl<'a> Interp<'a> {
                         result = Err(Flow::Abort);
                         break;
                     }
-                    self.env.insert(var.clone(), Val::Int(cur));
+                    let var_val = if narrow {
+                        interpret_model_int(cur, &var_ty).ok_or(Flow::Abort)?
+                    } else {
+                        Val::Int(cur)
+                    };
+                    self.env.insert(var.clone(), var_val);
                     match self.eval_block_val(body) {
                         Ok(_) | Err(Flow::Continue) => {}
                         Err(Flow::Break) => break,
@@ -1396,7 +1403,11 @@ impl<'a> Interp<'a> {
                         }
                     }
                     let next_raw = self.env.get(var).and_then(Val::as_i128).unwrap_or(cur);
-                    cur = wrap_64_val(next_raw.wrapping_add(1), is_signed);
+                    cur = if narrow {
+                        next_raw.wrapping_add(1)
+                    } else {
+                        wrap_64_val(next_raw.wrapping_add(1), is_signed)
+                    };
                 }
                 self.loop_depth -= 1;
                 match prev_val {
@@ -1553,7 +1564,7 @@ fn resolve_expr_ty(
             ..
         } => {
             let ty = resolve_expr_ty(var_tys, env, module, arm_tys, inner);
-            Some(bit_not_ty(ty.as_ref(), inner))
+            Some(bit_not_ty(ty.as_ref()))
         }
         Expr::Unary { op: UnOp::Not, .. } => Some(IrTy::Bool),
         Expr::Bin {

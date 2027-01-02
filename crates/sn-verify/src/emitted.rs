@@ -36,9 +36,9 @@ pub(crate) fn bit_ty(
 }
 
 /// The type of `~inner`.
-pub(crate) fn bit_not_ty(inner_ty: Option<&IrTy>, inner: &Expr) -> IrTy {
+pub(crate) fn bit_not_ty(inner_ty: Option<&IrTy>) -> IrTy {
     match inner_ty.map(unwrap_ref_ty) {
-        Some(t) if is_int_ir_ty(t) && !is_int_literal_expr(inner) => t.clone(),
+        Some(t) if is_int_ir_ty(t) => t.clone(),
         _ => IrTy::U64,
     }
 }
