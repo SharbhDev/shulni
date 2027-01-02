@@ -57,6 +57,7 @@ All canonical rules and command templates live under `.agents/`. Project across 
 | `/brainstorm` | Stress-test proposed language changes against permanent invariants. |
 | `/map` | Build a read-only map of crates, `.sn` modules, gates, and dependencies. |
 | `/hyperplan` | Run parallel research, compare designs, and audit the plan in a cold context. |
+| `/recast` | Study an upstream project in Room A, then verify its clean-room bundle for `/ship`. |
 | `/onboard` | Give a read-only tour of the layout, quickstart, and katas. |
 | `/report` | Report readiness, or draft, redact, and file a bug or feature issue. |
 | `/land` | Run `pre-commit` + `site check` (with optional `--reviewed-head <40-hex>`), commit with DCO + SSH sign, rebase, land on `origin/main`, and clean the worktree. |
