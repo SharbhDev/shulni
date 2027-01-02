@@ -6,9 +6,9 @@ use crate::core::sim::{
     DiveMutator, DomeMutator, DriftMutator, FortMutator, GolfMutator, HeliMutator, HockeyMutator,
     HopMutator, InvadeMutator, JoustMutator, LanderMutator, LiftMutator, LodeMutator,
     Match3Mutator, MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PoolMutator,
-    RaidMutator, RollMutator, RoverMutator, RunnerMutator, ServeMutator, SliceMutator,
-    SlideMutator, StackMutator, StarMutator, TankMutator, TowerMutator, VialMutator, ViperMutator,
-    VortexMutator, WorldOptics, WorldPack,
+    RaidMutator, RallyMutator, RollMutator, RoverMutator, RunnerMutator, ServeMutator,
+    SliceMutator, SlideMutator, StackMutator, StarMutator, TankMutator, TowerMutator, VialMutator,
+    ViperMutator, VortexMutator, WorldOptics, WorldPack,
 };
 
 /// Clean-room Shulni biome definitions for `forge` and `crucible`.
@@ -200,6 +200,10 @@ impl WorldPack for ShulniWorld {
         "FORGE SERVE"
     }
 
+    fn rally_title(self) -> &'static str {
+        "FORGE RALLY"
+    }
+
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
@@ -382,6 +386,10 @@ impl WorldPack for ShulniWorld {
 
     fn serve_mutator(self) -> ServeMutator {
         ServeMutator::SlagPour
+    }
+
+    fn rally_mutator(self) -> RallyMutator {
+        RallyMutator::SlagTurbo
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -636,6 +644,10 @@ impl WorldPack for ShulniWorld {
 
     fn serve_caption_start(self) -> &'static str {
         "W/S switch bars, A/D slide, E pours mug, B triggers Slag Pour."
+    }
+
+    fn rally_caption_start(self) -> &'static str {
+        "WASD drive, E smoke screen, B triggers Slag Turbo."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

@@ -509,6 +509,17 @@ pub enum ServeMutator {
     PrismDecoy,
 }
 
+/// Repo-owned mechanical mutator for the 3D Neon Rally maze-chase arcade.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RallyMutator {
+    /// Sharbh `rally`: `B` spins out all chasers and pauses fuel burn (4.0s).
+    CedarSmoke,
+    /// Shulni `slagrally`: `B` triggers turbo boost and +25 fuel refill (4.0s).
+    SlagTurbo,
+    /// Prangri `prismrally`: `B` widens flag magnet and slows pursuit (4.0s).
+    PrismRadar,
+}
+
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -557,6 +568,7 @@ pub trait WorldPack: Copy {
     fn disc_title(self) -> &'static str;
     fn chef_title(self) -> &'static str;
     fn serve_title(self) -> &'static str;
+    fn rally_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -603,6 +615,7 @@ pub trait WorldPack: Copy {
     fn disc_mutator(self) -> DiscMutator;
     fn chef_mutator(self) -> ChefMutator;
     fn serve_mutator(self) -> ServeMutator;
+    fn rally_mutator(self) -> RallyMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -662,6 +675,7 @@ pub trait WorldPack: Copy {
     fn disc_caption_start(self) -> &'static str;
     fn chef_caption_start(self) -> &'static str;
     fn serve_caption_start(self) -> &'static str;
+    fn rally_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 
     /// Per-world cinema optics palette (`Sharbh` Legacy cyan, `Shulni` Ares crimson, `Prangri` ISO silver).

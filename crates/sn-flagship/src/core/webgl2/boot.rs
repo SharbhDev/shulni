@@ -285,7 +285,7 @@ function stepFrame(ts){{
   const ip=ex.flagship_input_ptr()>>>0;
   if(!ip||ip+64>mem.buffer.byteLength)return;
   const dv=new DataView(mem.buffer,ip,64);
-  const aOut=act|stageReq|(gid===3||gid===5||gid===6||gid===7||gid===8||gid===9||gid===10||gid===11||gid===13||gid===15||gid===17||gid===19||gid===20||gid===21||gid===22||gid===23||gid===24||gid===25||gid===26||gid===27||gid===28||gid===29||gid===30||gid===31||gid===32||gid===33||gid===34||gid===35||gid===36||gid===37||gid===38||gid===39||gid===40||gid===41||gid===42||gid===43||gid===44||gid===45||gid===46?keysHeld:gid===12?(keysHeld&{IN_ROLL}):0);
+  const aOut=act|stageReq|(gid===3||gid===5||gid===6||gid===7||gid===8||gid===9||gid===10||gid===11||gid===13||gid===15||gid===17||gid===19||gid===20||gid===21||gid===22||gid===23||gid===24||gid===25||gid===26||gid===27||gid===28||gid===29||gid===30||gid===31||gid===32||gid===33||gid===34||gid===35||gid===36||gid===37||gid===38||gid===39||gid===40||gid===41||gid===42||gid===43||gid===44||gid===45||gid===46||gid===47?keysHeld:gid===12?(keysHeld&{IN_ROLL}):0);
   dv.setUint32(0,aOut,true);dv.setUint32(4,opt,true);
   dv.setFloat32(8,lastPtr[0],true);dv.setFloat32(12,lastPtr[1],true);
   dv.setUint8(16,cellSwap[0]);dv.setUint8(17,cellSwap[1]);dv.setUint8(18,cellSwap[2]);dv.setUint8(19,cellSwap[3]);
@@ -421,7 +421,7 @@ mod tests {
         assert!(js.contains("if(!need(384))return;"));
         assert!(js.contains("if(ex.flagship_init(gid,day,fullW,fullH,opt)!==0)"));
         assert!(js.contains(
-            "gid===13||gid===15||gid===17||gid===19||gid===20||gid===21||gid===22||gid===23||gid===24||gid===25||gid===26||gid===27||gid===28||gid===29||gid===30||gid===31||gid===32||gid===33||gid===34||gid===35||gid===36||gid===37||gid===38||gid===39||gid===40||gid===41||gid===42||gid===43||gid===44||gid===45||gid===46?keysHeld:gid===12?"
+            "gid===13||gid===15||gid===17||gid===19||gid===20||gid===21||gid===22||gid===23||gid===24||gid===25||gid===26||gid===27||gid===28||gid===29||gid===30||gid===31||gid===32||gid===33||gid===34||gid===35||gid===36||gid===37||gid===38||gid===39||gid===40||gid===41||gid===42||gid===43||gid===44||gid===45||gid===46||gid===47?keysHeld:gid===12?"
         ));
     }
 }

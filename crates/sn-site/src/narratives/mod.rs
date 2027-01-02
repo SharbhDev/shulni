@@ -68,7 +68,7 @@ macro_rules! rec {
 mod early;
 mod recent;
 
-pub const EXPECTED_FLAGSHIP_COUNT: usize = 46;
+pub const EXPECTED_FLAGSHIP_COUNT: usize = 47;
 pub const EXPECTED_ARCADE_COUNT: usize = 6;
 
 pub const ARCADE_NARRATIVES: &[GameNarrativeRecord] = &[

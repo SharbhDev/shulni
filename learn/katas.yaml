@@ -92,3 +92,5 @@ kata: 45-pepper-charge-use|developer|beginner|rustc_test|main.rs|spends_pepper_c
 hint: 45-pepper-charge-use|Guard charges == 0 early before subtracting 1 and checking dist <= reach.
 kata: 46-mug-catch-window|developer|beginner|rustc_test|main.rs|catches_returning_mug_only_within_lane_and_radius|Check Returning Mug Catch Window|Return true only when catch_min_x <= catch_max_x, player_lane == mug_lane, and mug_x lies inside the closed interval.
 hint: 46-mug-catch-window|Combine catch_min_x <= catch_max_x && player_lane == mug_lane with inclusive mug_x bounds.
+kata: 47-flag-combo-bonus|developer|beginner|rustc_test|main.rs|scores_progressive_flag_capture_with_special_multiplier|Score Rally Flag Combo Bonus|Return 0 if flags_collected is 0, else multiply by 100 and double when special_active is true using saturating arithmetic.
+hint: 47-flag-combo-bonus|Guard flags_collected == 0 and chain saturating_mul(100) then saturating_mul(2) if special_active.

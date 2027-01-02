@@ -555,4 +555,27 @@ pub(super) const FLAGSHIP_RECENT: &[GameNarrativeRecord] = &[
         "Check kata 46 in Compiler Studio",
         "cargo xtask learn start 46-mug-catch-window"
     ),
+    rec!(
+        "slagrally",
+        Flagship,
+        "Rally Flag Combo Multiplier",
+        "Memory and Bounds",
+        "Models circuit flag capture with saturating special multipliers and bounded turbo fuel.",
+        "SN-P08",
+        "principles/regions.md",
+        "specs/memory.md",
+        "adr/0002-memory-model.md",
+        "crates/sn-base/src/lib.rs",
+        "memory",
+        "https://doi.org/10.1006/inco.1996.2613",
+        "Tofte & Talpin (1997)",
+        [
+            ("Flag combo", "Saturating special multiplier"),
+            ("Smoke screen", "Fuel-bounded chaser stun cloud"),
+            ("Slag Turbo", "Speed burst with capped refill")
+        ],
+        "/learn/studio/",
+        "Check kata 47 in Compiler Studio",
+        "cargo xtask learn start 47-flag-combo-bonus"
+    ),
 ];
