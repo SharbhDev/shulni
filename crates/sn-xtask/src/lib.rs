@@ -29,6 +29,8 @@ mod compiler_native_pkg;
 mod compiler_native_repomap;
 mod compiler_native_scrub;
 mod compiler_native_sha256;
+mod compiler_native_wasm;
+mod compiler_native_wasm_emit;
 mod compiler_native_worker;
 mod compiler_native_worker_queries;
 mod compiler_native_worker_queries_ext1;

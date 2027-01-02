@@ -18,6 +18,8 @@ use crate::compiler_native_pkg::LOCK_AND_BUNDLE_C_SRC;
 use crate::compiler_native_repomap::{REPOMAP_C_SRC, smoke_test_native_repomap};
 use crate::compiler_native_scrub::SCRUB_AND_YAML_C_SRC;
 use crate::compiler_native_sha256::SHA256_AND_LOCK_C_SRC;
+use crate::compiler_native_wasm::{WASM_CLI_C_SRC, smoke_test_native_wasm};
+use crate::compiler_native_wasm_emit::WASM_EMIT_C_SRC;
 use crate::compiler_native_worker::{WORKER_C_SRC, smoke_test_native_worker};
 use crate::compiler_native_worker_queries::WORKER_QUERIES_C_SRC;
 use crate::compiler_native_worker_queries_ext1::WORKER_QUERIES_EXT1_C_SRC;
@@ -105,6 +107,8 @@ const CLI_MAIN_C_SRC: &str = concat!(
     "    if (strcmp(cmd, \"fix-plan\") == 0) return s0_cmd_fix_plan(argc, argv);\n",
     "    if (strcmp(cmd, \"repo-map\") == 0) return s0_cmd_repo_map(argc, argv);\n",
     "    if (strcmp(cmd, \"mcp\") == 0) return s0_cmd_mcp(argc, argv);\n",
+    "    if (strcmp(cmd, \"emit-wasm\") == 0) return s0_cmd_emit_wasm(argc, argv);\n",
+    "    if (strcmp(cmd, \"pkg-emit-wasm\") == 0) return s0_cmd_pkg_emit_wasm(argc, argv);\n",
     "    if (strcmp(cmd, \"check\") == 0) {\n",
     "        is_pkg = 0; is_emit = 0; is_lock = 0;\n",
     "    } else if (strcmp(cmd, \"emit-c11\") == 0 || strcmp(cmd, \"emit-c23\") == 0) {\n",
@@ -219,7 +223,8 @@ const CLI_MAIN_C_SRC: &str = concat!(
 /// Supports `--version`/`-V`, `check`, `emit-c11`/`emit-c23`, `pkg-check`,
 /// `pkg-emit-c11`/`pkg-emit-c23`, `pkg-lock`, `stdlib-index`, `grammar-ebnf`,
 /// `guide`, `inspect-wave`, `map-trap`, `cas-index`, `cas-patch`, `budget`, `graph`,
-/// `frontier-encode`, `frontier-decode`, `worker`, `fmt`, `fix`, `fix-plan`, `repo-map`, and `mcp`,
+/// `frontier-encode`, `frontier-decode`, `worker`, `fmt`, `fix`, `fix-plan`, `repo-map`, `mcp`,
+/// `emit-wasm`, and `pkg-emit-wasm` (24/24 oracle CLI subcommands),
 /// with cryptographic `sn.lock` SHA-256 verification and `SRX_SN_BACKEND=rust` exit code `4`.
 pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
     static DRIVER: OnceLock<String> = OnceLock::new();
@@ -247,6 +252,8 @@ pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
                 + REPOMAP_C_SRC.len()
                 + MCP_TOOLS_C_SRC.len()
                 + MCP_C_SRC.len()
+                + WASM_EMIT_C_SRC.len()
+                + WASM_CLI_C_SRC.len()
                 + CLI_MAIN_C_SRC.len(),
         );
         s.push_str(PKG_AND_FS_C_SRC);
@@ -270,6 +277,8 @@ pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
         s.push_str(REPOMAP_C_SRC);
         s.push_str(MCP_TOOLS_C_SRC);
         s.push_str(MCP_C_SRC);
+        s.push_str(WASM_EMIT_C_SRC);
+        s.push_str(WASM_CLI_C_SRC);
         s.push_str(CLI_MAIN_C_SRC);
         s
     })
@@ -504,6 +513,7 @@ fn smoke_test_native_compiler(
     smoke_test_native_fix(bin_path)?;
     smoke_test_native_repomap(repo_root, bin_path)?;
     smoke_test_native_mcp(bin_path)?;
+    smoke_test_native_wasm(repo_root, bin_path)?;
     let retired = Command::new(bin_path)
         .env("SRX_SN_BACKEND", "rust")
         .arg("--version")
@@ -1619,6 +1629,9 @@ mod tests {
         assert!(src.contains("s0_cmd_mcp"));
         assert!(src.contains("s0_mcp_call_tool"));
         assert!(src.contains("2024-11-05"));
+        assert!(src.contains("s0_cmd_emit_wasm"));
+        assert!(src.contains("s0_cmd_pkg_emit_wasm"));
+        assert!(src.contains("s0_wasm_emit_module"));
     }
 
     #[test]
