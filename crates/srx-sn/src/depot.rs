@@ -423,17 +423,19 @@ pub fn parse_c11_toolchain_pins(yaml_text: &str) -> Vec<(String, String)> {
     for line in yaml_text.lines() {
         let trimmed = line.trim();
         if let Some(target) = parse_quoted_yaml_value(trimmed, "- target:") {
-            current_target = if !target.trim().is_empty() && !target.starts_with('-') {
-                Some(target)
-            } else {
-                None
-            };
+            current_target =
+                if target == target.trim() && !target.is_empty() && !target.starts_with('-') {
+                    Some(target)
+                } else {
+                    None
+                };
         } else if let Some(target) = parse_quoted_yaml_value(trimmed, "target:") {
-            current_target = if !target.trim().is_empty() && !target.starts_with('-') {
-                Some(target)
-            } else {
-                None
-            };
+            current_target =
+                if target == target.trim() && !target.is_empty() && !target.starts_with('-') {
+                    Some(target)
+                } else {
+                    None
+                };
         } else if let Some(sha) = parse_quoted_yaml_value(trimmed, "sha256:")
             && let Some(target) = current_target.take()
         {
@@ -1107,6 +1109,9 @@ fn finalize_depot_entry(
 ) -> Result<(), String> {
     if entry.name.trim().is_empty()
         || entry.version.trim().is_empty()
+        || entry.name != entry.name.trim()
+        || entry.version != entry.version.trim()
+        || entry.dir_name != entry.dir_name.trim()
         || entry.name.starts_with('-')
         || entry.version.starts_with('-')
     {
@@ -1333,10 +1338,18 @@ pub fn parse_depot_index(yaml: &str) -> Result<DepotIndex, String> {
             "Unsupported sn.depot.yaml schema_version {schema_version}."
         ));
     }
-    if !seen_root_name || root_name.trim().is_empty() || root_name.starts_with('-') {
+    if !seen_root_name
+        || root_name.trim().is_empty()
+        || root_name != root_name.trim()
+        || root_name.starts_with('-')
+    {
         return Err("sn.depot.yaml missing root_name.".to_owned());
     }
-    if !seen_root_version || root_version.trim().is_empty() || root_version.starts_with('-') {
+    if !seen_root_version
+        || root_version.trim().is_empty()
+        || root_version != root_version.trim()
+        || root_version.starts_with('-')
+    {
         return Err("sn.depot.yaml missing root_version.".to_owned());
     }
     if packages.is_empty() {
@@ -1401,6 +1414,8 @@ pub fn compute_materialized_bundle_sha256(
 ) -> Result<String, String> {
     if name.trim().is_empty()
         || version.trim().is_empty()
+        || name != name.trim()
+        || version != version.trim()
         || name.starts_with('-')
         || version.starts_with('-')
         || has_control_or_invisible(name)
@@ -3758,5 +3773,55 @@ mod tests {
             verify_tier1_c11_crypto_exclusion("#define JOIN(a, b) a ## b\nint ok = JOIN(1, 2);\n")
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn depot_parsers_and_bundle_digest_reject_untrimmed_or_padded_dash_values() {
+        let sha_ok = "a".repeat(64);
+        let sha_bad = "b".repeat(64);
+        let yaml = format!(
+            "- target: \" -linux \"\n  sha256: \"{sha_bad}\"\n- target: \" aarch64-macos \"\n  sha256: \"{sha_bad}\"\n- target: \"x86_64-linux\"\n  sha256: \"{sha_ok}\"\n"
+        );
+        assert_eq!(
+            parse_c11_toolchain_pins(&yaml),
+            vec![("x86_64-linux".to_owned(), sha_ok.clone())]
+        );
+
+        let base_ok = format!(
+            "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"pkg\"\n    version: \"0.1.0\"\n    dir_name: \"pkg\"\n    sha256: \"{sha_ok}\"\n    mcu_ready: true\n"
+        );
+        assert!(parse_depot_index(&base_ok).is_ok());
+
+        for bad in [
+            format!(
+                "schema_version: 1\nroot_name: \" -app \"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"pkg\"\n    version: \"0.1.0\"\n    dir_name: \"pkg\"\n    sha256: \"{sha_ok}\"\n    mcu_ready: true\n"
+            ),
+            format!(
+                "schema_version: 1\nroot_name: \"app\"\nroot_version: \" -0.1.0 \"\npackages:\n  - name: \"pkg\"\n    version: \"0.1.0\"\n    dir_name: \"pkg\"\n    sha256: \"{sha_ok}\"\n    mcu_ready: true\n"
+            ),
+            format!(
+                "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \" -pkg \"\n    version: \"0.1.0\"\n    dir_name: \"pkg\"\n    sha256: \"{sha_ok}\"\n    mcu_ready: true\n"
+            ),
+            format!(
+                "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"pkg\"\n    version: \" -0.1.0 \"\n    dir_name: \"pkg\"\n    sha256: \"{sha_ok}\"\n    mcu_ready: true\n"
+            ),
+            format!(
+                "schema_version: 1\nroot_name: \"app\"\nroot_version: \"0.1.0\"\npackages:\n  - name: \"pkg\"\n    version: \"0.1.0\"\n    dir_name: \" pkg \"\n    sha256: \"{sha_ok}\"\n    mcu_ready: true\n"
+            ),
+        ] {
+            assert!(
+                parse_depot_index(&bad).is_err(),
+                "expected rejection for padded depot index:\n{bad}"
+            );
+        }
+
+        let missing_dir = Path::new("/nonexistent-shulni-wave63-bundle-dir");
+        for (name, version) in [(" -pkg ", "0.1.0"), ("pkg", " 0.1.0 ")] {
+            assert!(
+                compute_materialized_bundle_sha256(missing_dir, name, version, "src/main.sn", true)
+                    .is_err(),
+                "expected rejection for name={name:?} version={version:?}"
+            );
+        }
     }
 }
