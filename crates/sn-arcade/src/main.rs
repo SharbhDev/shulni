@@ -149,7 +149,16 @@ fn check_regular_target_or_missing(path: &Path) -> io::Result<()> {
 fn is_system_root_symlink(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
-        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+        let expected = match path.as_os_str().to_str() {
+            Some("/tmp") => "private/tmp",
+            Some("/var") => "private/var",
+            Some("/etc") => "private/etc",
+            _ => return false,
+        };
+        matches!(
+            fs::read_link(path).ok().and_then(|t| t.to_str().map(str::to_owned)),
+            Some(target) if target == expected || target == format!("/{expected}")
+        )
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -805,6 +814,7 @@ fn validate_out_path(val: &str) -> Result<PathBuf, String> {
         || val.starts_with('-')
         || val.ends_with('/')
         || val.ends_with('\\')
+        || (val.contains('/') && val.contains('\\'))
         || val
             .chars()
             .any(|c| c.is_control() || is_invisible_or_format(c))
@@ -812,23 +822,30 @@ fn validate_out_path(val: &str) -> Result<PathBuf, String> {
         return Err("--out requires a valid non-empty file path.".to_owned());
     }
     let path = PathBuf::from(val);
-    if path.file_name().is_none() {
+    if path.file_name().is_none()
+        || matches!(
+            val.rsplit(['/', '\\']).next(),
+            None | Some("") | Some(".") | Some("..")
+        )
+    {
         return Err("--out path must name a file.".to_owned());
     }
     for comp in path.components() {
-        if let std::path::Component::Normal(os) = comp
-            && let Some(seg) = os.to_str()
-            && seg.split(['/', '\\']).any(|sub| {
+        if let std::path::Component::Normal(os) = comp {
+            let Some(seg) = os.to_str() else {
+                return Err("--out path contains a non-UTF-8 path segment.".to_owned());
+            };
+            if seg.split(['/', '\\']).any(|sub| {
                 sub.contains(':')
                     || sub.ends_with('.')
                     || sub.ends_with(' ')
                     || is_windows_reserved_device_name(sub)
-            })
-        {
-            return Err(
-                "--out path contains an unsafe Windows device name, ADS colon, or trailing dot/space."
-                    .to_owned(),
-            );
+            }) {
+                return Err(
+                    "--out path contains an unsafe Windows device name, ADS colon, or trailing dot/space."
+                        .to_owned(),
+                );
+            }
         }
     }
     Ok(path)
@@ -1321,6 +1338,13 @@ mod tests {
             r"dir\out.\leaf",
             r"dir\sub \leaf",
             r"dir\out:ads",
+            r"dir/sub\boot.js",
+            ".",
+            "..",
+            "dir/.",
+            "dir/..",
+            r"dir\.",
+            r"dir\..",
         ] {
             assert!(
                 validate_out_path(bad).is_err(),

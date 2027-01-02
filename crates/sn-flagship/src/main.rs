@@ -578,11 +578,13 @@ fn is_windows_reserved_segment(seg: &str) -> bool {
 
 fn has_windows_reserved_component(path: &Path) -> bool {
     for comp in path.components() {
-        if let std::path::Component::Normal(seg) = comp
-            && let Some(name) = seg.to_str()
-            && name.split(['/', '\\']).any(is_windows_reserved_segment)
-        {
-            return true;
+        if let std::path::Component::Normal(seg) = comp {
+            let Some(name) = seg.to_str() else {
+                return true;
+            };
+            if name.split(['/', '\\']).any(is_windows_reserved_segment) {
+                return true;
+            }
         }
     }
     false
@@ -596,8 +598,13 @@ fn validate_out_path_arg(raw: &str) -> io::Result<()> {
         || raw.starts_with('-')
         || raw.ends_with('/')
         || raw.ends_with('\\')
+        || (raw.contains('/') && raw.contains('\\'))
         || raw.chars().any(is_unsafe_cli_char)
         || path.file_name().is_none()
+        || matches!(
+            raw.rsplit(['/', '\\']).next(),
+            None | Some("") | Some(".") | Some("..")
+        )
         || has_windows_reserved_component(path)
     {
         return Err(io::Error::new(
@@ -611,7 +618,16 @@ fn validate_out_path_arg(raw: &str) -> io::Result<()> {
 fn is_system_root_symlink(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
-        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+        let expected = match path.as_os_str().to_str() {
+            Some("/tmp") => "private/tmp",
+            Some("/var") => "private/var",
+            Some("/etc") => "private/etc",
+            _ => return false,
+        };
+        matches!(
+            fs::read_link(path).ok().and_then(|t| t.to_str().map(str::to_owned)),
+            Some(target) if target == expected || target == format!("/{expected}")
+        )
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -1283,6 +1299,13 @@ mod tests {
             r"dir\out.\leaf",
             r"dir\sub \leaf",
             r"dir\out:ads",
+            r"dir/sub\boot.js",
+            ".",
+            "..",
+            "dir/.",
+            "dir/..",
+            r"dir\.",
+            r"dir\..",
         ] {
             assert!(
                 validate_out_path_arg(bad).is_err(),
