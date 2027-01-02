@@ -10,22 +10,12 @@ use std::path::Path;
 
 const MAX_DEPOT_FILE_BYTES: usize = 16 * 1024 * 1024;
 
-fn is_system_root_symlink(path: &Path) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = path;
-        false
-    }
-}
-
 pub(crate) fn check_safe_ancestors_nofollow(path: &Path) -> Result<(), String> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         for ancestor in parent.ancestors() {
-            if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
+            if ancestor.as_os_str().is_empty()
+                || crate::backend_common::is_system_root_symlink(ancestor)
+            {
                 continue;
             }
             match fs::symlink_metadata(ancestor) {
