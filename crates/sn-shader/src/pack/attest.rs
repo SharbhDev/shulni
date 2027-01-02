@@ -10,7 +10,7 @@ use sn_sys::ed25519::{
 };
 
 use crate::pack::codec::verify_parse_err;
-use crate::pack::{DIGEST_LEN, VerifiedShaderPack, verify_shader_pack};
+use crate::pack::{DIGEST_LEN, VerifiedShaderPack, is_all_zero_bytes, verify_shader_pack};
 use crate::types::ShaderError;
 
 /// Domain separation prefix signed ahead of `pack_blake3`.
@@ -30,7 +30,7 @@ pub fn sign_shader_pack(
     pack_bytes: &[u8],
     seed: &[u8; ED25519_SEED_BYTES],
 ) -> Result<[u8; ED25519_SIGNATURE_BYTES], ShaderError> {
-    if seed.iter().all(|&b| b == 0) {
+    if is_all_zero_bytes(seed) {
         return Err(verify_parse_err(
             "<pack>",
             "Ed25519 signing seed must not be all zeros",
@@ -43,16 +43,22 @@ pub fn sign_shader_pack(
 
 /// Verifies `pack_bytes` integrity and its detached Ed25519 signature.
 ///
-/// Rejects all-zero public keys, identity points, and small-order torsion keys.
+/// Rejects all-zero public keys, all-zero signatures, identity points, and small-order torsion keys.
 pub fn verify_shader_pack_signature(
     pack_bytes: &[u8],
     pubkey: &[u8; ED25519_PUBLIC_KEY_BYTES],
     sig: &[u8; ED25519_SIGNATURE_BYTES],
 ) -> Result<VerifiedShaderPack, ShaderError> {
-    if pubkey.iter().all(|&b| b == 0) {
+    if is_all_zero_bytes(pubkey) {
         return Err(verify_parse_err(
             "<pack>",
             "Ed25519 public key must not be all zeros",
+        ));
+    }
+    if is_all_zero_bytes(sig) {
+        return Err(verify_parse_err(
+            "<pack>",
+            "Ed25519 signature must not be all zeros",
         ));
     }
     let verified = verify_shader_pack(pack_bytes)?;

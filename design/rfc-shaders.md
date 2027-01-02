@@ -3,7 +3,7 @@
 * **Author:** Sarvex ☠ Jatasra (`sarvex@tantrh.com`)
 * **Date:** 2027-01-01
 * **Version:** `0.0.1`
-* **Status:** Draft
+* **Status:** Implemented ([ADR-0014](../adr/0014-shaders.md), `SN-FF-033`)
 * **Standard:** ASD-STE100 Issue 9
 * **References:** [Design Index](./README.md) | [Shulni Architecture](./shulni.md) | [Roadmap](./roadmap.md) | [Feature Freeze](../features/freeze.md) | [ADR-0014](../adr/0014-shaders.md) | [Sharbh ADR-0009](https://github.com/Tantrh/sharbh/blob/main/adr/0009-shulini.md) | [Prangri Graphics Brief](https://github.com/Tantrh/prangri/blob/main/design/graphics.md) | [Sharbh Host Policy](https://github.com/Tantrh/sharbh/blob/main/design/graphics.md) | [Review Report](./rfc-shaders-review.md)
 
@@ -292,6 +292,17 @@ Phase 1 requires exact `schema_ver == 1` (defer `N-1` forward-skipping until `sc
 * **Isolation:** `cargo tree -p srx-sn -p sn-base` confirms zero `naga` edges.
 * **Repo Gates and Baselines:** `cargo xtask docs check`, `cargo xtask gates check`, `cargo xtask site check`, `cargo xtask plan check`, `cargo xtask agents check`, `cargo xtask version check`, `cargo xtask bench g0`, and `cargo xtask bench sram`.
 
+### Delivery Status
+
+Phase-1 `sn-shader`, `SRXSPK01` pack tools, and detached Ed25519 attestation are complete:
+
+* **Wave 1 (`48d5367b`):** Added standalone `crates/sn-shader` verifier, offline `naga` `--stdio` filter, and `ADR-0014` (`SN-FF-033`).
+* **Wave 2 (`c5555281`):** Added deterministic `SRXSPK01` pack builder and verifier for four targets.
+* **Wave 3 (`509b583d`):** Added detached Ed25519 attestation, Phase-2 `.sn` frontend, and safe `--out` file I/O.
+* **Waves 4–5:** No `Tantrh/shulni` changes were required.
+* **Wave 6 (`5ae97f49`):** Enforced SPIR-V 1.3 header checks and rejected all-zero `BLAKE3` digests.
+* **Wave 7:** Added shared `is_all_zero_bytes`, rejected all-zero Ed25519 signatures, and tested all four payload slots.
+
 ---
 
-*Drafted with EGM*
+*Wave 7 status synced.*

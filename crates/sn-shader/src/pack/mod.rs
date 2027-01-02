@@ -57,6 +57,11 @@ pub const CANONICAL_TARGETS: [ShaderTarget; 4] = [
 ];
 
 pub(crate) const DIGEST_LEN: usize = 32;
+
+pub(crate) fn is_all_zero_bytes(bytes: &[u8]) -> bool {
+    bytes.iter().all(|&b| b == 0)
+}
+
 const MIN_PACK_HEADER_BYTES: usize = 8 + 2 + 1 + 1;
 const MIN_PACK_BYTES: usize = MIN_PACK_HEADER_BYTES + DIGEST_LEN;
 
@@ -208,7 +213,7 @@ pub fn verify_shader_pack(bytes: &[u8]) -> Result<VerifiedShaderPack, ShaderErro
     let pack_blake3: [u8; DIGEST_LEN] = trailer_slice
         .try_into()
         .map_err(|_| verify_parse_err(LABEL, "invalid pack_blake3 length"))?;
-    if pack_blake3.iter().all(|&b| b == 0) {
+    if is_all_zero_bytes(&pack_blake3) {
         return Err(verify_parse_err(LABEL, "pack_blake3 must not be all-zero"));
     }
 
@@ -221,7 +226,7 @@ pub fn verify_shader_pack(bytes: &[u8]) -> Result<VerifiedShaderPack, ShaderErro
 
     let compiler_ver = cursor.read_string(MAX_COMPILER_VER_BYTES, "compiler_ver")?;
     let source_blake3 = cursor.read_array::<DIGEST_LEN>("source_blake3")?;
-    if source_blake3.iter().all(|&b| b == 0) {
+    if is_all_zero_bytes(&source_blake3) {
         return Err(verify_parse_err(
             LABEL,
             "source_blake3 must not be all-zero",

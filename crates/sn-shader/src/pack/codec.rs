@@ -7,7 +7,7 @@ use crate::envelope::push_json_str;
 use crate::pack::attest::encode_hex_32;
 use crate::pack::{
     CANONICAL_TARGETS, DIGEST_LEN, MAX_TARGET_MODEL_BYTES, MAX_UNIFORM_STR_BYTES, MAX_UNIFORMS,
-    VerifiedShaderPack, VerifiedTargetPayload,
+    VerifiedShaderPack, VerifiedTargetPayload, is_all_zero_bytes,
 };
 use crate::types::{
     CostReceipt, DiagnosticCode, MAX_BUILTIN_TEXTURE_SAMPLES, MAX_LOCAL_BYTES, MAX_LOOP_TRIP,
@@ -245,7 +245,7 @@ pub(crate) fn read_targets(
             ));
         }
         let payload_blake3 = cursor.read_array::<DIGEST_LEN>("target.payload_blake3")?;
-        if payload_blake3.iter().all(|&b| b == 0) {
+        if is_all_zero_bytes(&payload_blake3) {
             return Err(verify_parse_err(
                 cursor.label,
                 format!(

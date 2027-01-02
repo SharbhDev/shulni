@@ -137,6 +137,16 @@ fn ed25519_pack_attestation_roundtrip_and_tamper_checks() {
     // All-zero pubkey fails.
     assert!(verify_shader_pack_signature(&pack, &[0u8; 32], &sig).is_err());
 
+    // All-zero signature fails explicitly before curve verification.
+    let zero_sig_err = verify_shader_pack_signature(&pack, &pubkey, &[0u8; 64])
+        .err()
+        .unwrap_or_else(|| panic!("expected all-zero signature rejection"));
+    assert!(
+        zero_sig_err.diagnostic.message.contains("all zeros"),
+        "unexpected error: {}",
+        zero_sig_err.diagnostic.message
+    );
+
     // Identity and order-2 small-order torsion keys fail.
     let mut identity_pk = [0u8; 32];
     identity_pk[0] = 1;

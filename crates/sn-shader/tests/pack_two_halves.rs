@@ -684,24 +684,40 @@ fn reject_empty_payload_and_invalid_spirv_header() {
         err.diagnostic.message
     );
 
-    let mut zero_payload_digest = base;
-    let t_off = first_target_offset(&zero_payload_digest);
-    let model_len = u16::from_le_bytes([
-        zero_payload_digest[t_off + 1],
-        zero_payload_digest[t_off + 2],
-    ]) as usize;
-    let digest_off = t_off + 1 + 2 + model_len;
-    zero_payload_digest[digest_off..digest_off + 32].fill(0);
-    resign_pack(&mut zero_payload_digest);
-    let err = verify_shader_pack(&zero_payload_digest)
-        .err()
-        .unwrap_or_else(|| panic!("expected E_FX_PARSE for all-zero payload_blake3"));
-    assert_eq!(err.diagnostic.code, DiagnosticCode::Parse);
-    assert!(
-        err.diagnostic.message.contains("all-zero"),
-        "expected all-zero message, got: {}",
-        err.diagnostic.message
-    );
+    for slot in 0..4 {
+        let mut zero_payload_digest = base.clone();
+        let mut pos = first_target_offset(&zero_payload_digest);
+        for cur in 0..4 {
+            let model_len =
+                u16::from_le_bytes([zero_payload_digest[pos + 1], zero_payload_digest[pos + 2]])
+                    as usize;
+            let digest_off = pos + 1 + 2 + model_len;
+            let len_off = digest_off + 32;
+            let data_len = u32::from_le_bytes([
+                zero_payload_digest[len_off],
+                zero_payload_digest[len_off + 1],
+                zero_payload_digest[len_off + 2],
+                zero_payload_digest[len_off + 3],
+            ]) as usize;
+            if cur == slot {
+                zero_payload_digest[digest_off..digest_off + 32].fill(0);
+                break;
+            }
+            pos = len_off + 4 + data_len;
+        }
+        resign_pack(&mut zero_payload_digest);
+        let err = verify_shader_pack(&zero_payload_digest)
+            .err()
+            .unwrap_or_else(|| {
+                panic!("expected E_FX_PARSE for all-zero payload_blake3 on slot {slot}")
+            });
+        assert_eq!(err.diagnostic.code, DiagnosticCode::Parse);
+        assert!(
+            err.diagnostic.message.contains("all-zero"),
+            "expected all-zero message on slot {slot}, got: {}",
+            err.diagnostic.message
+        );
+    }
 }
 
 #[test]
