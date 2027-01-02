@@ -11,16 +11,30 @@ pub(crate) const CAS_C_SRC: &str = concat!(
     "static int s0_compile_buf(srx_lex__SrcBuf_t *src, srx_lex__TokBuf_t *toks, srx_parse__AstBuf_t *ast, srx_emit__OutBuf_t *out, int emit_c);\n",
     "\n",
     "static void s0_cas_emit_err(int json, uint64_t epoch, const char *code, const char *handle, const char *msg) {\n",
-    "    if (!json) { fprintf(stderr, \"[%s] %s\\n\", code, msg); return; }\n",
+    "    char safe_h[128];\n",
+    "    char safe_msg[512];\n",
+    "    const char *h_in = handle ? handle : \"\";\n",
+    "    const char *m_in = msg ? msg : \"\";\n",
+    "    if (!s0_scrub_k_inv_12(h_in, strlen(h_in))) {\n",
+    "        s0_copy_str(safe_h, sizeof(safe_h), \"[REDACTED:K-INV-12]\");\n",
+    "    } else {\n",
+    "        s0_sanitize_trap_field(h_in, safe_h, sizeof(safe_h));\n",
+    "    }\n",
+    "    if (!s0_scrub_k_inv_12(m_in, strlen(m_in))) {\n",
+    "        s0_copy_str(safe_msg, sizeof(safe_msg), \"[REDACTED:K-INV-12]\");\n",
+    "    } else {\n",
+    "        s0_sanitize_trap_field(m_in, safe_msg, sizeof(safe_msg));\n",
+    "    }\n",
+    "    if (!json) { fprintf(stderr, \"[%s] %s\\n\", code, safe_msg); return; }\n",
     "    char jbuf[2048];\n",
     "    char ep[32];\n",
     "    S0StrBuf jb;\n",
     "    snprintf(ep, sizeof(ep), \"%llu\", (unsigned long long)epoch);\n",
     "    jb.data = jbuf; jb.len = 0u; jb.cap = sizeof(jbuf); jbuf[0] = '\\0';\n",
     "    if (s0_sb_puts(&jb, \"{\\\"ep\\\":\") && s0_sb_puts(&jb, ep) &&\n",
-    "        s0_sb_puts(&jb, \",\\\"h\\\":\\\"\") && s0_sb_put_escaped(&jb, handle) &&\n",
+    "        s0_sb_puts(&jb, \",\\\"h\\\":\\\"\") && s0_sb_put_escaped(&jb, safe_h) &&\n",
     "        s0_sb_puts(&jb, \"\\\",\\\"op\\\":\\\"err\\\",\\\"code\\\":\\\"\") && s0_sb_puts(&jb, code) &&\n",
-    "        s0_sb_puts(&jb, \"\\\",\\\"loc\\\":\\\":1:1\\\",\\\"fn\\\":\\\"\\\",\\\"msg\\\":\\\"\") && s0_sb_put_escaped(&jb, msg) &&\n",
+    "        s0_sb_puts(&jb, \"\\\",\\\"loc\\\":\\\":1:1\\\",\\\"fn\\\":\\\"\\\",\\\"msg\\\":\\\"\") && s0_sb_put_escaped(&jb, safe_msg) &&\n",
     "        s0_sb_puts(&jb, \"\\\",\\\"fix_kind\\\":\\\"stale_handle\\\",\\\"auto_fixable\\\":false,\\\"requires_human_approval\\\":true,\\\"delta\\\":\\\"\\\",\\\"check_ms\\\":0}\")) {\n",
     "        puts(jbuf);\n",
     "    }\n",
@@ -71,7 +85,7 @@ pub(crate) const CAS_C_SRC: &str = concat!(
     "        char fhash[65], ehash[65];\n",
     "        size_t fcnt = 0u;\n",
     "        memset(src, 0, sizeof(*src));\n",
-    "        if (!s0_is_regular_file(inputs[i]) || !s0_append_file(src, inputs[i]) || src->len == 0u) { rc = 3; goto done; }\n",
+    "        if (!s0_check_path_nofollow(inputs[i], 0) || !s0_append_file(src, inputs[i]) || src->len == 0u) { rc = 3; goto done; }\n",
     "        if ((size_t)src->len >= sizeof(src->bytes)) { rc = 3; goto done; }\n",
     "        src->bytes[src->len] = 0u;\n",
     "        if (is_mcu && !s0_check_caps_and_mcu((const char *)src->bytes, 0, 0xFFFFFFFFu, 1, 1)) { rc = 1; goto done; }\n",
@@ -172,8 +186,8 @@ pub(crate) const CAS_C_SRC: &str = concat!(
     "        rc = 2; goto done;\n",
     "    }\n",
     "    lease = &sc.fns[(size_t)hidx];\n",
-    "    if (!s0_is_regular_file(target) || !s0_append_file(src, target) || src->len == 0u) { rc = 3; goto done; }\n",
-    "    if (!s0_is_regular_file(patch_file) || !s0_append_file(patch, patch_file)) { rc = 3; goto done; }\n",
+    "    if (!s0_check_path_nofollow(target, 0) || !s0_append_file(src, target) || src->len == 0u) { rc = 3; goto done; }\n",
+    "    if (!s0_check_path_nofollow(patch_file, 0) || !s0_append_file(patch, patch_file)) { rc = 3; goto done; }\n",
     "    s0_sha256_hex_buf(src->bytes, (size_t)src->len, actual_fhash);\n",
     "    if (strcmp(actual_fhash, sc.file_hash) != 0 ||\n",
     "        (exp_file && strcmp(exp_file, sc.file_hash) != 0) ||\n",
@@ -215,10 +229,12 @@ pub(crate) const CAS_C_SRC: &str = concat!(
     "        }\n",
     "    }\n",
     "    if (emit_cand) {\n",
-    "        if (s0_is_symlink_path(emit_cand)) { rc = 3; goto done; }\n",
+    "        char pdir[S0_MAX_PATH];\n",
+    "        s0_parent_dir(emit_cand, pdir, sizeof(pdir));\n",
+    "        if (!s0_check_path_nofollow(pdir, 1) || s0_is_symlink_path(emit_cand) || s0_is_dir_nosymlink(emit_cand)) { rc = 3; goto done; }\n",
     "        rc = s0_write_file(emit_cand, cand->bytes, (size_t)cand->len);\n",
     "    } else {\n",
-    "        if (s0_is_symlink_path(target)) { rc = 3; goto done; }\n",
+    "        if (!s0_check_path_nofollow(target, 0)) { rc = 3; goto done; }\n",
     "        rc = s0_write_file(target, cand->bytes, (size_t)cand->len);\n",
     "    }\n",
     "done:\n",
@@ -325,6 +341,93 @@ pub(crate) fn smoke_test_native_cas(repo_root: &Path, bin_path: &Path) -> Result
                 stale.status.code()
             ));
         }
+        let secret_h = Command::new(bin_path)
+            .args(["cas-patch", "--cache-dir"])
+            .arg(&cache)
+            .args(["--epoch", "0", "--target"])
+            .arg(&target)
+            .args(["--handle", "SRX-PQC-SK1:canary", "--patch-file"])
+            .arg(&patch_ok)
+            .arg("--json")
+            .output()
+            .map_err(|e| format!("Failed spawning native cas-patch secret handle probe: {e}"))?;
+        let secret_out = String::from_utf8_lossy(&secret_h.stdout);
+        if secret_h.status.code() != Some(2)
+            || secret_out.contains("SRX-PQC-SK1:canary")
+            || !secret_out.contains("[REDACTED:K-INV-12]")
+        {
+            return Err(format!(
+                "native cas-patch failed K-INV-12 handle redaction ({:?}): {secret_out}",
+                secret_h.status.code()
+            ));
+        }
+        #[cfg(unix)]
+        {
+            let link_dir = tmp.join("link_dir");
+            let link_cache = tmp.join("link_cache");
+            std::os::unix::fs::symlink(&tmp, &link_dir)
+                .map_err(|e| format!("symlink link_dir failed: {e}"))?;
+            std::os::unix::fs::symlink(&cache, &link_cache)
+                .map_err(|e| format!("symlink link_cache failed: {e}"))?;
+            let idx_sym = Command::new(bin_path)
+                .args(["cas-index", "--cache-dir"])
+                .arg(&cache)
+                .args(["--epoch", "0"])
+                .arg(link_dir.join("sample.sn"))
+                .output()
+                .map_err(|e| format!("Failed spawning native cas-index symlink probe: {e}"))?;
+            if idx_sym.status.code() != Some(3) {
+                return Err(format!(
+                    "native cas-index accepted symlink ancestor ({:?}), expected 3.",
+                    idx_sym.status.code()
+                ));
+            }
+            let lease_sym = Command::new(bin_path)
+                .args(["cas-patch", "--cache-dir"])
+                .arg(&link_cache)
+                .args(["--epoch", "0", "--target"])
+                .arg(&target)
+                .args(["--handle", "@fn:0", "--patch-file"])
+                .arg(&patch_ok)
+                .output()
+                .map_err(|e| {
+                    format!("Failed spawning native cas-patch symlink cache probe: {e}")
+                })?;
+            if lease_sym.status.code() != Some(2) {
+                return Err(format!(
+                    "native cas-patch accepted symlink cache_dir ({:?}), expected 2.",
+                    lease_sym.status.code()
+                ));
+            }
+            // Re-index after the commit smoke so emit-candidate reaches the write guard.
+            crate::compiler::run_checked_cmd(
+                Command::new(bin_path)
+                    .args(["cas-index", "--cache-dir"])
+                    .arg(&cache)
+                    .args(["--epoch", "1"])
+                    .arg(&target),
+                "native srx-sn cas-index epoch 1 smoke",
+            )?;
+            let emit_sym = Command::new(bin_path)
+                .args(["cas-patch", "--cache-dir"])
+                .arg(&cache)
+                .args(["--epoch", "1", "--target"])
+                .arg(&target)
+                .args(["--handle", "@fn:0", "--patch-file"])
+                .arg(&patch_ok)
+                .args(["--emit-candidate"])
+                .arg(link_dir.join("out.sn"))
+                .output()
+                .map_err(|e| {
+                    format!("Failed spawning native cas-patch symlink emit-candidate probe: {e}")
+                })?;
+            if emit_sym.status.code() != Some(3) {
+                return Err(format!(
+                    "native cas-patch accepted symlink emit-candidate ancestor ({:?}), expected 3.",
+                    emit_sym.status.code()
+                ));
+            }
+        }
         let _ = repo_root;
         Ok(())
     })();
@@ -340,6 +443,8 @@ mod tests {
     fn cas_c_source_is_strict_c11_and_safe() {
         assert!(CAS_C_SRC.contains("s0_cmd_cas_index"));
         assert!(CAS_C_SRC.contains("s0_cmd_cas_patch"));
+        assert!(CAS_C_SRC.contains("s0_check_path_nofollow"));
+        assert!(CAS_C_SRC.contains("s0_scrub_k_inv_12"));
         assert!(CAS_C_SRC.contains("CONTRACT_LOCKED"));
         assert!(CAS_C_SRC.contains("EXTERN_ATTRS_LOCKED"));
         assert!(!CAS_C_SRC.contains("strncpy"));

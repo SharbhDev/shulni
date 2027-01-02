@@ -833,9 +833,6 @@ It keeps the 30 tuning tasks unchanged. Do not use held-out outcomes to tune the
 
 Run 26a (`6dc3aaf5`) includes a `7B` measurement. Run 26b leaves `7B` unmeasured.
 Neither run used this frozen suite or fresh matched data for all five arms.
-
-The `26552129` digest is `fd9afcce01f56a0c555f684ed4fb24d9da8a47f419925367695902d37c55edc2`.
-Local Ollama has `qwen2.5-coder:14b` and no `7B` model.
-The frozen cohort did not start.
+Both model sizes are present. The new cohort did not start.
 Do not combine the old and new cohorts.
 The gate outcome and the stop-loss decision remain **unmeasured**.

@@ -191,10 +191,16 @@ fn cli_end_to_end_version_publish_list_audit_fetch_and_yank() -> Result<(), Stri
             .contains(&format!("sn-reg {}", env!("CARGO_PKG_VERSION")))
     );
 
+    let manifest_path = root.join("stdlib").join("prangri-core").join("sn.toml");
+    let manifest_str = manifest_path.to_string_lossy();
+    assert!(
+        !(manifest_str.contains('/') && manifest_str.contains('\\')),
+        "manifest CLI path mixed separators: {manifest_str}"
+    );
     let pub_out = Command::new(bin)
         .args(["publish", "--registry"])
         .arg(&reg_dir)
-        .arg(root.join("stdlib/prangri-core/sn.toml"))
+        .arg(&manifest_path)
         .args(["--profile", "rp2350"])
         .output()
         .map_err(|e| e.to_string())?;

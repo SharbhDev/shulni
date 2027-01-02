@@ -20,4 +20,3 @@ Rewrite `llms.txt` as an operator procedure. Ship a minimal `SKILL.md` for the f
 
 * **Slice 1 (done):** Added `cas::preview_batch_patch_with_config`, defaulted MCP `shulni_cas_patch` and `shulni_fix` writes to preview-and-copy with `reviewed_digest` verification, and added the `search` and `execute` facade over the six live MCP tools.
 * **Slice 2 (done):** Rewrote generated `llms.txt` as an operator procedure. Shipped `.agents/skills/agent-edit/SKILL.md`. Published `cargo xtask demo agent-edit` on `probes/blood/main.sn`. Placed live `G0`, `G2`, and `G5` receipts on the README and site first screen. Canonical `.sn` source stays the authority.
-* **Follow-up:** The site first screen now shows live `G0`, `G2`, `G5`, and `G14` receipts.

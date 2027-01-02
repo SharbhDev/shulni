@@ -30,9 +30,10 @@
 /* 1. Interactive Stepper (nx-stepper) */
 .nx-stepper {
   position: relative;
-  border: 1px solid var(--nx-border);
-  border-radius: 6px;
+  border: var(--bd-s);
+  border-radius: var(--nx-r-card, 14px);
   background: var(--nx-panel);
+  box-shadow: var(--cs, var(--nx-lvl-1));
   padding: var(--nx-pad-card, 1rem);
   display: grid;
   gap: var(--nx-sp-3, 1rem);
@@ -76,17 +77,18 @@
   align-items: center;
   gap: var(--nx-sp-2, 0.5rem);
   padding: var(--nx-sp-2, 0.5rem) var(--nx-sp-3, 1rem);
-  border-radius: 6px;
-  border: 1px solid var(--nx-border);
+  border-radius: var(--nx-r-sm, 8px);
+  border: 0;
   background: var(--nx-band);
+  box-shadow: var(--nx-lvl-0);
   color: var(--nx-prose);
   font-size: 0.86rem;
   font-weight: 600;
   cursor: pointer;
-  transition: border-color 140ms var(--nx-ease), background-color 140ms var(--nx-ease), color 140ms var(--nx-ease);
+  transition: box-shadow 140ms var(--nx-ease), background-color 140ms var(--nx-ease), color 140ms var(--nx-ease);
 }
 
-.nx-step-btn:hover { border-color: var(--nx-border-strong); color: var(--nx-ink); }
+.nx-step-btn:hover { background: var(--nx-elevated); box-shadow: var(--nx-lvl-1); color: var(--nx-ink); }
 
 .nx-step-num {
   display: inline-grid;
@@ -107,7 +109,7 @@
 .nx-stepper:has(> .nx-step-in-3:checked) .nx-step-lbl-3,
 .nx-stepper:has(> .nx-step-in-4:checked) .nx-step-lbl-4 {
   background: var(--nx-accent-soft);
-  border-color: var(--nx-border-strong);
+  box-shadow: var(--nx-lvl-1);
   color: var(--nx-ink);
 }
 
@@ -129,7 +131,7 @@
 
 .nx-step-pane {
   display: none;
-  border-top: 1px solid var(--nx-border);
+  border-top: 1px solid var(--nx-ring);
   padding-top: var(--nx-sp-3, 1rem);
   gap: var(--nx-sp-2, 0.5rem);
 }
@@ -157,9 +159,10 @@
 .nx-step-code {
   margin: 0;
   padding: var(--nx-sp-3, 1rem);
-  border-radius: 4px;
-  border: 1px solid var(--nx-border);
+  border-radius: var(--nx-r-sm, 8px);
+  border: 0;
   background: var(--nx-band);
+  box-shadow: var(--nx-well);
   color: var(--nx-ink);
   font-family: var(--nx-font-mono);
   font-size: 0.8rem;
@@ -171,9 +174,10 @@
 
 /* 2. Interactive 3-Way Comparator (nx-compare) */
 .nx-compare {
-  border: 1px solid var(--nx-border);
-  border-radius: 6px;
+  border: var(--bd-s);
+  border-radius: var(--nx-r-card, 14px);
   background: var(--nx-panel);
+  box-shadow: var(--cs, var(--nx-lvl-1));
   padding: var(--nx-pad-card, 1rem);
   display: grid;
   gap: var(--nx-sp-3, 1rem);
@@ -195,9 +199,10 @@
 .nx-cmp-tabs {
   display: inline-flex;
   padding: 2px;
-  border-radius: 6px;
-  border: 1px solid var(--nx-border);
+  border-radius: var(--nx-r-sm, 8px);
+  border: 0;
   background: var(--nx-band);
+  box-shadow: var(--nx-well);
   gap: 2px;
 }
 
@@ -234,7 +239,7 @@
   display: grid;
   gap: var(--nx-sp-2, 0.5rem);
   padding-top: var(--nx-sp-3, 1rem);
-  border-top: 1px solid var(--nx-border);
+  border-top: 1px solid var(--nx-ring);
 }
 
 .nx-cmp-row:first-child { border-top: 0; padding-top: 0; }
@@ -260,7 +265,8 @@
   height: 8px;
   border-radius: 4px;
   background: var(--nx-band);
-  border: 1px solid var(--nx-border);
+  border: 0;
+  box-shadow: var(--nx-well);
   overflow: hidden;
 }
 
@@ -281,7 +287,7 @@
 .nx-w-85 { width: 85%; } .nx-w-90 { width: 90%; } .nx-w-95 { width: 95%; } .nx-w-100 { width: 100%; }
 
 .nx-cmp-evidence {
-  border-top: 1px solid var(--nx-border);
+  border-top: 1px solid var(--nx-ring);
   padding-top: var(--nx-sp-2, 0.5rem);
   font-size: 0.85rem;
   color: var(--nx-prose);
@@ -305,15 +311,16 @@
   justify-content: space-between;
   gap: var(--nx-sp-2, 0.5rem);
   padding: var(--nx-pad-card, 1rem);
-  border-radius: 6px;
-  border: 1px solid var(--nx-border);
+  border-radius: var(--nx-r-card, 14px);
+  border: var(--bd-s);
   background: var(--nx-panel);
+  box-shadow: var(--cs, var(--nx-lvl-1));
   color: var(--nx-ink);
   text-decoration: none;
-  transition: opacity 160ms var(--nx-ease), border-color 160ms var(--nx-ease);
+  transition: opacity 160ms var(--nx-ease), box-shadow 160ms var(--nx-ease);
 }
 
-.nx-bento-card:hover { border-color: var(--nx-border-strong); color: var(--nx-ink); }
+.nx-bento-card:hover { box-shadow: var(--nx-lvl-2); color: var(--nx-ink); }
 .nx-bento-card h3 { margin: 0; font-size: 1.05rem; color: var(--nx-ink); }
 .nx-bento-card p { margin: 0; font-size: 0.9rem; color: var(--nx-prose); }
 .nx-bento-foot { font-family: var(--nx-font-mono); font-size: 0.76rem; color: var(--nx-accent-hi); }
@@ -342,9 +349,10 @@
   text-align: center;
   gap: var(--nx-sp-2, 0.5rem);
   padding: var(--nx-pad-card, 1rem);
-  border-radius: 6px;
-  border: 1px solid var(--nx-border);
+  border-radius: var(--nx-r-card, 14px);
+  border: var(--bd-s);
   background: var(--nx-panel);
+  box-shadow: var(--cs, var(--nx-lvl-1));
 }
 
 .nx-gauge-svg { width: 108px; height: 108px; }
@@ -382,9 +390,10 @@
   display: grid;
   gap: var(--nx-sp-3, 1rem);
   padding: var(--nx-pad-card, 1rem);
-  border-radius: 6px;
-  border: 1px solid var(--nx-border-strong);
+  border-radius: var(--nx-r-card, 14px);
+  border: var(--bd-s);
   background: var(--nx-panel);
+  box-shadow: var(--cs, var(--nx-lvl-1));
 }
 
 .nx-island-cta h2, .nx-island-cta h3 { margin: 0; color: var(--nx-ink); }
@@ -396,26 +405,29 @@
   grid-template-columns: minmax(0, 1fr) minmax(240px, 320px);
   gap: var(--nx-gap-grid, 1rem);
   padding: var(--nx-sp-3, 1rem);
-  border-radius: 6px;
-  border: 1px solid var(--nx-border);
+  border-radius: var(--nx-r-card, 14px);
+  border: var(--bd-s);
   background: var(--nx-band);
+  box-shadow: var(--cs, var(--nx-lvl-1));
 }
 
 .nx-island-canvas {
   width: 100%;
   min-height: 280px;
-  border-radius: 4px;
-  border: 1px solid var(--nx-border);
+  border-radius: var(--nx-r-sm, 8px);
+  border: 0;
   background: var(--nx-panel);
+  box-shadow: var(--nx-well);
   display: block;
 }
 
 .nx-island-controls { display: grid; gap: var(--nx-sp-2, 0.5rem); align-content: start; }
 .nx-island-output {
   padding: var(--nx-sp-3, 1rem);
-  border-radius: 4px;
-  border: 1px solid var(--nx-border);
+  border-radius: var(--nx-r-sm, 8px);
+  border: 0;
   background: var(--nx-panel);
+  box-shadow: var(--nx-well);
   font-family: var(--nx-font-mono);
   font-size: 0.8rem;
   color: var(--nx-ink);
@@ -460,6 +472,7 @@
 }
 
 @media (forced-colors: active) {
+  .nx-stepper, .nx-compare, .nx-bento-card, .nx-gauge-card, .nx-island-cta, .nx-island-stage { border: 1px solid CanvasText; }
   .nx-step-btn, .nx-cmp-btn { border: 1px solid ButtonText; }
   .nx-step-fill, .nx-cmp-fill { background: Highlight; }
   .nx-gauge-arc { stroke: Highlight; }

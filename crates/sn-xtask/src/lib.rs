@@ -12,6 +12,7 @@ pub mod changelog;
 pub mod compiler;
 pub mod compiler_ddc;
 pub mod compiler_native;
+mod compiler_native_blake3;
 mod compiler_native_budget;
 mod compiler_native_cas;
 mod compiler_native_cas_scan;
@@ -20,13 +21,19 @@ mod compiler_native_fix;
 mod compiler_native_frontier;
 mod compiler_native_fs;
 mod compiler_native_graph;
+mod compiler_native_graph_store;
+mod compiler_native_graph_store_codec;
 mod compiler_native_guide;
 mod compiler_native_inspect;
 mod compiler_native_map_trap;
+mod compiler_native_mcp;
+mod compiler_native_mcp_tools;
 mod compiler_native_pkg;
 mod compiler_native_repomap;
 mod compiler_native_scrub;
 mod compiler_native_sha256;
+mod compiler_native_wasm;
+mod compiler_native_wasm_emit;
 mod compiler_native_worker;
 mod compiler_native_worker_queries;
 mod compiler_native_worker_queries_ext1;
@@ -704,10 +711,19 @@ pub(crate) fn read_regular_utf8_capped(path: &Path, max_bytes: u64) -> Result<St
     String::from_utf8(buf).map_err(|e| format!("invalid UTF-8: {e}"))
 }
 
-fn is_system_root_symlink(path: &Path) -> bool {
+pub(crate) fn is_system_root_symlink(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
-        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+        let expected = match path.as_os_str().to_str() {
+            Some("/tmp") => "private/tmp",
+            Some("/var") => "private/var",
+            Some("/etc") => "private/etc",
+            _ => return false,
+        };
+        matches!(
+            fs::read_link(path).ok().and_then(|t| t.to_str().map(str::to_owned)),
+            Some(target) if target == expected || target == format!("/{expected}")
+        )
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -1623,5 +1639,21 @@ mod lib_hardening_tests {
             scrub_terminal_text("plain \x1b(Btext\x1b[0m", 256, false),
             "plain text"
         );
+    }
+
+    #[test]
+    fn is_system_root_symlink_verifies_targets_strictly() {
+        assert!(!is_system_root_symlink(Path::new("/private/tmp")));
+        assert!(!is_system_root_symlink(Path::new("tmp")));
+        #[cfg(target_os = "macos")]
+        {
+            let expected = matches!(
+                fs::read_link("/tmp")
+                    .ok()
+                    .and_then(|t| t.to_str().map(str::to_owned)),
+                Some(t) if t == "private/tmp" || t == "/private/tmp"
+            );
+            assert_eq!(is_system_root_symlink(Path::new("/tmp")), expected);
+        }
     }
 }

@@ -605,8 +605,31 @@ pub(super) const FLAGSHIP_RECENT: &[GameNarrativeRecord] = &[
         "slagsweep",
         Flagship,
         "Safe Cell Quota Defusal",
-        "Secrecy and ABI",
+        "Verification and Proofs",
         "Models hazard-grid safe-cell quotas with saturating subtraction and 3x3 slag mine scans.",
+        "SN-P03",
+        "principles/determinism.md",
+        "specs/sn.md",
+        "adr/0008-testing.md",
+        "crates/sn-verify/src/lib.rs",
+        "verification",
+        "https://doi.org/10.1145/3735592",
+        "Tree Borrows (2025)",
+        [
+            ("Quota check", "Saturating remaining safe count"),
+            ("Flood reveal", "Iterative zero-count expansion"),
+            ("Slag Scan", "Flags hidden mines in 3x3 zone")
+        ],
+        "/learn/studio/",
+        "Check kata 49 in Compiler Studio",
+        "cargo xtask learn start 49-safe-cell-quota"
+    ),
+    rec!(
+        "slagpush",
+        Flagship,
+        "Dock Lock Crate Counter",
+        "Secrecy and ABI",
+        "Counts unique crates seated on dock pads and hoists loose crates with Slag Hoist.",
         "SN-P09",
         "principles/secrecy.md",
         "specs/abi.md",
@@ -616,12 +639,35 @@ pub(super) const FLAGSHIP_RECENT: &[GameNarrativeRecord] = &[
         "https://doi.org/10.1109/PROC.1975.9939",
         "Saltzer & Schroeder (1975)",
         [
-            ("Quota check", "Saturating remaining safe count"),
-            ("Flood reveal", "Iterative zero-count expansion"),
-            ("Slag Scan", "Flags hidden mines in 3x3 zone")
+            ("Dock lock", "Unique crate-on-dock intersection"),
+            ("Step undo", "Single-snapshot board restore"),
+            ("Slag Hoist", "Docks one loose crate pad")
         ],
         "/learn/studio/",
-        "Check kata 49 in Compiler Studio",
-        "cargo xtask learn start 49-safe-cell-quota"
+        "Check kata 50 in Compiler Studio",
+        "cargo xtask learn start 50-dock-lock-count"
+    ),
+    rec!(
+        "slagflip",
+        Flagship,
+        "Relay Matrix Lit Counter",
+        "Secrecy and ABI",
+        "Masks the 5x5 relay state to 25 bits and flips diagonals with Slag Diag.",
+        "SN-P09",
+        "principles/secrecy.md",
+        "specs/abi.md",
+        "adr/0006-airgap-proximity.md",
+        "crates/sn-bridge/src/lib.rs",
+        "security",
+        "https://doi.org/10.1109/PROC.1975.9939",
+        "Saltzer & Schroeder (1975)",
+        [
+            ("25-bit mask", "Strict lower 5x5 bit boundary"),
+            ("Cross kernel", "GF(2) orthogonal toggle rule"),
+            ("Slag Diag", "Diagonal X-cross relay toggle")
+        ],
+        "/learn/studio/",
+        "Check kata 51 in Compiler Studio",
+        "cargo xtask learn start 51-relay-lit-count"
     ),
 ];

@@ -325,6 +325,7 @@ struct Interp<'a> {
     steps: usize,
     cells: usize,
     loop_depth: usize,
+    const_depth: usize,
 }
 
 impl<'a> Interp<'a> {
@@ -356,6 +357,7 @@ impl<'a> Interp<'a> {
             steps: 0,
             cells: 0,
             loop_depth: 0,
+            const_depth: 0,
         }
     }
 
@@ -637,7 +639,7 @@ impl<'a> Interp<'a> {
         match expr {
             Expr::Int(v, _) => Ok(Val::Int(i128::from(*v))),
             Expr::Bool(b, _) => Ok(Val::Bool(*b)),
-            Expr::Ident(n, _) => {
+            Expr::Ident(n, use_span) => {
                 if n == "break" && self.loop_depth > 0 {
                     return Err(Flow::Break);
                 }
@@ -658,6 +660,27 @@ impl<'a> Interp<'a> {
                         Ok(Val::Bool(c != 0))
                     } else {
                         Ok(Val::Int(c))
+                    }
+                } else if self.const_depth < 8
+                    && let Some(mc) = self.module.consts.iter().find(|mc| mc.name == *n)
+                {
+                    let c_ty = mc.ty.clone();
+                    let val_expr = mc.value.clone();
+                    let top_level = self.const_depth == 0;
+                    let saved_env = std::mem::take(&mut self.env);
+                    let saved_tys = std::mem::take(&mut self.var_tys);
+                    self.const_depth += 1;
+                    let res = self.eval_expr_expected(&val_expr, Some(&c_ty));
+                    self.const_depth -= 1;
+                    self.env = saved_env;
+                    self.var_tys = saved_tys;
+                    match res {
+                        Ok(Val::Int(raw)) => interpret_model_int(raw, &c_ty).ok_or(Flow::Abort),
+                        Ok(other) => Ok(other),
+                        Err(Flow::Fault(k, _, _, msg)) if top_level => {
+                            Err(Flow::Fault(k, use_span.line, use_span.col, msg))
+                        }
+                        Err(e) => Err(e),
                     }
                 } else {
                     Err(Flow::Abort)
@@ -851,11 +874,13 @@ impl<'a> Interp<'a> {
                 match op {
                     BinOp::Add | BinOp::Sub | BinOp::Mul => {
                         let w = self.expr_arith_ty(lhs, rhs)?;
+                        let signed = is_signed_int_ir_ty(&w);
+                        let (al, ar) = (wrap_64_val(li, signed), wrap_64_val(ri, signed));
                         let (lo, hi) = int_ty_bounds(&w).ok_or(Flow::Abort)?;
                         let exact = match op {
-                            BinOp::Add => li.checked_add(ri),
-                            BinOp::Sub => li.checked_sub(ri),
-                            BinOp::Mul => li.checked_mul(ri),
+                            BinOp::Add => al.checked_add(ar),
+                            BinOp::Sub => al.checked_sub(ar),
+                            BinOp::Mul => al.checked_mul(ar),
                             _ => None,
                         }
                         .ok_or(Flow::Abort)?;
@@ -892,7 +917,19 @@ impl<'a> Interp<'a> {
                                 ));
                             }
                         }
-                        Ok(Val::Int(dl.checked_div(dr).ok_or(Flow::Abort)?))
+                        let q = dl.checked_div(dr).ok_or(Flow::Abort)?;
+                        if signed
+                            && matches!(w, IrTy::I8 | IrTy::I16 | IrTy::I32)
+                            && int_ty_bounds(&w).is_some_and(|(_, hi)| q > hi)
+                        {
+                            return Err(Flow::Fault(
+                                "OBL_DIV",
+                                span.line,
+                                span.col,
+                                "div_overflow".to_owned(),
+                            ));
+                        }
+                        interpret_model_int(q, &w).ok_or(Flow::Abort)
                     }
                     BinOp::Rem => {
                         let w = self.expr_arith_ty(lhs, rhs)?;
@@ -918,7 +955,8 @@ impl<'a> Interp<'a> {
                                 "rem_overflow".to_owned(),
                             ));
                         }
-                        Ok(Val::Int(dl.checked_rem(dr).ok_or(Flow::Abort)?))
+                        let r = dl.checked_rem(dr).ok_or(Flow::Abort)?;
+                        interpret_model_int(r, &w).ok_or(Flow::Abort)
                     }
                     BinOp::BitAnd => {
                         let lu = u128::from_le_bytes(li.to_le_bytes()) as u64;
@@ -1711,10 +1749,12 @@ fn apply_assign_bin(
             let (op_lo, op_hi) = int_ty_bounds(op_ty).ok_or(Flow::Abort)?;
             let place = crate::analyzer::unwrap_ref_ty(target_ty);
             let (lo, hi) = int_ty_bounds(place).ok_or(Flow::Abort)?;
+            let place_signed = is_signed_ir_ty(place);
+            let (al, ar) = (wrap_64_val(li, place_signed), wrap_64_val(ri, place_signed));
             let exact = match op {
-                BinOp::Add => li.checked_add(ri),
-                BinOp::Sub => li.checked_sub(ri),
-                BinOp::Mul => li.checked_mul(ri),
+                BinOp::Add => al.checked_add(ar),
+                BinOp::Sub => al.checked_sub(ar),
+                BinOp::Mul => al.checked_mul(ar),
                 _ => None,
             }
             .ok_or(Flow::Abort)?;
@@ -1739,7 +1779,11 @@ fn apply_assign_bin(
             let q = dl.checked_div(dr).ok_or(Flow::Abort)?;
             // The place must hold the quotient.
             let place = crate::analyzer::unwrap_ref_ty(target_ty);
-            if signed && int_ty_bounds(place).is_some_and(|(lo, hi)| q < lo || q > hi) {
+            if signed
+                && (int_ty_bounds(place).is_some_and(|(_, hi)| {
+                    matches!(place, IrTy::I8 | IrTy::I16 | IrTy::I32) && q > hi
+                }) || (!is_signed_ir_ty(place) && q < 0))
+            {
                 return Err(overflow());
             }
             Ok(Val::Int(q))

@@ -52,6 +52,8 @@ struct Analyzer<'a> {
     module: &'a ModuleIr,
     func: &'a FnIr,
     consts: BTreeMap<String, i128>,
+    definite_trap_consts: BTreeSet<String>,
+    may_trap_consts: BTreeSet<String>,
     var_tys: BTreeMap<String, IrTy>,
     active_locals: BTreeSet<String>,
     mutated_params: BTreeSet<String>,
@@ -80,7 +82,10 @@ impl<'a> Analyzer<'a> {
         func: &'a FnIr,
         summaries: &'a BTreeMap<String, FnSummary>,
     ) -> Self {
-        let consts = eval_module_consts(module);
+        let const_info = eval_module_consts_info(module);
+        let consts = const_info.values;
+        let definite_trap_consts = const_info.definite_traps;
+        let may_trap_consts = const_info.may_trap;
         let mut_ref_env = MutRefEnv::from_fn(func);
         let mut mutated_params = BTreeSet::new();
         collect_mutated(&func.body, &mut_ref_env, &mut mutated_params);
@@ -98,6 +103,8 @@ impl<'a> Analyzer<'a> {
             module,
             func,
             consts,
+            definite_trap_consts,
+            may_trap_consts,
             var_tys: BTreeMap::new(),
             active_locals: BTreeSet::new(),
             mutated_params,
@@ -164,8 +171,11 @@ impl<'a> Analyzer<'a> {
                 env.const_ty_bounds.insert(c.name.clone(), iv);
             }
         }
+        env.definite_trap_consts = self.definite_trap_consts.clone();
+        env.may_trap_consts = self.may_trap_consts.clone();
         for (pname, pty, _) in &self.func.params {
             self.active_locals.insert(pname.clone());
+            env.shadowed_consts.insert(pname.clone());
             self.bind_ty_in_env(&mut env, pname, pty);
         }
         env
@@ -847,6 +857,7 @@ impl<'a> Analyzer<'a> {
                             .retain(|k, _| k != b && !k.starts_with(&dot_prefix));
                         let mut arm_env = env.clone();
                         arm_env.clear_ty_bounds(b);
+                        arm_env.shadowed_consts.insert(b.clone());
                         arm_env.invalidate_var(b);
                         if let Some(b_ty) = scrut_ty
                             .as_ref()
@@ -1090,15 +1101,15 @@ impl<'a> Analyzer<'a> {
                 if ri_s.contains(-1) {
                     li_s.contains(i128::from(i64::MIN))
                         || (match op_ty.as_ref().map(unwrap_ref_ty) {
-                            Some(IrTy::I8) => li.contains(i128::from(i8::MIN)),
-                            Some(IrTy::I16) => li.contains(i128::from(i16::MIN)),
-                            Some(IrTy::I32) => li.contains(i128::from(i32::MIN)),
-                            Some(IrTy::I64) => li.contains(i128::from(i64::MIN)),
+                            Some(IrTy::I8) => li_s.contains(i128::from(i8::MIN)),
+                            Some(IrTy::I16) => li_s.contains(i128::from(i16::MIN)),
+                            Some(IrTy::I32) => li_s.contains(i128::from(i32::MIN)),
+                            Some(IrTy::I64) => li_s.contains(i128::from(i64::MIN)),
                             None => {
-                                li.contains(i128::from(i8::MIN))
-                                    || li.contains(i128::from(i16::MIN))
-                                    || li.contains(i128::from(i32::MIN))
-                                    || li.contains(i128::from(i64::MIN))
+                                li_s.contains(i128::from(i8::MIN))
+                                    || li_s.contains(i128::from(i16::MIN))
+                                    || li_s.contains(i128::from(i32::MIN))
+                                    || li_s.contains(i128::from(i64::MIN))
                             }
                             _ => false,
                         })
@@ -1108,17 +1119,48 @@ impl<'a> Analyzer<'a> {
             } else {
                 false
             };
-            // `/=` also traps when the place cannot hold the quotient.
-            let quotient_escapes = compound && is_div && op_may_be_signed && {
+            // Narrow signed `/` (and compound `/=`) trap when the quotient exceeds target bounds.
+            let quotient_escapes = is_div && op_may_be_signed && {
                 let (li_s, _) = wrap_interval_64(li, true);
                 let (ri_s, _) = wrap_interval_64(ri, true);
-                match lhs_ty.as_ref().map(unwrap_ref_ty) {
-                    Some(t) if is_signed_int_ir_ty(t) => {
+                let target_ty = if compound {
+                    lhs_ty.as_ref().map(unwrap_ref_ty)
+                } else {
+                    op_ty.as_ref().map(unwrap_ref_ty)
+                };
+                match target_ty {
+                    Some(t @ (IrTy::I8 | IrTy::I16 | IrTy::I32)) => {
+                        let q_hi = if !ri_s.contains(0) {
+                            let q = li_s.iv_div(ri_s);
+                            (!q.is_empty()).then_some(q.hi)
+                        } else {
+                            let mut max_hi: Option<i128> = None;
+                            for part in [
+                                (ri_s.lo <= -1).then(|| Interval::new(ri_s.lo, -1)),
+                                (ri_s.hi >= 1).then(|| Interval::new(1, ri_s.hi)),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            {
+                                let q = li_s.iv_div(part);
+                                if q.is_empty() {
+                                    max_hi = None;
+                                    break;
+                                }
+                                max_hi = Some(max_hi.map_or(q.hi, |cur| cur.max(q.hi)));
+                            }
+                            max_hi
+                        };
+                        crate::domain::int_ty_bounds(t)
+                            .is_some_and(|(_, hi)| q_hi.is_none_or(|qh| qh > hi))
+                    }
+                    Some(t) if compound && is_signed_int_ir_ty(t) => {
                         ri_s.contains(-1)
                             && crate::domain::int_ty_bounds(t)
-                                .is_some_and(|(lo, _)| li.contains(lo))
+                                .is_some_and(|(lo, _)| li_s.contains(lo))
                     }
-                    _ => (ri_s.lo < 0 && li_s.hi > 0) || (li_s.lo < 0 && ri_s.hi > 0),
+                    _ if compound => (ri_s.lo < 0 && li_s.hi > 0) || (li_s.lo < 0 && ri_s.hi > 0),
+                    _ => false,
                 }
             };
             if signed_min_risk || quotient_escapes {
@@ -1205,6 +1247,7 @@ impl<'a> Analyzer<'a> {
             self.var_tys
                 .insert("result".to_owned(), self.func.ret_ty.clone());
             let was_active = self.active_locals.insert("result".to_owned());
+            r_env.shadowed_consts.insert("result".to_owned());
             r_env.clear_ty_bounds("result");
             r_env.invalidate_var("result");
             let ret_ty_iv = Interval::from_ir_ty(&self.func.ret_ty);
@@ -1396,6 +1439,7 @@ impl<'a> Analyzer<'a> {
                             .zip(resolved_ty.as_ref())
                             .is_some_and(|(src, dst)| ty_preserves_scalar(src, dst));
                     self.active_locals.insert(name.clone());
+                    env.shadowed_consts.insert(name.clone());
                     env.set_var(name, iv, form);
                     if let Some(ref ir_ty) = resolved_ty
                         && Interval::from_ir_ty(ir_ty).is_none()
@@ -1765,6 +1809,7 @@ impl<'a> Analyzer<'a> {
                                 .retain(|k, _| k != var && !k.starts_with(&dot_prefix));
                             self.var_tys.insert(var.clone(), var_ty.clone());
                             body_env.clear_ty_bounds(var);
+                            body_env.shadowed_consts.insert(var.clone());
                             if let Some(t_iv) = ty_iv {
                                 body_env.set_ty_bound(var, t_iv);
                             }
@@ -1811,6 +1856,7 @@ impl<'a> Analyzer<'a> {
                         self.var_tys
                             .retain(|k, _| k != var && !k.starts_with(&dot_prefix));
                         body_env.clear_ty_bounds(var);
+                        body_env.shadowed_consts.insert(var.clone());
                         body_env.set_var(var, Interval::top(), None);
                         let was_active = self.active_locals.insert(var.clone());
                         let _ = self.eval_stmts(body, body_env, false);
@@ -1962,6 +2008,9 @@ impl<'a> Analyzer<'a> {
         if !always_exits && !env.unreachable {
             for name in &block_lets {
                 env.clear_ty_bounds(name);
+                if !self.active_locals.contains(name) {
+                    env.shadowed_consts.remove(name);
+                }
                 self.rebind_mutated_prefix(&mut env, name);
             }
         }
@@ -1988,7 +2037,14 @@ impl<'a> Analyzer<'a> {
             return;
         };
         let (exact, child_traps) = match (op, rhs) {
-            (Some(op), Some(rhs)) => env.exact_arith_interval(op, lhs, rhs, &self.consts),
+            (Some(op), Some(rhs)) => {
+                let target_signed = self
+                    .func
+                    .arith_sites
+                    .get(&site)
+                    .map(crate::domain::is_signed_int_ir_ty);
+                env.exact_arith_interval(op, lhs, rhs, &self.consts, target_signed)
+            }
             _ => {
                 let (li, _, traps) = env.eval_interval_checked(lhs, &self.consts);
                 (li.iv_neg(), traps)
@@ -2324,6 +2380,7 @@ impl<'a> Analyzer<'a> {
                         self.var_tys
                             .retain(|k, _| k != b && !k.starts_with(&dot_prefix));
                         arm_env.clear_ty_bounds(b);
+                        arm_env.shadowed_consts.insert(b.clone());
                         arm_env.invalidate_var(b);
                         if let Some(b_ty) = scrut_ty
                             .as_ref()
@@ -2429,6 +2486,27 @@ impl<'a> Analyzer<'a> {
             Expr::Borrow { target, .. } | Expr::Field { target, .. } => {
                 let _ = self.eval_expr(env, target);
                 if self.expr_has_mutation(target) {
+                    (Interval::top(), None)
+                } else {
+                    env.eval_interval(expr, &self.consts)
+                }
+            }
+            Expr::Ident(name, span) => {
+                if !self.active_locals.contains(name) && self.may_trap_consts.contains(name) {
+                    if !env.unreachable {
+                        self.obligations.push(ObligationReport {
+                            kind: ObligationKind::Overflow,
+                            line: span.line,
+                            col: span.col,
+                            status: ObligationStatus::Unknown,
+                            detail: format!(
+                                "module const '{name}' initializer is not proved trap-free"
+                            ),
+                        });
+                        if self.definite_trap_consts.contains(name) {
+                            env.definite_trap = true;
+                        }
+                    }
                     (Interval::top(), None)
                 } else {
                     env.eval_interval(expr, &self.consts)
@@ -2978,35 +3056,69 @@ pub(crate) fn unwrap_ref_ty(mut ty: &IrTy) -> &IrTy {
     ty
 }
 
+pub(crate) struct ModuleConstInfo {
+    pub(crate) values: BTreeMap<String, i128>,
+    pub(crate) definite_traps: BTreeSet<String>,
+    pub(crate) may_trap: BTreeSet<String>,
+}
+
+enum ConstEval {
+    Val(i128, IrTy),
+    Trap,
+    Unknown,
+}
+
 fn eval_const_bin(
     op: BinOp,
     lhs: &Expr,
     rhs: &Expr,
     known: &BTreeMap<String, (i128, IrTy)>,
+    traps: &BTreeSet<String>,
     shadowed_builtins: &BTreeSet<String>,
     depth: usize,
-) -> Option<(i128, IrTy)> {
+) -> ConstEval {
     match op {
         BinOp::And => {
-            let (lv, _) = eval_const_typed(lhs, known, shadowed_builtins, None, depth + 1)?;
+            let (lv, _) =
+                match eval_const_typed(lhs, known, traps, shadowed_builtins, None, depth + 1) {
+                    ConstEval::Val(v, t) => (v, t),
+                    ConstEval::Trap => return ConstEval::Trap,
+                    ConstEval::Unknown => return ConstEval::Unknown,
+                };
             if lv == 0 {
-                return Some((0, IrTy::Bool));
+                return ConstEval::Val(0, IrTy::Bool);
             }
-            let (rv, _) = eval_const_typed(rhs, known, shadowed_builtins, None, depth + 1)?;
-            return Some((i128::from(rv != 0), IrTy::Bool));
+            return match eval_const_typed(rhs, known, traps, shadowed_builtins, None, depth + 1) {
+                ConstEval::Val(rv, _) => ConstEval::Val(i128::from(rv != 0), IrTy::Bool),
+                ConstEval::Trap => ConstEval::Trap,
+                ConstEval::Unknown => ConstEval::Unknown,
+            };
         }
         BinOp::Or => {
-            let (lv, _) = eval_const_typed(lhs, known, shadowed_builtins, None, depth + 1)?;
+            let (lv, _) =
+                match eval_const_typed(lhs, known, traps, shadowed_builtins, None, depth + 1) {
+                    ConstEval::Val(v, t) => (v, t),
+                    ConstEval::Trap => return ConstEval::Trap,
+                    ConstEval::Unknown => return ConstEval::Unknown,
+                };
             if lv != 0 {
-                return Some((1, IrTy::Bool));
+                return ConstEval::Val(1, IrTy::Bool);
             }
-            let (rv, _) = eval_const_typed(rhs, known, shadowed_builtins, None, depth + 1)?;
-            return Some((i128::from(rv != 0), IrTy::Bool));
+            return match eval_const_typed(rhs, known, traps, shadowed_builtins, None, depth + 1) {
+                ConstEval::Val(rv, _) => ConstEval::Val(i128::from(rv != 0), IrTy::Bool),
+                ConstEval::Trap => ConstEval::Trap,
+                ConstEval::Unknown => ConstEval::Unknown,
+            };
         }
         _ => {}
     }
-    let (lv, lt) = eval_const_typed(lhs, known, shadowed_builtins, None, depth + 1)?;
-    let (rv, rt) = eval_const_typed(rhs, known, shadowed_builtins, None, depth + 1)?;
+    let lhs_eval = eval_const_typed(lhs, known, traps, shadowed_builtins, None, depth + 1);
+    let rhs_eval = eval_const_typed(rhs, known, traps, shadowed_builtins, None, depth + 1);
+    let (lv, lt, rv, rt) = match (lhs_eval, rhs_eval) {
+        (ConstEval::Trap, _) | (_, ConstEval::Trap) => return ConstEval::Trap,
+        (ConstEval::Val(lv, lt), ConstEval::Val(rv, rt)) => (lv, lt, rv, rt),
+        _ => return ConstEval::Unknown,
+    };
     let lu = u128::from_le_bytes(lv.to_le_bytes()) as u64;
     let ru = u128::from_le_bytes(rv.to_le_bytes()) as u64;
     let li = lu as i64;
@@ -3015,57 +3127,86 @@ fn eval_const_bin(
     match op {
         BinOp::Add | BinOp::Sub | BinOp::Mul => {
             let w = arith_int_ty(&lt, is_int_literal_expr(lhs), &rt, is_int_literal_expr(rhs));
-            let (lo, hi) = crate::domain::int_ty_bounds(&w)?;
-            let exact = match op {
-                BinOp::Add => lv.checked_add(rv)?,
-                BinOp::Sub => lv.checked_sub(rv)?,
-                BinOp::Mul => lv.checked_mul(rv)?,
-                _ => return None,
+            let Some((lo, hi)) = crate::domain::int_ty_bounds(&w) else {
+                return ConstEval::Unknown;
             };
-            if exact < lo || exact > hi {
-                return None;
+            let (a, b) = if is_signed_int_ir_ty(&w) {
+                (i128::from(li), i128::from(ri))
+            } else {
+                (i128::from(lu), i128::from(ru))
+            };
+            let exact = match op {
+                BinOp::Add => a.checked_add(b),
+                BinOp::Sub => a.checked_sub(b),
+                BinOp::Mul => a.checked_mul(b),
+                _ => return ConstEval::Unknown,
+            };
+            match exact {
+                Some(v) if v >= lo && v <= hi => ConstEval::Val(v, w),
+                _ => ConstEval::Trap,
             }
-            Some((exact, w))
         }
         BinOp::Div | BinOp::Rem => {
             let w = arith_int_ty(&lt, is_int_literal_expr(lhs), &rt, is_int_literal_expr(rhs));
             let w_signed = is_signed_int_ir_ty(&w);
             if w_signed {
-                let (lo, _) = crate::domain::int_ty_bounds(&w)?;
-                if ri == 0 || (li == i64::MIN && ri == -1) {
-                    return None;
-                }
-                if i128::from(li) == lo && ri == -1 {
-                    return None;
+                let Some((lo, hi)) = crate::domain::int_ty_bounds(&w) else {
+                    return ConstEval::Unknown;
+                };
+                if ri == 0 || (li == i64::MIN && ri == -1) || (i128::from(li) == lo && ri == -1) {
+                    return ConstEval::Trap;
                 }
                 let res = if op == BinOp::Div { li / ri } else { li % ri };
-                Some((coerce_const_i128(i128::from(res), &w)?, w))
+                if op == BinOp::Div
+                    && matches!(w, IrTy::I8 | IrTy::I16 | IrTy::I32)
+                    && i128::from(res) > hi
+                {
+                    return ConstEval::Trap;
+                }
+                match coerce_const_i128(i128::from(res), &w) {
+                    Some(c) => ConstEval::Val(c, w),
+                    None => ConstEval::Unknown,
+                }
             } else {
                 if ru == 0 {
-                    return None;
+                    return ConstEval::Trap;
                 }
                 let res = if op == BinOp::Div { lu / ru } else { lu % ru };
-                Some((coerce_const_i128(i128::from(res), &w)?, w))
+                match coerce_const_i128(i128::from(res), &w) {
+                    Some(c) => ConstEval::Val(c, w),
+                    None => ConstEval::Unknown,
+                }
             }
         }
         BinOp::BitAnd => {
             let w = bit_ty(op, Some(&lt), lhs, Some(&rt), rhs);
-            Some((coerce_const_i128(i128::from(lu & ru), &w)?, w))
+            match coerce_const_i128(i128::from(lu & ru), &w) {
+                Some(c) => ConstEval::Val(c, w),
+                None => ConstEval::Unknown,
+            }
         }
         BinOp::BitOr => {
             let w = bit_ty(op, Some(&lt), lhs, Some(&rt), rhs);
-            Some((coerce_const_i128(i128::from(lu | ru), &w)?, w))
+            match coerce_const_i128(i128::from(lu | ru), &w) {
+                Some(c) => ConstEval::Val(c, w),
+                None => ConstEval::Unknown,
+            }
         }
         BinOp::BitXor => {
             let w = bit_ty(op, Some(&lt), lhs, Some(&rt), rhs);
-            Some((coerce_const_i128(i128::from(lu ^ ru), &w)?, w))
+            match coerce_const_i128(i128::from(lu ^ ru), &w) {
+                Some(c) => ConstEval::Val(c, w),
+                None => ConstEval::Unknown,
+            }
         }
         BinOp::Shl | BinOp::Shr => {
             let width = shift_bit_width(&lt);
             if rv < 0 || rv >= width {
-                return None;
+                return ConstEval::Trap;
             }
-            let sh = u32::try_from(rv).ok()?;
+            let Ok(sh) = u32::try_from(rv) else {
+                return ConstEval::Trap;
+            };
             let res = if op == BinOp::Shl {
                 lu.wrapping_shl(sh)
             } else if is_signed_ir_ty(&lt) {
@@ -3074,7 +3215,10 @@ fn eval_const_bin(
                 lu.wrapping_shr(sh)
             };
             let w = bit_ty(op, Some(&lt), lhs, Some(&rt), rhs);
-            Some((coerce_const_i128(i128::from(res), &w)?, w))
+            match coerce_const_i128(i128::from(res), &w) {
+                Some(c) => ConstEval::Val(c, w),
+                None => ConstEval::Unknown,
+            }
         }
         BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
             let b = if signed {
@@ -3085,7 +3229,7 @@ fn eval_const_bin(
                     BinOp::Le => li <= ri,
                     BinOp::Gt => li > ri,
                     BinOp::Ge => li >= ri,
-                    _ => return None,
+                    _ => return ConstEval::Unknown,
                 }
             } else {
                 match op {
@@ -3095,12 +3239,12 @@ fn eval_const_bin(
                     BinOp::Le => lu <= ru,
                     BinOp::Gt => lu > ru,
                     BinOp::Ge => lu >= ru,
-                    _ => return None,
+                    _ => return ConstEval::Unknown,
                 }
             };
-            Some((i128::from(b), IrTy::Bool))
+            ConstEval::Val(i128::from(b), IrTy::Bool)
         }
-        BinOp::And | BinOp::Or => None,
+        BinOp::And | BinOp::Or => ConstEval::Unknown,
     }
 }
 
@@ -3216,77 +3360,209 @@ fn const_c11_raw_ty(
 fn eval_const_typed(
     expr: &Expr,
     known: &BTreeMap<String, (i128, IrTy)>,
+    traps: &BTreeSet<String>,
     shadowed_builtins: &BTreeSet<String>,
     expected_ty: Option<&IrTy>,
     depth: usize,
-) -> Option<(i128, IrTy)> {
+) -> ConstEval {
     if depth >= 32 {
-        return None;
+        return ConstEval::Unknown;
     }
     match expr {
-        Expr::Int(v, _) => Some((i128::from(*v), IrTy::U64)),
-        Expr::Bool(b, _) => Some((i128::from(*b), IrTy::Bool)),
-        Expr::Ident(n, _) => known.get(n).cloned(),
+        Expr::Int(v, _) => ConstEval::Val(i128::from(*v), IrTy::U64),
+        Expr::Bool(b, _) => ConstEval::Val(i128::from(*b), IrTy::Bool),
+        Expr::Ident(n, _) => {
+            if let Some(vt) = known.get(n).cloned() {
+                ConstEval::Val(vt.0, vt.1)
+            } else if traps.contains(n) {
+                ConstEval::Trap
+            } else {
+                ConstEval::Unknown
+            }
+        }
         Expr::Unary {
             op, expr: inner, ..
         } => {
-            let (v, ty) = eval_const_typed(inner, known, shadowed_builtins, None, depth + 1)?;
+            let (v, ty) =
+                match eval_const_typed(inner, known, traps, shadowed_builtins, None, depth + 1) {
+                    ConstEval::Val(v, ty) => (v, ty),
+                    ConstEval::Trap => return ConstEval::Trap,
+                    ConstEval::Unknown => return ConstEval::Unknown,
+                };
             match op {
                 srx_sn::frontend::UnOp::Neg => {
                     if !is_int_literal_expr(inner) && is_signed_int_ir_ty(&ty) {
-                        let (lo, hi) = crate::domain::int_ty_bounds(&ty)?;
-                        let neg = v.checked_neg()?;
-                        if neg < lo || neg > hi {
-                            return None;
+                        let Some((lo, hi)) = crate::domain::int_ty_bounds(&ty) else {
+                            return ConstEval::Unknown;
+                        };
+                        match v.checked_neg() {
+                            Some(neg) if neg >= lo && neg <= hi => ConstEval::Val(neg, ty),
+                            _ => ConstEval::Trap,
                         }
-                        Some((neg, ty))
                     } else {
                         let u = u128::from_le_bytes(v.to_le_bytes()) as u64;
-                        Some((i128::from(u.wrapping_neg() as i64), IrTy::I64))
+                        ConstEval::Val(i128::from(u.wrapping_neg() as i64), IrTy::I64)
                     }
                 }
-                srx_sn::frontend::UnOp::Not => Some((i128::from(v == 0), IrTy::Bool)),
+                srx_sn::frontend::UnOp::Not => ConstEval::Val(i128::from(v == 0), IrTy::Bool),
                 srx_sn::frontend::UnOp::BitNot => {
                     let u = u128::from_le_bytes(v.to_le_bytes()) as u64;
                     let w = bit_not_ty(Some(&ty));
-                    Some((coerce_const_i128(i128::from(!u), &w)?, w))
+                    match coerce_const_i128(i128::from(!u), &w) {
+                        Some(c) => ConstEval::Val(c, w),
+                        None => ConstEval::Unknown,
+                    }
                 }
             }
         }
         Expr::Bin { op, lhs, rhs, .. } => {
-            eval_const_bin(*op, lhs, rhs, known, shadowed_builtins, depth)
+            eval_const_bin(*op, lhs, rhs, known, traps, shadowed_builtins, depth)
         }
-        Expr::Call { callee, args, .. } if !shadowed_builtins.contains(callee) => {
-            let b = parse_int_builtin(callee)?;
-            if args.len() != b.arity() {
-                return None;
+        Expr::Call { callee, args, .. } => {
+            if !shadowed_builtins.contains(callee)
+                && let Some(b) = parse_int_builtin(callee)
+            {
+                if args.len() != b.arity() {
+                    return ConstEval::Unknown;
+                }
+                match b {
+                    IntBuiltin::AsWrap(t) => {
+                        match eval_const_typed(
+                            &args[0],
+                            known,
+                            traps,
+                            shadowed_builtins,
+                            None,
+                            depth + 1,
+                        ) {
+                            ConstEval::Val(v, _) => match coerce_const_i128(v, &t) {
+                                Some(c) => ConstEval::Val(c, t),
+                                None => ConstEval::Unknown,
+                            },
+                            ConstEval::Trap => ConstEval::Trap,
+                            ConstEval::Unknown => ConstEval::Unknown,
+                        }
+                    }
+                    IntBuiltin::Wrap(op) => {
+                        let le = eval_const_typed(
+                            &args[0],
+                            known,
+                            traps,
+                            shadowed_builtins,
+                            None,
+                            depth + 1,
+                        );
+                        let re = eval_const_typed(
+                            &args[1],
+                            known,
+                            traps,
+                            shadowed_builtins,
+                            None,
+                            depth + 1,
+                        );
+                        let (lv, lt, rv, rt) = match (le, re) {
+                            (ConstEval::Trap, _) | (_, ConstEval::Trap) => return ConstEval::Trap,
+                            (ConstEval::Val(lv, lt), ConstEval::Val(rv, rt)) => (lv, lt, rv, rt),
+                            _ => return ConstEval::Unknown,
+                        };
+                        let w = arith_int_ty(
+                            &lt,
+                            is_int_literal_expr(&args[0]),
+                            &rt,
+                            is_int_literal_expr(&args[1]),
+                        );
+                        let raw = match op {
+                            BinOp::Add => lv.wrapping_add(rv),
+                            BinOp::Sub => lv.wrapping_sub(rv),
+                            BinOp::Mul => lv.wrapping_mul(rv),
+                            _ => return ConstEval::Unknown,
+                        };
+                        match coerce_const_i128(raw, &w) {
+                            Some(c) => ConstEval::Val(c, w),
+                            None => ConstEval::Unknown,
+                        }
+                    }
+                    IntBuiltin::Try(_) | IntBuiltin::AsFloat(_) => {
+                        if args.iter().any(|a| {
+                            matches!(
+                                eval_const_typed(
+                                    a,
+                                    known,
+                                    traps,
+                                    shadowed_builtins,
+                                    None,
+                                    depth + 1
+                                ),
+                                ConstEval::Trap
+                            )
+                        }) {
+                            ConstEval::Trap
+                        } else {
+                            ConstEval::Unknown
+                        }
+                    }
+                }
+            } else if args.iter().any(|a| {
+                matches!(
+                    eval_const_typed(a, known, traps, shadowed_builtins, None, depth + 1),
+                    ConstEval::Trap
+                )
+            }) {
+                ConstEval::Trap
+            } else {
+                ConstEval::Unknown
             }
-            match b {
-                IntBuiltin::AsWrap(t) => {
-                    let (v, _) =
-                        eval_const_typed(&args[0], known, shadowed_builtins, None, depth + 1)?;
-                    Some((coerce_const_i128(v, &t)?, t))
-                }
-                IntBuiltin::Wrap(op) => {
-                    let (lv, lt) =
-                        eval_const_typed(&args[0], known, shadowed_builtins, None, depth + 1)?;
-                    let (rv, rt) =
-                        eval_const_typed(&args[1], known, shadowed_builtins, None, depth + 1)?;
-                    let w = arith_int_ty(
-                        &lt,
-                        is_int_literal_expr(&args[0]),
-                        &rt,
-                        is_int_literal_expr(&args[1]),
-                    );
-                    let raw = match op {
-                        BinOp::Add => lv.wrapping_add(rv),
-                        BinOp::Sub => lv.wrapping_sub(rv),
-                        BinOp::Mul => lv.wrapping_mul(rv),
-                        _ => return None,
-                    };
-                    Some((coerce_const_i128(raw, &w)?, w))
-                }
-                IntBuiltin::Try(_) | IntBuiltin::AsFloat(_) => None,
+        }
+        Expr::Index { target, index, .. } => {
+            let te = eval_const_typed(target, known, traps, shadowed_builtins, None, depth + 1);
+            let ie = eval_const_typed(index, known, traps, shadowed_builtins, None, depth + 1);
+            if matches!(te, ConstEval::Trap) || matches!(ie, ConstEval::Trap) {
+                return ConstEval::Trap;
+            }
+            let arr_len = match target.as_ref() {
+                Expr::ArrayLit(elems, _) => Some(elems.len()),
+                Expr::ArrayRepeat { len, .. } => Some(*len),
+                _ => None,
+            };
+            if let (Some(len), ConstEval::Val(idx, _)) = (arr_len, ie)
+                && (idx < 0 || usize::try_from(idx).ok().is_none_or(|u| u >= len))
+            {
+                return ConstEval::Trap;
+            }
+            ConstEval::Unknown
+        }
+        Expr::ArrayLit(elems, _) => {
+            if elems.iter().any(|e| {
+                matches!(
+                    eval_const_typed(e, known, traps, shadowed_builtins, None, depth + 1),
+                    ConstEval::Trap
+                )
+            }) {
+                ConstEval::Trap
+            } else {
+                ConstEval::Unknown
+            }
+        }
+        Expr::ArrayRepeat { value, .. } => {
+            if matches!(
+                eval_const_typed(value, known, traps, shadowed_builtins, None, depth + 1),
+                ConstEval::Trap
+            ) {
+                ConstEval::Trap
+            } else {
+                ConstEval::Unknown
+            }
+        }
+        Expr::StructLit { fields, .. } => {
+            if fields.iter().any(|(_, e)| {
+                matches!(
+                    eval_const_typed(e, known, traps, shadowed_builtins, None, depth + 1),
+                    ConstEval::Trap
+                )
+            }) {
+                ConstEval::Trap
+            } else {
+                ConstEval::Unknown
             }
         }
         Expr::If {
@@ -3296,33 +3572,138 @@ fn eval_const_typed(
             ..
         } => {
             if else_body.is_empty() {
-                return None;
+                return ConstEval::Unknown;
             }
             let [Stmt::Expr(te)] = then_body.as_slice() else {
-                return None;
+                return ConstEval::Unknown;
             };
             let [Stmt::Expr(ee)] = else_body.as_slice() else {
-                return None;
+                return ConstEval::Unknown;
             };
-            let (cv, _) = eval_const_typed(cond, known, shadowed_builtins, None, depth + 1)?;
+            let (cv, _) =
+                match eval_const_typed(cond, known, traps, shadowed_builtins, None, depth + 1) {
+                    ConstEval::Val(v, t) => (v, t),
+                    ConstEval::Trap => return ConstEval::Trap,
+                    ConstEval::Unknown => return ConstEval::Unknown,
+                };
             if let Some(exp) = expected_ty.filter(|t| !matches!(t, IrTy::Unit)) {
                 let chosen = if cv != 0 { te } else { ee };
-                let (bv, _) =
-                    eval_const_typed(chosen, known, shadowed_builtins, Some(exp), depth + 1)?;
-                let coerced = coerce_const_i128(bv, exp)?;
-                Some((coerced, exp.clone()))
+                match eval_const_typed(
+                    chosen,
+                    known,
+                    traps,
+                    shadowed_builtins,
+                    Some(exp),
+                    depth + 1,
+                ) {
+                    ConstEval::Val(bv, _) => match coerce_const_i128(bv, exp) {
+                        Some(coerced) => ConstEval::Val(coerced, exp.clone()),
+                        None => ConstEval::Unknown,
+                    },
+                    ConstEval::Trap => ConstEval::Trap,
+                    ConstEval::Unknown => ConstEval::Unknown,
+                }
             } else {
-                let tt = const_c11_raw_ty(te, known, shadowed_builtins, depth + 1)?;
-                let et = const_c11_raw_ty(ee, known, shadowed_builtins, depth + 1)?;
-                let unified = unify_inferred_ir_tys(Some(tt), Some(et))?;
+                let Some(tt) = const_c11_raw_ty(te, known, shadowed_builtins, depth + 1) else {
+                    return ConstEval::Unknown;
+                };
+                let Some(et) = const_c11_raw_ty(ee, known, shadowed_builtins, depth + 1) else {
+                    return ConstEval::Unknown;
+                };
+                let Some(unified) = unify_inferred_ir_tys(Some(tt), Some(et)) else {
+                    return ConstEval::Unknown;
+                };
                 let chosen = if cv != 0 { te } else { ee };
-                let (raw, _) =
-                    eval_const_typed(chosen, known, shadowed_builtins, Some(&unified), depth + 1)?;
-                let coerced = coerce_const_i128(raw, &unified)?;
-                Some((coerced, unified))
+                match eval_const_typed(
+                    chosen,
+                    known,
+                    traps,
+                    shadowed_builtins,
+                    Some(&unified),
+                    depth + 1,
+                ) {
+                    ConstEval::Val(raw, _) => match coerce_const_i128(raw, &unified) {
+                        Some(coerced) => ConstEval::Val(coerced, unified),
+                        None => ConstEval::Unknown,
+                    },
+                    ConstEval::Trap => ConstEval::Trap,
+                    ConstEval::Unknown => ConstEval::Unknown,
+                }
             }
         }
-        _ => None,
+        _ => ConstEval::Unknown,
+    }
+}
+
+fn const_expr_is_trivially_trap_free(
+    expr: &Expr,
+    safe: &BTreeSet<String>,
+    all_const_names: &BTreeSet<String>,
+    shadowed_ctors: &BTreeSet<String>,
+    enum_ctors: &BTreeSet<String>,
+    depth: usize,
+) -> bool {
+    if depth >= 32 {
+        return false;
+    }
+    match expr {
+        Expr::Int(..) | Expr::Bool(..) | Expr::Str(..) => true,
+        Expr::Ident(n, _) => safe.contains(n) || !all_const_names.contains(n),
+        Expr::Unary {
+            op: srx_sn::frontend::UnOp::Not | srx_sn::frontend::UnOp::BitNot,
+            expr: inner,
+            ..
+        } => const_expr_is_trivially_trap_free(
+            inner,
+            safe,
+            all_const_names,
+            shadowed_ctors,
+            enum_ctors,
+            depth + 1,
+        ),
+        Expr::ArrayLit(elems, _) => elems.iter().all(|e| {
+            const_expr_is_trivially_trap_free(
+                e,
+                safe,
+                all_const_names,
+                shadowed_ctors,
+                enum_ctors,
+                depth + 1,
+            )
+        }),
+        Expr::ArrayRepeat { value, .. } => const_expr_is_trivially_trap_free(
+            value,
+            safe,
+            all_const_names,
+            shadowed_ctors,
+            enum_ctors,
+            depth + 1,
+        ),
+        Expr::StructLit { fields, .. } => fields.iter().all(|(_, e)| {
+            const_expr_is_trivially_trap_free(
+                e,
+                safe,
+                all_const_names,
+                shadowed_ctors,
+                enum_ctors,
+                depth + 1,
+            )
+        }),
+        Expr::Call { callee, args, .. } => {
+            !shadowed_ctors.contains(callee)
+                && (matches!(callee.as_str(), "Some" | "Ok" | "Err") || enum_ctors.contains(callee))
+                && args.iter().all(|a| {
+                    const_expr_is_trivially_trap_free(
+                        a,
+                        safe,
+                        all_const_names,
+                        shadowed_ctors,
+                        enum_ctors,
+                        depth + 1,
+                    )
+                })
+        }
+        _ => false,
     }
 }
 
@@ -3342,34 +3723,81 @@ fn coerce_const_i128(val: i128, ty: &IrTy) -> Option<i128> {
     }
 }
 
-/// Evaluates module-level integer and boolean constants with C11-matching
-/// 64-bit arithmetic, conditional expressions, forward references, and
-/// declared-type coercion.
-pub(crate) fn eval_module_consts(module: &ModuleIr) -> BTreeMap<String, i128> {
+/// Evaluates module-level integer and boolean constants and classifies unevaluated
+/// initializers into definite traps and potentially trapping constants.
+pub(crate) fn eval_module_consts_info(module: &ModuleIr) -> ModuleConstInfo {
     let mut shadowed_builtins = BTreeSet::new();
+    let mut shadowed_ctors = BTreeSet::new();
     for f in &module.functions {
+        shadowed_ctors.insert(f.name.clone());
         if parse_int_builtin(&f.name).is_some() {
             shadowed_builtins.insert(f.name.clone());
         }
     }
     for ex in &module.externs {
+        shadowed_ctors.insert(ex.name.clone());
         if parse_int_builtin(&ex.name).is_some() {
             shadowed_builtins.insert(ex.name.clone());
         }
     }
+    let mut enum_ctors = BTreeSet::new();
+    for en in &module.enums {
+        for v in &en.variants {
+            enum_ctors.insert(v.name.clone());
+            enum_ctors.insert(format!("{}::{}", en.name, v.name));
+        }
+    }
+    let all_const_names: BTreeSet<String> = module.consts.iter().map(|c| c.name.clone()).collect();
     let mut known: BTreeMap<String, (i128, IrTy)> = BTreeMap::new();
+    let mut definite_traps: BTreeSet<String> = BTreeSet::new();
     let max_passes = module.consts.len().min(8);
     for _ in 0..max_passes {
         let mut progressed = false;
         for c in &module.consts {
-            if known.contains_key(&c.name) {
+            if known.contains_key(&c.name) || definite_traps.contains(&c.name) {
                 continue;
             }
-            if let Some((raw, _)) =
-                eval_const_typed(&c.value, &known, &shadowed_builtins, Some(&c.ty), 0)
-                && let Some(coerced) = coerce_const_i128(raw, &c.ty)
-            {
-                known.insert(c.name.clone(), (coerced, c.ty.clone()));
+            match eval_const_typed(
+                &c.value,
+                &known,
+                &definite_traps,
+                &shadowed_builtins,
+                Some(&c.ty),
+                0,
+            ) {
+                ConstEval::Val(raw, _) => {
+                    if let Some(coerced) = coerce_const_i128(raw, &c.ty) {
+                        known.insert(c.name.clone(), (coerced, c.ty.clone()));
+                        progressed = true;
+                    }
+                }
+                ConstEval::Trap => {
+                    definite_traps.insert(c.name.clone());
+                    progressed = true;
+                }
+                ConstEval::Unknown => {}
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+    let mut safe: BTreeSet<String> = known.keys().cloned().collect();
+    for _ in 0..max_passes {
+        let mut progressed = false;
+        for c in &module.consts {
+            if safe.contains(&c.name) || definite_traps.contains(&c.name) {
+                continue;
+            }
+            if const_expr_is_trivially_trap_free(
+                &c.value,
+                &safe,
+                &all_const_names,
+                &shadowed_ctors,
+                &enum_ctors,
+                0,
+            ) {
+                safe.insert(c.name.clone());
                 progressed = true;
             }
         }
@@ -3377,7 +3805,24 @@ pub(crate) fn eval_module_consts(module: &ModuleIr) -> BTreeMap<String, i128> {
             break;
         }
     }
-    known.into_iter().map(|(k, (v, _))| (k, v)).collect()
+    let may_trap: BTreeSet<String> = module
+        .consts
+        .iter()
+        .filter(|c| !safe.contains(&c.name))
+        .map(|c| c.name.clone())
+        .collect();
+    ModuleConstInfo {
+        values: known.into_iter().map(|(k, (v, _))| (k, v)).collect(),
+        definite_traps,
+        may_trap,
+    }
+}
+
+/// Evaluates module-level integer and boolean constants with C11-matching
+/// 64-bit arithmetic, conditional expressions, forward references, and
+/// declared-type coercion.
+pub(crate) fn eval_module_consts(module: &ModuleIr) -> BTreeMap<String, i128> {
+    eval_module_consts_info(module).values
 }
 
 pub(crate) fn shift_bit_width(ty: &IrTy) -> i128 {
