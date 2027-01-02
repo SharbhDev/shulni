@@ -98,3 +98,5 @@ kata: 48-conduit-step-grid|developer|beginner|rustc_test|main.rs|steps_conduit_g
 hint: 48-conduit-step-grid|Guard size == 0 || x >= size || y >= size before matching dir 0..=3 with strict bounds checks.
 kata: 49-safe-cell-quota|developer|beginner|rustc_test|main.rs|computes_remaining_safe_cells_with_saturation|Compute Remaining Safe Cell Quota|Subtract mines and revealed safe cells from total cells using saturating arithmetic.
 hint: 49-safe-cell-quota|Chain cells.saturating_sub(mines).saturating_sub(revealed).
+kata: 50-dock-lock-count|developer|beginner|rustc_test|main.rs|counts_unique_crates_seated_on_docks|Count Unique Docked Crates|Count unique crate coordinates in crates that also appear in docks.
+hint: 50-dock-lock-count|Deduplicate matching coordinates with a Vec before returning its length.

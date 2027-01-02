@@ -36,6 +36,7 @@ pub mod pinball;
 pub mod pipe;
 pub mod pool;
 pub mod protocol;
+pub mod push;
 pub mod raid;
 pub mod rally;
 pub mod roll;

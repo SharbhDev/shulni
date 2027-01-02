@@ -624,4 +624,27 @@ pub(super) const FLAGSHIP_RECENT: &[GameNarrativeRecord] = &[
         "Check kata 49 in Compiler Studio",
         "cargo xtask learn start 49-safe-cell-quota"
     ),
+    rec!(
+        "slagpush",
+        Flagship,
+        "Dock Lock Crate Counter",
+        "Secrecy and ABI",
+        "Counts unique crates seated on dock pads and hoists loose crates with Slag Hoist.",
+        "SN-P09",
+        "principles/secrecy.md",
+        "specs/abi.md",
+        "adr/0006-airgap-proximity.md",
+        "crates/sn-bridge/src/lib.rs",
+        "security",
+        "https://doi.org/10.1109/PROC.1975.9939",
+        "Saltzer & Schroeder (1975)",
+        [
+            ("Dock lock", "Unique crate-on-dock intersection"),
+            ("Step undo", "Single-snapshot board restore"),
+            ("Slag Hoist", "Docks one loose crate pad")
+        ],
+        "/learn/studio/",
+        "Check kata 50 in Compiler Studio",
+        "cargo xtask learn start 50-dock-lock-count"
+    ),
 ];

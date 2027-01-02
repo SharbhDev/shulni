@@ -308,6 +308,7 @@ const FLAGSHIP_ROUTES: &[(&str, &str, &str)] = &[
     ("learn/slagrally/index.html", "/learn/slagrally/*", "47"),
     ("learn/slagpipe/index.html", "/learn/slagpipe/*", "48"),
     ("learn/slagsweep/index.html", "/learn/slagsweep/*", "49"),
+    ("learn/slagpush/index.html", "/learn/slagpush/*", "50"),
 ];
 const ISLAND_ROUTE_REL: &str = "learn/studio/index.html";
 const ISLAND_HEADER_PAT: &str = "/learn/studio/*";
