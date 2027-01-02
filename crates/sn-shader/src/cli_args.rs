@@ -140,8 +140,8 @@ fn validate_file_label(raw: &str) -> Result<String, String> {
     Ok(raw.to_owned())
 }
 
-fn validate_out_path(raw: &str) -> Result<PathBuf, String> {
-    validate_path_segments("--out", raw)?;
+fn validate_file_path(flag: &str, raw: &str) -> Result<PathBuf, String> {
+    validate_path_segments(flag, raw)?;
     if raw.ends_with(['/', '\\'])
         || Path::new(raw).file_name().is_none()
         || matches!(
@@ -150,7 +150,7 @@ fn validate_out_path(raw: &str) -> Result<PathBuf, String> {
         )
     {
         return Err(format!(
-            "invalid --out value '{}': expected a file path",
+            "invalid {flag} value '{}': expected a file path",
             sanitize_stderr(raw)
         ));
     }
@@ -166,10 +166,8 @@ fn set_once<T>(slot: &mut Option<T>, flag: &str, value: T) -> Result<(), String>
 }
 
 fn set_path_once(slot: &mut Option<PathBuf>, flag: &str, raw: &str) -> Result<(), String> {
-    if raw.is_empty() {
-        return Err(format!("{flag} path must not be empty"));
-    }
-    set_once(slot, flag, PathBuf::from(raw))
+    let validated = validate_file_path(flag, raw)?;
+    set_once(slot, flag, validated)
 }
 
 fn set_mode(slot: &mut Option<RunMode>, next: RunMode) -> Result<(), String> {
@@ -260,8 +258,7 @@ pub(crate) fn parse_args(args: &[String]) -> Result<CliArgs, String> {
             }
             "--out" => {
                 i += 1;
-                let validated = validate_out_path(next_slice_value(args, i, "--out")?)?;
-                set_once(&mut out_path, "--out", validated)?;
+                set_path_once(&mut out_path, "--out", next_slice_value(args, i, "--out")?)?;
             }
             "--sign-key-file" => {
                 i += 1;
@@ -313,8 +310,7 @@ pub(crate) fn parse_args(args: &[String]) -> Result<CliArgs, String> {
                 if let Some(val) = other.strip_prefix("--lang=") {
                     parse_lang_value(&mut lang, val)?;
                 } else if let Some(val) = other.strip_prefix("--out=") {
-                    let validated = validate_out_path(val)?;
-                    set_once(&mut out_path, "--out", validated)?;
+                    set_path_once(&mut out_path, "--out", val)?;
                 } else if let Some(val) = other.strip_prefix("--sign-key-file=") {
                     set_path_once(&mut sign_key_file, "--sign-key-file", val)?;
                 } else if let Some(val) = other.strip_prefix("--sig-out=") {
@@ -441,6 +437,25 @@ fn validate_flag_combinations(
         && paths_alias(out, sig)
     {
         return Err("--sig-out must differ from --out".to_owned());
+    }
+    if let Some(key) = sign_key_file {
+        if let Some(out) = out_path
+            && paths_alias(key, out)
+        {
+            return Err("--out must differ from --sign-key-file".to_owned());
+        }
+        let effective_sig = sig_out.clone().or_else(|| {
+            out_path.as_ref().map(|out| {
+                let mut os = out.as_os_str().to_os_string();
+                os.push(".sig");
+                PathBuf::from(os)
+            })
+        });
+        if let Some(sig) = effective_sig.as_ref()
+            && paths_alias(key, sig)
+        {
+            return Err("--sig-out must differ from --sign-key-file".to_owned());
+        }
     }
     if (pubkey_hex.is_some() || sig_path.is_some()) && mode != Some(RunMode::VerifyPack) {
         return Err("--pubkey and --sig are valid only with --verify-pack".to_owned());
@@ -649,5 +664,67 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn parse_args_validates_attest_paths_and_key_aliases() {
+        let pk = "a".repeat(64);
+        for bad_path in [
+            " untrimmed.sig",
+            "-flag.sig",
+            "bad\x1b.sig",
+            "bad\u{202E}.sig",
+            r"dir/sub\a.sig",
+            "dir/",
+            r"dir\",
+            ".",
+            "..",
+            "dir/out:ads",
+            "dir/out.",
+            "dir/sub /a.sig",
+            "CON.sig",
+            "dir/COM0.hex",
+            r"dir\NUL",
+        ] {
+            for argv in [
+                s(&["--pack", "--sign-key-file", "k.hex", "--sig-out", bad_path]),
+                s(&[
+                    "--pack",
+                    "--sign-key-file",
+                    "k.hex",
+                    &format!("--sig-out={bad_path}"),
+                ]),
+                s(&["--pack", "--out", "a.spk", "--sign-key-file", bad_path]),
+                s(&[
+                    "--pack",
+                    "--out",
+                    "a.spk",
+                    &format!("--sign-key-file={bad_path}"),
+                ]),
+                s(&["--verify-pack", "--pubkey", &pk, "--sig", bad_path]),
+                s(&[
+                    "--verify-pack",
+                    "--pubkey",
+                    &pk,
+                    &format!("--sig={bad_path}"),
+                ]),
+            ] {
+                assert!(
+                    parse_args(&argv).is_err(),
+                    "expected rejection for {argv:?}"
+                );
+            }
+        }
+
+        for alias_argv in [
+            s(&["--pack", "--out", "k.hex", "--sign-key-file", "./k.hex"]),
+            s(&["--pack", "--sign-key-file", "k.hex", "--sig-out", "./k.hex"]),
+            s(&["--pack", "--out", "a.spk", "--sign-key-file", "./a.spk.sig"]),
+        ] {
+            assert!(
+                parse_args(&alias_argv).is_err(),
+                "expected key-alias rejection for {alias_argv:?}"
+            );
+        }
     }
 }

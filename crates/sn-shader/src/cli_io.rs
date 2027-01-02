@@ -350,7 +350,12 @@ pub(crate) fn read_seed_file_strict(path: &Path) -> Result<[u8; 32], String> {
         Err("signing key file must contain 32 raw bytes or 64 lowercase hex chars".to_owned())
     };
     zeroize_bytes_safe(&mut raw);
-    decoded
+    match decoded {
+        Ok(seed) if seed.iter().all(|&b| b == 0) => {
+            Err("signing key file must not be all zeros".to_owned())
+        }
+        other => other,
+    }
 }
 
 /// Reads a detached 128-char lowercase hex Ed25519 signature (`<= 256 B`) without symlinks.

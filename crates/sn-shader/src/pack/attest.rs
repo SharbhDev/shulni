@@ -30,6 +30,12 @@ pub fn sign_shader_pack(
     pack_bytes: &[u8],
     seed: &[u8; ED25519_SEED_BYTES],
 ) -> Result<[u8; ED25519_SIGNATURE_BYTES], ShaderError> {
+    if seed.iter().all(|&b| b == 0) {
+        return Err(verify_parse_err(
+            "<pack>",
+            "Ed25519 signing seed must not be all zeros",
+        ));
+    }
     let verified = verify_shader_pack(pack_bytes)?;
     let msg = build_attest_message(&verified.pack_blake3);
     Ok(ed25519_sign(seed, &msg))

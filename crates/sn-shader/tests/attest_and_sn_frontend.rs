@@ -131,6 +131,9 @@ fn ed25519_pack_attestation_roundtrip_and_tamper_checks() {
     // Wrong pubkey fails.
     assert!(verify_shader_pack_signature(&pack, &other_pubkey, &sig).is_err());
 
+    // All-zero signing seed fails.
+    assert!(sign_shader_pack(&pack, &[0u8; 32]).is_err());
+
     // All-zero pubkey fails.
     assert!(verify_shader_pack_signature(&pack, &[0u8; 32], &sig).is_err());
 
@@ -392,6 +395,108 @@ fn cli_pack_sign_and_verify_roundtrip_and_refusals() {
     );
     assert_eq!(sig_fail_out.status.code(), Some(1));
     assert!(!orphan_out_path.exists());
+
+    // Key-overwrite alias guards leave signing key contents untouched.
+    let key_before = fs::read(&key_hex_path).unwrap_or_else(|err| panic!("read key failed: {err}"));
+    let key_out_alias = run_bin(
+        &[
+            "--pack",
+            "--out",
+            &key_hex_path.to_string_lossy(),
+            "--sign-key-file",
+            &key_hex_path.to_string_lossy(),
+        ],
+        CLEAN_WGSL.as_bytes(),
+    );
+    assert_eq!(key_out_alias.status.code(), Some(1));
+    assert_eq!(
+        fs::read(&key_hex_path).unwrap_or_else(|err| panic!("re-read key failed: {err}")),
+        key_before
+    );
+    let key_sig_alias = run_bin(
+        &[
+            "--pack",
+            "--sign-key-file",
+            &key_hex_path.to_string_lossy(),
+            "--sig-out",
+            &key_hex_path.to_string_lossy(),
+        ],
+        CLEAN_WGSL.as_bytes(),
+    );
+    assert_eq!(key_sig_alias.status.code(), Some(1));
+    assert_eq!(
+        fs::read(&key_hex_path).unwrap_or_else(|err| panic!("re-read key failed: {err}")),
+        key_before
+    );
+    let implicit_sig_key = dir.join("key.spk.sig");
+    write_mode_file(&implicit_sig_key, encode_hex_32(&seed).as_bytes(), 0o600);
+    let implicit_before =
+        fs::read(&implicit_sig_key).unwrap_or_else(|err| panic!("read implicit key failed: {err}"));
+    let implicit_alias = run_bin(
+        &[
+            "--pack",
+            "--out",
+            &dir.join("key.spk").to_string_lossy(),
+            "--sign-key-file",
+            &implicit_sig_key.to_string_lossy(),
+        ],
+        CLEAN_WGSL.as_bytes(),
+    );
+    assert_eq!(implicit_alias.status.code(), Some(1));
+    assert_eq!(
+        fs::read(&implicit_sig_key)
+            .unwrap_or_else(|err| panic!("re-read implicit key failed: {err}")),
+        implicit_before
+    );
+
+    // All-zero 0600 seed file is rejected without creating --out.
+    let zero_key_path = dir.join("zero.raw");
+    let zero_out_path = dir.join("zero-never.spk");
+    write_mode_file(&zero_key_path, &[0u8; 32], 0o600);
+    let zero_out = run_bin(
+        &[
+            "--pack",
+            "--out",
+            &zero_out_path.to_string_lossy(),
+            "--sign-key-file",
+            &zero_key_path.to_string_lossy(),
+        ],
+        CLEAN_WGSL.as_bytes(),
+    );
+    assert_eq!(zero_out.status.code(), Some(1));
+    assert!(!zero_out_path.exists());
+
+    // Unsafe attestation paths refused by CLI.
+    assert_eq!(
+        run_bin(
+            &[
+                "--pack",
+                "--sign-key-file",
+                &key_hex_path.to_string_lossy(),
+                "--sig-out",
+                "dir/CON.sig",
+            ],
+            CLEAN_WGSL.as_bytes(),
+        )
+        .status
+        .code(),
+        Some(1)
+    );
+    assert_eq!(
+        run_bin(
+            &[
+                "--verify-pack",
+                "--pubkey",
+                &pubkey_hex,
+                "--sig",
+                "dir/foo:ads"
+            ],
+            &[],
+        )
+        .status
+        .code(),
+        Some(1)
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }
