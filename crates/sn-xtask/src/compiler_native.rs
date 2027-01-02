@@ -2016,6 +2016,57 @@ fn smoke_test_native_frontier(bin_path: &Path, oracle_bin: Option<&Path>) -> Res
                 None,
                 "sym out",
             )?;
+            // #420: frontier --out must preserve hard links and leave destination intact on write failure.
+            let fr_out = tmp.join("fr_out.txt");
+            let fr_copy = tmp.join("fr_copy.txt");
+            let fr_orig = b"ORIGINAL_FRONTIER\n";
+            crate::write_atomic_nofollow(&fr_out, fr_orig)?;
+            fs::hard_link(&fr_out, &fr_copy).map_err(|e| e.to_string())?;
+            let fo_s = fr_out.to_string_lossy().into_owned();
+            let _ = run_map_trap_case(
+                bin_path,
+                &["frontier-encode", "--out", &fo_s, &u_s],
+                0,
+                None,
+                "frontier hardlink out",
+            )?;
+            if fs::read(&fr_out).map_err(|e| e.to_string())? == fr_orig
+                || fs::read(&fr_copy).map_err(|e| e.to_string())? != fr_orig
+            {
+                return Err(
+                    "frontier --out did not atomically replace only the target path".to_owned(),
+                );
+            }
+            use std::os::unix::fs::PermissionsExt;
+            let fr_ro_dir = tmp.join("fr_ro_dir");
+            fs::create_dir_all(&fr_ro_dir).map_err(|e| e.to_string())?;
+            let fr_ro_out = fr_ro_dir.join("fr_ro_out.txt");
+            let keep = b"KEEP_FRONTIER\n";
+            crate::write_atomic_nofollow(&fr_ro_out, keep)?;
+            let orig_mode = fs::metadata(&fr_ro_dir)
+                .map_err(|e| e.to_string())?
+                .permissions();
+            let mut ro_mode = orig_mode.clone();
+            ro_mode.set_mode(0o555);
+            fs::set_permissions(&fr_ro_dir, ro_mode).map_err(|e| e.to_string())?;
+            let fr_ro_s = fr_ro_out.to_string_lossy().into_owned();
+            let fr_ro_res = (|| -> Result<(), String> {
+                let _ = run_map_trap_case(
+                    bin_path,
+                    &["frontier-encode", "--out", &fr_ro_s, &u_s],
+                    3,
+                    None,
+                    "frontier ro out",
+                )?;
+                if fs::read(&fr_ro_out).map_err(|e| e.to_string())? != keep {
+                    return Err("frontier read-only --out modified original file".to_owned());
+                }
+                Ok(())
+            })();
+            let mut rw_mode = orig_mode;
+            rw_mode.set_mode(0o755);
+            let _ = fs::set_permissions(&fr_ro_dir, rw_mode);
+            fr_ro_res?;
         }
         Ok(())
     })();

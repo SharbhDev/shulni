@@ -741,6 +741,94 @@ pub(crate) fn smoke_test_native_fix(bin_path: &Path) -> Result<(), String> {
         {
             return Err(format!("comment brace altered comment:\n{cmt_after}"));
         }
+        // #420: fmt and fix must replace via sibling temp + rename so hard links stay intact.
+        let hl_fmt = tmp.join("hl_fmt.sn");
+        let hl_fmt_copy = tmp.join("hl_fmt_copy.sn");
+        let hl_fmt_orig = b"pub fn foo() -> U32 ! {} { 1 }";
+        crate::write_atomic_nofollow(&hl_fmt, hl_fmt_orig)?;
+        fs::hard_link(&hl_fmt, &hl_fmt_copy).map_err(|e| e.to_string())?;
+        let hl_fmt_s = hl_fmt.to_string_lossy().into_owned();
+        let hfo = Command::new(bin_path)
+            .args(["fmt", &hl_fmt_s])
+            .output()
+            .map_err(|e| format!("Failed spawning fmt hardlink: {e}"))?;
+        if hfo.status.code() != Some(0) {
+            return Err(format!("fmt hardlink exited {:?}", hfo.status.code()));
+        }
+        let hl_fmt_after = fs::read(&hl_fmt).map_err(|e| e.to_string())?;
+        let hl_fmt_copy_after = fs::read(&hl_fmt_copy).map_err(|e| e.to_string())?;
+        if hl_fmt_after == hl_fmt_orig || hl_fmt_copy_after != hl_fmt_orig {
+            return Err("fmt hardlink did not atomically replace only the target path".to_owned());
+        }
+        let hl_fix = tmp.join("hl_fix.sn");
+        let hl_fix_copy = tmp.join("hl_fix_copy.sn");
+        let hl_fix_orig = b"pub fn f() -> () ! {} {\n    let mut x: U32 = 1\n    x\n}\n";
+        crate::write_atomic_nofollow(&hl_fix, hl_fix_orig)?;
+        fs::hard_link(&hl_fix, &hl_fix_copy).map_err(|e| e.to_string())?;
+        let hl_fix_s = hl_fix.to_string_lossy().into_owned();
+        let hfx = Command::new(bin_path)
+            .args(["fix", "--json", &hl_fix_s])
+            .output()
+            .map_err(|e| format!("Failed spawning fix hardlink: {e}"))?;
+        if hfx.status.code() != Some(0) {
+            return Err(format!("fix hardlink exited {:?}", hfx.status.code()));
+        }
+        let hl_fix_after = fs::read(&hl_fix).map_err(|e| e.to_string())?;
+        let hl_fix_copy_after = fs::read(&hl_fix_copy).map_err(|e| e.to_string())?;
+        if hl_fix_after == hl_fix_orig || hl_fix_copy_after != hl_fix_orig {
+            return Err("fix hardlink did not atomically replace only the target path".to_owned());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let ro_dir = tmp.join("ro_dir");
+            fs::create_dir_all(&ro_dir).map_err(|e| e.to_string())?;
+            let ro_fmt = ro_dir.join("ro_fmt.sn");
+            let ro_fix = ro_dir.join("ro_fix.sn");
+            crate::write_atomic_nofollow(&ro_fmt, hl_fmt_orig)?;
+            crate::write_atomic_nofollow(&ro_fix, hl_fix_orig)?;
+            let orig_mode = fs::metadata(&ro_dir).map_err(|e| e.to_string())?.permissions();
+            let mut ro_mode = orig_mode.clone();
+            ro_mode.set_mode(0o555);
+            fs::set_permissions(&ro_dir, ro_mode).map_err(|e| e.to_string())?;
+            let ro_res = (|| -> Result<(), String> {
+                let ro_fmt_s = ro_fmt.to_string_lossy().into_owned();
+                let ro_fix_s = ro_fix.to_string_lossy().into_owned();
+                for (args, p, orig) in [
+                    (vec!["fmt", &ro_fmt_s], &ro_fmt, hl_fmt_orig.as_slice()),
+                    (
+                        vec!["fix", "--json", &ro_fix_s],
+                        &ro_fix,
+                        hl_fix_orig.as_slice(),
+                    ),
+                ] {
+                    let out = Command::new(bin_path)
+                        .args(&args)
+                        .output()
+                        .map_err(|e| format!("Failed spawning {args:?}: {e}"))?;
+                    if out.status.code() != Some(3) {
+                        return Err(format!(
+                            "read-only {args:?} exited {:?}, expected 3",
+                            out.status.code()
+                        ));
+                    }
+                    if fs::read(p).map_err(|e| e.to_string())? != orig {
+                        return Err(format!("read-only {args:?} modified original file"));
+                    }
+                }
+                for entry in fs::read_dir(&ro_dir).map_err(|e| e.to_string())? {
+                    let name = entry.map_err(|e| e.to_string())?.file_name();
+                    if name.to_string_lossy().contains(".s0tmp.") {
+                        return Err(format!("leftover temp file {name:?}"));
+                    }
+                }
+                Ok(())
+            })();
+            let mut rw_mode = orig_mode;
+            rw_mode.set_mode(0o755);
+            let _ = fs::set_permissions(&ro_dir, rw_mode);
+            ro_res?;
+        }
         #[cfg(unix)]
         {
             let real_dir = tmp.join("real");
