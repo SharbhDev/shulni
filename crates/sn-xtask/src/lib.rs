@@ -25,6 +25,8 @@ mod compiler_native_scrub;
 mod compiler_native_sha256;
 mod compiler_native_worker;
 mod compiler_native_worker_queries;
+mod compiler_native_worker_queries_ext1;
+mod compiler_native_worker_queries_ext2;
 pub mod compiler_seed;
 pub mod compiler_seed_scale;
 pub mod docs;

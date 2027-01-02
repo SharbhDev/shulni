@@ -600,6 +600,18 @@ pub(crate) fn smoke_test_native_worker(bin_path: &Path) -> Result<(), String> {
             r#"{"id":5,"op":"lsp_query","params":{"kind":"definition","path":"virtual/ping.sn","line":0,"col":8,"version":1}}"#,
             "\"name\":\"ping\"",
         ),
+        (
+            r#"{"id":6,"op":"lsp_query","params":{"kind":"references","path":"virtual/ping.sn","line":0,"col":8,"version":1}}"#,
+            "\"locations\":[",
+        ),
+        (
+            r#"{"id":7,"op":"lsp_query","params":{"kind":"semantic_tokens","path":"virtual/ping.sn","line":0,"col":0,"version":1}}"#,
+            "\"data\":[",
+        ),
+        (
+            r#"{"id":8,"op":"lsp_query","params":{"kind":"organize_imports","path":"virtual/ping.sn","line":0,"col":0,"version":1}}"#,
+            "\"edit\":null",
+        ),
     ];
     for (req, needle) in reqs {
         write_cl_frame(&mut stdin, req)?;

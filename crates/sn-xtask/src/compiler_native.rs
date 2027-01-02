@@ -14,6 +14,8 @@ use crate::compiler_native_scrub::SCRUB_AND_YAML_C_SRC;
 use crate::compiler_native_sha256::SHA256_AND_LOCK_C_SRC;
 use crate::compiler_native_worker::{WORKER_C_SRC, smoke_test_native_worker};
 use crate::compiler_native_worker_queries::WORKER_QUERIES_C_SRC;
+use crate::compiler_native_worker_queries_ext1::WORKER_QUERIES_EXT1_C_SRC;
+use crate::compiler_native_worker_queries_ext2::WORKER_QUERIES_EXT2_C_SRC;
 use crate::compiler_seed::SeedScale;
 use crate::compiler_seed_scale::HOST_STAGE2_LIB_SN;
 use std::fs;
@@ -221,6 +223,8 @@ pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
                 + CAS_C_SRC.len()
                 + BUDGET_C_SRC.len()
                 + WORKER_QUERIES_C_SRC.len()
+                + WORKER_QUERIES_EXT1_C_SRC.len()
+                + WORKER_QUERIES_EXT2_C_SRC.len()
                 + WORKER_C_SRC.len()
                 + CLI_MAIN_C_SRC.len(),
         );
@@ -236,6 +240,8 @@ pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
         s.push_str(CAS_C_SRC);
         s.push_str(BUDGET_C_SRC);
         s.push_str(WORKER_QUERIES_C_SRC);
+        s.push_str(WORKER_QUERIES_EXT1_C_SRC);
+        s.push_str(WORKER_QUERIES_EXT2_C_SRC);
         s.push_str(WORKER_C_SRC);
         s.push_str(CLI_MAIN_C_SRC);
         s
@@ -1224,6 +1230,8 @@ mod tests {
         assert!(src.contains("rp2350_estimated_sram_bytes"));
         assert!(src.contains("s0_cmd_worker"));
         assert!(src.contains("s0_w_build_lsp_query_payload"));
+        assert!(src.contains("s0_w_build_lsp_query_ext1"));
+        assert!(src.contains("s0_w_build_lsp_query_ext2"));
     }
 
     #[test]
