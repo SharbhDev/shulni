@@ -5,6 +5,7 @@ use crate::compiler_native_budget::BUDGET_C_SRC;
 use crate::compiler_native_cas::{CAS_C_SRC, smoke_test_native_cas};
 use crate::compiler_native_cas_scan::CAS_SCAN_C_SRC;
 use crate::compiler_native_depot::DEPOT_C_SRC;
+use crate::compiler_native_fix::{FIX_AND_FMT_C_SRC, smoke_test_native_fix};
 use crate::compiler_native_frontier::FRONTIER_C_SRC;
 use crate::compiler_native_fs::PKG_AND_FS_C_SRC;
 use crate::compiler_native_graph::GRAPH_C_SRC;
@@ -12,6 +13,7 @@ use crate::compiler_native_guide::guide_c_source;
 use crate::compiler_native_inspect::INSPECT_WAVE_C_SRC;
 use crate::compiler_native_map_trap::MAP_TRAP_C_SRC;
 use crate::compiler_native_pkg::LOCK_AND_BUNDLE_C_SRC;
+use crate::compiler_native_repomap::{REPOMAP_C_SRC, smoke_test_native_repomap};
 use crate::compiler_native_scrub::SCRUB_AND_YAML_C_SRC;
 use crate::compiler_native_sha256::SHA256_AND_LOCK_C_SRC;
 use crate::compiler_native_worker::{WORKER_C_SRC, smoke_test_native_worker};
@@ -96,6 +98,10 @@ const CLI_MAIN_C_SRC: &str = concat!(
     "    if (strcmp(cmd, \"frontier-encode\") == 0) return s0_cmd_frontier_encode(argc, argv);\n",
     "    if (strcmp(cmd, \"frontier-decode\") == 0) return s0_cmd_frontier_decode(argc, argv);\n",
     "    if (strcmp(cmd, \"worker\") == 0) return s0_cmd_worker(argc, argv);\n",
+    "    if (strcmp(cmd, \"fmt\") == 0) return s0_cmd_fmt(argc, argv);\n",
+    "    if (strcmp(cmd, \"fix\") == 0) return s0_cmd_fix(argc, argv);\n",
+    "    if (strcmp(cmd, \"fix-plan\") == 0) return s0_cmd_fix_plan(argc, argv);\n",
+    "    if (strcmp(cmd, \"repo-map\") == 0) return s0_cmd_repo_map(argc, argv);\n",
     "    if (strcmp(cmd, \"check\") == 0) {\n",
     "        is_pkg = 0; is_emit = 0; is_lock = 0;\n",
     "    } else if (strcmp(cmd, \"emit-c11\") == 0 || strcmp(cmd, \"emit-c23\") == 0) {\n",
@@ -210,7 +216,7 @@ const CLI_MAIN_C_SRC: &str = concat!(
 /// Supports `--version`/`-V`, `check`, `emit-c11`/`emit-c23`, `pkg-check`,
 /// `pkg-emit-c11`/`pkg-emit-c23`, `pkg-lock`, `stdlib-index`, `grammar-ebnf`,
 /// `guide`, `inspect-wave`, `map-trap`, `cas-index`, `cas-patch`, `budget`, `graph`,
-/// `frontier-encode`, `frontier-decode`, and `worker`,
+/// `frontier-encode`, `frontier-decode`, `worker`, `fmt`, `fix`, `fix-plan`, and `repo-map`,
 /// with cryptographic `sn.lock` SHA-256 verification and `SRX_SN_BACKEND=rust` exit code `4`.
 pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
     static DRIVER: OnceLock<String> = OnceLock::new();
@@ -234,6 +240,8 @@ pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
                 + WORKER_QUERIES_EXT1_C_SRC.len()
                 + WORKER_QUERIES_EXT2_C_SRC.len()
                 + WORKER_C_SRC.len()
+                + FIX_AND_FMT_C_SRC.len()
+                + REPOMAP_C_SRC.len()
                 + CLI_MAIN_C_SRC.len(),
         );
         s.push_str(PKG_AND_FS_C_SRC);
@@ -253,6 +261,8 @@ pub fn stage0_selfhost_cli_driver_c_source() -> &'static str {
         s.push_str(WORKER_QUERIES_EXT1_C_SRC);
         s.push_str(WORKER_QUERIES_EXT2_C_SRC);
         s.push_str(WORKER_C_SRC);
+        s.push_str(FIX_AND_FMT_C_SRC);
+        s.push_str(REPOMAP_C_SRC);
         s.push_str(CLI_MAIN_C_SRC);
         s
     })
@@ -484,6 +494,8 @@ fn smoke_test_native_compiler(
     smoke_test_native_graph(repo_root, bin_path, oracle_bin)?;
     smoke_test_native_frontier(bin_path, oracle_bin)?;
     smoke_test_native_worker(bin_path)?;
+    smoke_test_native_fix(bin_path)?;
+    smoke_test_native_repomap(repo_root, bin_path)?;
     let retired = Command::new(bin_path)
         .env("SRX_SN_BACKEND", "rust")
         .arg("--version")
@@ -1592,6 +1604,10 @@ mod tests {
         assert!(src.contains("s0_w_build_lsp_query_payload"));
         assert!(src.contains("s0_w_build_lsp_query_ext1"));
         assert!(src.contains("s0_w_build_lsp_query_ext2"));
+        assert!(src.contains("s0_cmd_fmt"));
+        assert!(src.contains("s0_cmd_fix"));
+        assert!(src.contains("s0_cmd_fix_plan"));
+        assert!(src.contains("s0_cmd_repo_map"));
     }
 
     #[test]
