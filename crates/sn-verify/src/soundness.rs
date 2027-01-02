@@ -2101,7 +2101,10 @@ pub fn run_differential_soundness(config: &SoundnessConfig) -> Result<SoundnessR
                 }
                 if matches!(
                     *kind,
-                    CaseKind::BuggyV1VacuousRequiresDiv | CaseKind::BuggyBinConstVacuousRequiresDiv
+                    CaseKind::BuggyV1VacuousRequiresDiv
+                        | CaseKind::BuggyBinConstVacuousRequiresDiv
+                        | CaseKind::BuggyV2RequiresShiftOobVacuous
+                        | CaseKind::BuggyV2RequiresIndexOobVacuous
                 ) && (!rep.vacuous || rep.verdict != VerifyVerdict::Unknown)
                 {
                     return Err(format!(

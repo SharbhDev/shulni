@@ -167,7 +167,9 @@ impl Interval {
         if self.is_empty() || other.is_empty() {
             return Self::bottom();
         }
-        if self.lo >= 0 && other.lo >= 0 {
+        if self.lo == self.hi && other.lo == other.hi && self.lo >= 0 && other.lo >= 0 {
+            Self::singleton(self.lo & other.lo)
+        } else if self.lo >= 0 && other.lo >= 0 {
             Self::new(0, self.hi.min(other.hi))
         } else if other.lo == other.hi && other.lo >= 0 {
             Self::new(0, other.lo)
@@ -1250,9 +1252,23 @@ impl RelEnv {
                         }
                     }
                     BinOp::BitAnd => {
-                        let (li_u, _) = wrap_interval_64(li, false);
-                        let (ri_u, _) = wrap_interval_64(ri, false);
-                        self.fit_bits(li_u.iv_bitand(ri_u), expr, consts)
+                        if let Some(out_ty) = self.expr_int_ty(expr, consts)
+                            && let Some(out_bounds) = Interval::from_ir_ty(&out_ty)
+                        {
+                            if is_noop_bitand_mask(li, ri, out_bounds) {
+                                li
+                            } else if is_noop_bitand_mask(ri, li, out_bounds) {
+                                ri
+                            } else {
+                                let (li_u, _) = wrap_interval_64(li, false);
+                                let (ri_u, _) = wrap_interval_64(ri, false);
+                                self.fit_bits(li_u.iv_bitand(ri_u), expr, consts)
+                            }
+                        } else {
+                            let (li_u, _) = wrap_interval_64(li, false);
+                            let (ri_u, _) = wrap_interval_64(ri, false);
+                            self.fit_bits(li_u.iv_bitand(ri_u), expr, consts)
+                        }
                     }
                     BinOp::Shl => {
                         let lhs_width = self.expr_int_ty(lhs, consts).and_then(|t| match t {
@@ -1751,6 +1767,94 @@ impl RelEnv {
         }
     }
 
+    fn unwrap_noop_bitand<'e>(&self, expr: &'e Expr, consts: &BTreeMap<String, i128>) -> &'e Expr {
+        let mut cur = expr;
+        for _ in 0..16 {
+            let Expr::Bin {
+                op: BinOp::BitAnd,
+                lhs,
+                rhs,
+                ..
+            } = cur
+            else {
+                break;
+            };
+            let Some(out_ty) = self.expr_int_ty(cur, consts) else {
+                break;
+            };
+            let Some(out_bounds) = Interval::from_ir_ty(&out_ty) else {
+                break;
+            };
+            let (li, _, l_traps) = self.eval_interval_checked(lhs, consts);
+            let (ri, _, r_traps) = self.eval_interval_checked(rhs, consts);
+            if l_traps || r_traps {
+                break;
+            }
+            if !is_int_literal_expr(lhs) && is_noop_bitand_mask(li, ri, out_bounds) {
+                cur = lhs;
+            } else if !is_int_literal_expr(rhs) && is_noop_bitand_mask(ri, li, out_bounds) {
+                cur = rhs;
+            } else if is_noop_bitand_mask(li, ri, out_bounds) {
+                cur = lhs;
+            } else if is_noop_bitand_mask(ri, li, out_bounds) {
+                cur = rhs;
+            } else {
+                break;
+            }
+        }
+        cur
+    }
+
+    fn refine_unsigned_bitand_eq(
+        &mut self,
+        bitand_expr: &Expr,
+        target: Interval,
+        consts: &BTreeMap<String, i128>,
+    ) {
+        let Expr::Bin {
+            op: BinOp::BitAnd,
+            lhs,
+            rhs,
+            ..
+        } = bitand_expr
+        else {
+            return;
+        };
+        let Some(out_ty) = self.expr_int_ty(bitand_expr, consts) else {
+            return;
+        };
+        let Some(out_bounds) = Interval::from_ir_ty(&out_ty) else {
+            return;
+        };
+        if target.is_empty() || target.lo < 0 || target.hi > out_bounds.hi {
+            return;
+        }
+        for (val_expr, mask_expr) in [(lhs.as_ref(), rhs.as_ref()), (rhs.as_ref(), lhs.as_ref())] {
+            let (vi, _, vt) = self.eval_interval_checked(val_expr, consts);
+            let (mi, _, mt) = self.eval_interval_checked(mask_expr, consts);
+            if vt || mt || vi.is_empty() || vi.lo < 0 || vi.hi > out_bounds.hi {
+                continue;
+            }
+            let (mi_u, _) = wrap_interval_64(mi, false);
+            if mi_u.is_empty() || mi_u.lo != mi_u.hi {
+                continue;
+            }
+            let Ok(mask_u64) = u64::try_from(mi_u.lo) else {
+                continue;
+            };
+            if target.lo == target.hi
+                && let Ok(t_u64) = u64::try_from(target.lo)
+                && (t_u64 & !mask_u64) != 0
+            {
+                self.unreachable = true;
+                return;
+            }
+            if let Some(vp) = expr_to_path(val_expr).filter(|p| !self.is_module_const(p, consts)) {
+                self.tighten(&vp, Interval::new(target.lo, i128::MAX / 4));
+            }
+        }
+    }
+
     fn refine_cmp(&mut self, op: BinOp, lhs: &Expr, rhs: &Expr, consts: &BTreeMap<String, i128>) {
         // In Backend Tier 1 C11 (`c11.rs`), mixed signed/unsigned comparisons cast both sides to
         // `(int64_t)`. Unsigned values above `i64::MAX` wrap negative, so skip refinement there.
@@ -1904,8 +2008,10 @@ impl RelEnv {
             return;
         }
 
-        let lpath = expr_to_path(lhs).filter(|p| !self.is_module_const(p, consts));
-        let rpath = expr_to_path(rhs).filter(|p| !self.is_module_const(p, consts));
+        let l_unwrapped = self.unwrap_noop_bitand(lhs, consts);
+        let r_unwrapped = self.unwrap_noop_bitand(rhs, consts);
+        let lpath = expr_to_path(l_unwrapped).filter(|p| !self.is_module_const(p, consts));
+        let rpath = expr_to_path(r_unwrapped).filter(|p| !self.is_module_const(p, consts));
 
         match op {
             BinOp::Eq => {
@@ -1916,9 +2022,13 @@ impl RelEnv {
                 }
                 if let Some(lp) = &lpath {
                     self.tighten(lp, both);
+                } else {
+                    self.refine_unsigned_bitand_eq(lhs, both, consts);
                 }
                 if let Some(rp) = &rpath {
                     self.tighten(rp, both);
+                } else {
+                    self.refine_unsigned_bitand_eq(rhs, both, consts);
                 }
                 if let (Some(lp), Some(rp)) = (&lpath, &rpath) {
                     self.add_diff(lp, rp, 0);
@@ -2490,6 +2600,33 @@ pub fn expr_to_path(expr: &Expr) -> Option<String> {
 /// An interval that holds every value of every integer type.
 fn any_int() -> Interval {
     Interval::new(i128::from(i64::MIN), i128::from(u64::MAX))
+}
+
+fn is_noop_bitand_mask(val_iv: Interval, mask_iv: Interval, out_bounds: Interval) -> bool {
+    if val_iv.is_empty()
+        || mask_iv.is_empty()
+        || val_iv.lo < 0
+        || val_iv.lo < out_bounds.lo
+        || val_iv.hi > out_bounds.hi
+    {
+        return false;
+    }
+    let Ok(hi_u64) = u64::try_from(val_iv.hi) else {
+        return false;
+    };
+    let (mask_u, _) = wrap_interval_64(mask_iv, false);
+    if mask_u.is_empty() || mask_u.lo != mask_u.hi {
+        return false;
+    }
+    let Ok(mask_u64) = u64::try_from(mask_u.lo) else {
+        return false;
+    };
+    let needed_bits: u64 = if hi_u64 == 0 {
+        0
+    } else {
+        u64::MAX >> hi_u64.leading_zeros()
+    };
+    (mask_u64 & needed_bits) == needed_bits
 }
 
 #[cfg(test)]

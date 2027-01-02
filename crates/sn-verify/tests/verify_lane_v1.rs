@@ -7618,3 +7618,67 @@ pub fn buggy_for_neg_i64_min() -> I64 ! {} ensures result == 0 {
     }
     Ok(())
 }
+
+#[test]
+fn v1_unsigned_bitand_mask_requires_vacuous_and_soundness() -> Result<(), String> {
+    let src = "\
+pub fn vac_shl_masked(x: U8, s: U8) -> U8 ! {} requires (s & 255) == 8 requires (x << s) == 0 ensures result == 0 {
+    0
+}
+
+pub fn vac_shl_direct(x: U8, s: U8) -> U8 ! {} requires s == 8 requires (x << s) == 0 ensures result == 0 {
+    0
+}
+
+pub fn vac_shl_masked_comm(x: U8, s: U8) -> U8 ! {} requires (255 & s) == 8 requires (x << s) == 0 ensures result == 0 {
+    0
+}
+
+pub fn vac_shl_masked_nested(x: U8, s: U8) -> U8 ! {} requires ((s & 255) & 255) == 8 requires (x << s) == 0 ensures result == 0 {
+    0
+}
+
+pub fn vac_shl_masked_narrow(x: U8, s: U8) -> U8 ! {} requires (s & 15) == 8 requires (x << s) == 0 ensures result == 0 {
+    0
+}
+
+pub fn vac_shl_masked_impossible(x: U8, s: U8) -> U8 ! {} requires (s & 7) == 8 requires (x << s) == 0 ensures result == 0 {
+    0
+}
+
+pub fn vac_idx_masked(a: [U8; 4], i: U8) -> U8 ! {} requires (i & 255) == 4 requires a[i] == 0 ensures result == 0 {
+    0
+}
+
+pub fn signed_i16_mask_witness(x: I16) -> I16 ! {} requires (x & 255) == 8 requires x < 0 ensures result == 0 {
+    0
+}
+
+pub fn ok_u8_masked_shift(x: U8, s: U8) -> U8 ! {} requires (s & 255) == 7 requires (x << s) == 0 ensures result == 0 {
+    0
+}
+";
+    let rep = verify_source("v1_u8_mask_vacuous.sn", src, &VerifyConfig::default())
+        .map_err(|d| format!("check failed: {d:?}"))?;
+
+    for name in [
+        "vac_shl_masked",
+        "vac_shl_direct",
+        "vac_shl_masked_comm",
+        "vac_shl_masked_nested",
+        "vac_shl_masked_narrow",
+        "vac_shl_masked_impossible",
+        "vac_idx_masked",
+    ] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(f.verdict, VerifyVerdict::Unknown, "{name}: {f:#?}");
+        assert!(f.vacuous, "expected vacuous=true for {name}: {f:#?}");
+    }
+
+    for name in ["signed_i16_mask_witness", "ok_u8_masked_shift"] {
+        let f = rep.find_fn(name).ok_or_else(|| format!("missing {name}"))?;
+        assert_eq!(f.verdict, VerifyVerdict::Proved, "{name}: {f:#?}");
+        assert!(!f.vacuous, "expected vacuous=false for {name}: {f:#?}");
+    }
+    Ok(())
+}
