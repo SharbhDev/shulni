@@ -442,13 +442,19 @@ pub(crate) fn smoke_test_native_mcp(bin_path: &Path) -> Result<(), String> {
             }
         }
         let big_id = format!("\"{}\"", "a".repeat(260));
-        for bad_id in [big_id.as_str(), "01", "\"SRX-PQC-SK1:id_secret\""] {
+        for bad_id in [big_id.as_str(), "\"SRX-PQC-SK1:id_secret\""] {
             let r = send(&format!(
                 r#"{{"jsonrpc":"2.0","id":{bad_id},"method":"ping"}}"#
             ))?;
             if !r.contains("-32600") || r.contains("id_secret") {
                 return Err(format!("mcp bad id not rejected cleanly: {r}"));
             }
+        }
+        let lz_id = send(r#"{"jsonrpc":"2.0","id":01,"method":"ping"}"#)?;
+        if !lz_id.contains("-32700") {
+            return Err(format!(
+                "mcp leading-zero id not rejected as -32700: {lz_id}"
+            ));
         }
         let bad_meth = format!("\\u001b[31mSRX-PQC-SK1:meth_secret_{}", "x".repeat(220));
         let meth_err = send(&format!(
@@ -476,14 +482,14 @@ pub(crate) fn smoke_test_native_mcp(bin_path: &Path) -> Result<(), String> {
         let bad_seeds = send(&format!(
             r#"{{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{{"name":"shulni_repo_map","arguments":{{"path":{fx_j},"seeds":["a.sn",]}}}}}}"#
         ))?;
-        if !bad_seeds.contains("\"isError\":true") {
+        if !bad_seeds.contains("-32700") {
             return Err(format!("mcp trailing comma seeds accepted: {bad_seeds}"));
         }
         for bad_frames in [r#"["x",]"#, r#"["x",,"y"]"#] {
             let fr = send(&format!(
                 r#"{{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{{"name":"shulni_frontier_decode","arguments":{{"frames":{bad_frames}}}}}}}"#
             ))?;
-            if !fr.contains("\"isError\":true") {
+            if !fr.contains("-32700") {
                 return Err(format!(
                     "mcp malformed frames accepted ({bad_frames}): {fr}"
                 ));

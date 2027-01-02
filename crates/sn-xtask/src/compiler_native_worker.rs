@@ -54,8 +54,14 @@ pub(crate) const WORKER_C_SRC: &str = concat!(
     "    if (pos >= len || s[pos] != '\"') return 0u;\n",
     "    ++pos;\n",
     "    while (pos < len) {\n",
-    "        if (s[pos] == '\\\\') { pos += 2u; continue; }\n",
-    "        if (s[pos] == '\"') return pos + 1u;\n",
+    "        unsigned char c = (unsigned char)s[pos];\n",
+    "        if (c < 0x20u) return 0u;\n",
+    "        if (c == '\\\\') {\n",
+    "            if (pos + 1u >= len) return 0u;\n",
+    "            pos += 2u;\n",
+    "            continue;\n",
+    "        }\n",
+    "        if (c == '\"') return pos + 1u;\n",
     "        ++pos;\n",
     "    }\n",
     "    return 0u;\n",
@@ -72,7 +78,9 @@ pub(crate) const WORKER_C_SRC: &str = concat!(
     "    size_t i = qst + 1u, oi = 0u;\n",
     "    if (qen < qst + 2u || s[qst] != '\"' || s[qen - 1u] != '\"') return 0;\n",
     "    while (i + 1u < qen) {\n",
-    "        char c = s[i++];\n",
+    "        unsigned char uc = (unsigned char)s[i++];\n",
+    "        char c = (char)uc;\n",
+    "        if (uc < 0x20u) return 0;\n",
     "        if (c == '\\\\') {\n",
     "            char e = (i + 1u < qen) ? s[i++] : '\\0';\n",
     "            if (e == '\"' || e == '\\\\' || e == '/') { if (oi + 1u >= cap) return 0; out[oi++] = e; }\n",
@@ -87,6 +95,21 @@ pub(crate) const WORKER_C_SRC: &str = concat!(
     "                if (h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0) return 0;\n",
     "                cp = (uint32_t)((h0 << 12) | (h1 << 8) | (h2 << 4) | h3);\n",
     "                i += 4u;\n",
+    "                if (cp == 0u) return 0;\n",
+    "                if (cp >= 0xD800u && cp <= 0xDBFFu) {\n",
+    "                    int l0 = 0, l1 = 0, l2 = 0, l3 = 0;\n",
+    "                    uint32_t lo = 0u;\n",
+    "                    if (i + 6u > qen - 1u || s[i] != '\\\\' || s[i + 1u] != 'u') return 0;\n",
+    "                    l0 = s0_w_hex_dig(s[i + 2u]); l1 = s0_w_hex_dig(s[i + 3u]);\n",
+    "                    l2 = s0_w_hex_dig(s[i + 4u]); l3 = s0_w_hex_dig(s[i + 5u]);\n",
+    "                    if (l0 < 0 || l1 < 0 || l2 < 0 || l3 < 0) return 0;\n",
+    "                    lo = (uint32_t)((l0 << 12) | (l1 << 8) | (l2 << 4) | l3);\n",
+    "                    if (lo < 0xDC00u || lo > 0xDFFFu) return 0;\n",
+    "                    i += 6u;\n",
+    "                    cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));\n",
+    "                } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {\n",
+    "                    return 0;\n",
+    "                }\n",
     "                if (!s0_append_utf8(out, cap, &oi, cp)) return 0;\n",
     "            } else return 0;\n",
     "        } else {\n",
@@ -99,6 +122,10 @@ pub(crate) const WORKER_C_SRC: &str = concat!(
     "    return 1;\n",
     "}\n",
     "\n",
+    "static int s0_w_is_delim(const char *s, size_t len, size_t pos) {\n",
+    "    return pos >= len || s[pos] == ',' || s[pos] == '}' || s[pos] == ']' || s0_w_is_ws(s[pos]);\n",
+    "}\n",
+    "\n",
     "static size_t s0_w_jval_end(const char *s, size_t len, size_t pos, int depth) {\n",
     "    if (depth > 64) return 0u;\n",
     "    pos = s0_w_skip_ws(s, len, pos);\n",
@@ -106,50 +133,100 @@ pub(crate) const WORKER_C_SRC: &str = concat!(
     "    if (s[pos] == '\"') return s0_w_jstr_end(s, len, pos);\n",
     "    if (s[pos] == '{' || s[pos] == '[') {\n",
     "        char close_c = (s[pos] == '{') ? '}' : ']';\n",
+    "        int expect_sep = 0, seen_any = 0;\n",
     "        ++pos;\n",
-    "        while (pos < len) {\n",
+    "        for (;;) {\n",
     "            pos = s0_w_skip_ws(s, len, pos);\n",
     "            if (pos >= len) return 0u;\n",
-    "            if (s[pos] == close_c) return pos + 1u;\n",
-    "            if (s[pos] == ',') { ++pos; continue; }\n",
-    "            if (close_c == '}' && s[pos] == '\"') {\n",
-    "                size_t ke = s0_w_jstr_end(s, len, pos);\n",
+    "            if (s[pos] == close_c) {\n",
+    "                if (seen_any && !expect_sep) return 0u;\n",
+    "                return pos + 1u;\n",
+    "            }\n",
+    "            if (expect_sep) {\n",
+    "                if (s[pos] != ',') return 0u;\n",
+    "                ++pos;\n",
+    "                expect_sep = 0;\n",
+    "                pos = s0_w_skip_ws(s, len, pos);\n",
+    "                if (pos >= len || s[pos] == close_c) return 0u;\n",
+    "            }\n",
+    "            if (close_c == '}') {\n",
+    "                size_t ke = 0u;\n",
+    "                if (s[pos] != '\"') return 0u;\n",
+    "                ke = s0_w_jstr_end(s, len, pos);\n",
     "                if (!ke) return 0u;\n",
     "                pos = s0_w_skip_ws(s, len, ke);\n",
     "                if (pos >= len || s[pos] != ':') return 0u;\n",
     "                pos = s0_w_jval_end(s, len, pos + 1u, depth + 1);\n",
     "                if (!pos) return 0u;\n",
-    "            } else if (close_c == ']') {\n",
+    "            } else {\n",
     "                pos = s0_w_jval_end(s, len, pos, depth + 1);\n",
     "                if (!pos) return 0u;\n",
-    "            } else return 0u;\n",
+    "            }\n",
+    "            seen_any = 1;\n",
+    "            expect_sep = 1;\n",
     "        }\n",
-    "        return 0u;\n",
     "    }\n",
-    "    while (pos < len && s[pos] != ',' && s[pos] != '}' && s[pos] != ']' && !s0_w_is_ws(s[pos])) ++pos;\n",
-    "    return pos;\n",
+    "    if (pos + 4u <= len && memcmp(s + pos, \"true\", 4u) == 0 && s0_w_is_delim(s, len, pos + 4u)) return pos + 4u;\n",
+    "    if (pos + 4u <= len && memcmp(s + pos, \"null\", 4u) == 0 && s0_w_is_delim(s, len, pos + 4u)) return pos + 4u;\n",
+    "    if (pos + 5u <= len && memcmp(s + pos, \"false\", 5u) == 0 && s0_w_is_delim(s, len, pos + 5u)) return pos + 5u;\n",
+    "    if (s[pos] == '-' || (s[pos] >= '0' && s[pos] <= '9')) {\n",
+    "        if (s[pos] == '-') ++pos;\n",
+    "        if (pos >= len) return 0u;\n",
+    "        if (s[pos] == '0') {\n",
+    "            ++pos;\n",
+    "            if (pos < len && s[pos] >= '0' && s[pos] <= '9') return 0u;\n",
+    "        } else if (s[pos] >= '1' && s[pos] <= '9') {\n",
+    "            while (pos < len && s[pos] >= '0' && s[pos] <= '9') ++pos;\n",
+    "        } else return 0u;\n",
+    "        if (pos < len && s[pos] == '.') {\n",
+    "            ++pos;\n",
+    "            if (pos >= len || s[pos] < '0' || s[pos] > '9') return 0u;\n",
+    "            while (pos < len && s[pos] >= '0' && s[pos] <= '9') ++pos;\n",
+    "        }\n",
+    "        if (pos < len && (s[pos] == 'e' || s[pos] == 'E')) {\n",
+    "            ++pos;\n",
+    "            if (pos < len && (s[pos] == '+' || s[pos] == '-')) ++pos;\n",
+    "            if (pos >= len || s[pos] < '0' || s[pos] > '9') return 0u;\n",
+    "            while (pos < len && s[pos] >= '0' && s[pos] <= '9') ++pos;\n",
+    "        }\n",
+    "        return s0_w_is_delim(s, len, pos) ? pos : 0u;\n",
+    "    }\n",
+    "    return 0u;\n",
     "}\n",
     "\n",
     "static int s0_w_jobj_find(const char *s, size_t ost, size_t oen, const char *key, size_t *vst, size_t *ven) {\n",
     "    size_t pos = s0_w_skip_ws(s, oen, ost);\n",
+    "    int expect_sep = 0;\n",
     "    if (pos >= oen || s[pos] != '{') return 0;\n",
     "    ++pos;\n",
     "    while (pos < oen) {\n",
     "        size_t ke = 0u, vs = 0u, ve = 0u;\n",
     "        char kbuf[64];\n",
+    "        int matched = 0;\n",
     "        pos = s0_w_skip_ws(s, oen, pos);\n",
     "        if (pos >= oen || s[pos] == '}') return 0;\n",
-    "        if (s[pos] == ',') { ++pos; continue; }\n",
+    "        if (expect_sep) {\n",
+    "            if (s[pos] != ',') return 0;\n",
+    "            ++pos;\n",
+    "            pos = s0_w_skip_ws(s, oen, pos);\n",
+    "            if (pos >= oen || s[pos] == '}') return 0;\n",
+    "        }\n",
     "        if (s[pos] != '\"') return 0;\n",
     "        ke = s0_w_jstr_end(s, oen, pos);\n",
-    "        if (!ke || !s0_w_jstr_unescape(s, pos, ke, kbuf, sizeof(kbuf), NULL)) return 0;\n",
+    "        if (!ke) return 0;\n",
+    "        if (s0_w_jstr_unescape(s, pos, ke, kbuf, sizeof(kbuf), NULL)) {\n",
+    "            matched = (strcmp(kbuf, key) == 0);\n",
+    "        } else if (ke - pos < sizeof(kbuf)) {\n",
+    "            return 0;\n",
+    "        }\n",
     "        vs = s0_w_skip_ws(s, oen, ke);\n",
     "        if (vs >= oen || s[vs] != ':') return 0;\n",
     "        vs = s0_w_skip_ws(s, oen, vs + 1u);\n",
     "        ve = s0_w_jval_end(s, oen, vs, 1);\n",
     "        if (!ve) return 0;\n",
-    "        if (strcmp(kbuf, key) == 0) { *vst = vs; *ven = ve; return 1; }\n",
+    "        if (matched) { *vst = vs; *ven = ve; return 1; }\n",
     "        pos = ve;\n",
+    "        expect_sep = 1;\n",
     "    }\n",
     "    return 0;\n",
     "}\n",
@@ -184,7 +261,7 @@ pub(crate) const WORKER_C_SRC: &str = concat!(
     "    size_t n = 0u;\n",
     "    int ch = 0;\n",
     "    while ((ch = fgetc(in)) != EOF) {\n",
-    "        if (n + 1u >= cap) return -1;\n",
+    "        if (ch == '\\0' || n + 1u >= cap) return -1;\n",
     "        buf[n++] = (char)ch;\n",
     "        if (ch == '\\n') break;\n",
     "    }\n",
@@ -194,42 +271,112 @@ pub(crate) const WORKER_C_SRC: &str = concat!(
     "    return 1;\n",
     "}\n",
     "\n",
+    "static int s0_w_read_line_dyn(FILE *in, char **out_buf, size_t *out_len, size_t max_bytes) {\n",
+    "    size_t cap = 256u, n = 0u;\n",
+    "    int ch = 0;\n",
+    "    char *buf = (char *)malloc(cap);\n",
+    "    *out_buf = NULL; if (out_len) *out_len = 0u;\n",
+    "    if (!buf) return -1;\n",
+    "    while ((ch = fgetc(in)) != EOF) {\n",
+    "        if (ch == '\\0' || n >= max_bytes) { free(buf); return -1; }\n",
+    "        if (n + 2u > cap) {\n",
+    "            size_t nc = (cap < max_bytes / 2u) ? (cap * 2u) : (max_bytes + 1u);\n",
+    "            char *nb = NULL;\n",
+    "            if (nc <= cap) { free(buf); return -1; }\n",
+    "            nb = (char *)realloc(buf, nc);\n",
+    "            if (!nb) { free(buf); return -1; }\n",
+    "            buf = nb; cap = nc;\n",
+    "        }\n",
+    "        buf[n++] = (char)ch;\n",
+    "        if (ch == '\\n') break;\n",
+    "    }\n",
+    "    if (n == 0u && ch == EOF) { free(buf); return 0; }\n",
+    "    buf[n] = '\\0';\n",
+    "    *out_buf = buf;\n",
+    "    if (out_len) *out_len = n;\n",
+    "    return 1;\n",
+    "}\n",
+    "\n",
+    "static int s0_w_valid_hdr_name(const char *s, size_t len) {\n",
+    "    size_t i = 0u;\n",
+    "    if (len == 0u) return 0;\n",
+    "    for (i = 0u; i < len; ++i) {\n",
+    "        unsigned char c = (unsigned char)s[i];\n",
+    "        if (!isalnum(c) && c != '-') return 0;\n",
+    "    }\n",
+    "    return 1;\n",
+    "}\n",
+    "\n",
     "static int s0_w_read_frame(FILE *in, char **out_body, size_t *out_len, int *out_ndjson) {\n",
     "    char line[S0_W_MAX_HDR_BYTES];\n",
-    "    size_t llen = 0u, hdr_bytes = 0u, hdr_cnt = 0u, content_len = 0u;\n",
-    "    int has_len = 0, r = 0;\n",
-    "    char *body = NULL;\n",
+    "    char *first = NULL, *body = NULL;\n",
+    "    size_t flen = 0u, llen = 0u, hdr_bytes = 0u, hdr_cnt = 0u, content_len = 0u;\n",
+    "    int has_len = 0, r = 0, use_first = 1;\n",
     "    *out_body = NULL; *out_len = 0u; *out_ndjson = 0;\n",
     "    for (;;) {\n",
-    "        size_t i = 0u;\n",
-    "        r = s0_w_read_line(in, line, sizeof(line), &llen);\n",
-    "        if (r < 0) return -1;\n",
-    "        if (r == 0) return hdr_cnt == 0u ? 0 : -1;\n",
-    "        if (hdr_cnt == 0u && line[0] == '{') {\n",
-    "            while (llen > 0u && (line[llen - 1u] == '\\n' || line[llen - 1u] == '\\r')) line[--llen] = '\\0';\n",
-    "            body = (char *)malloc(llen + 1u);\n",
-    "            if (!body) return -1;\n",
-    "            memcpy(body, line, llen + 1u);\n",
-    "            *out_body = body; *out_len = llen; *out_ndjson = 1;\n",
-    "            return 1;\n",
+    "        const char *ts = NULL;\n",
+    "        r = s0_w_read_line_dyn(in, &first, &flen, S0_W_MAX_FRAME_BYTES);\n",
+    "        if (r <= 0) return r;\n",
+    "        ts = s0_skip_ws(first);\n",
+    "        if (*ts != '\\0') {\n",
+    "            if (*ts == '{' || *ts == '[') {\n",
+    "                size_t start = (size_t)(ts - first), end = flen;\n",
+    "                while (end > start && s0_w_is_ws(first[end - 1u])) --end;\n",
+    "                body = (char *)malloc((end - start) + 1u);\n",
+    "                if (!body) { free(first); return -1; }\n",
+    "                memcpy(body, first + start, end - start);\n",
+    "                body[end - start] = '\\0';\n",
+    "                free(first);\n",
+    "                *out_body = body; *out_len = end - start; *out_ndjson = 1;\n",
+    "                return 1;\n",
+    "            }\n",
+    "            break;\n",
     "        }\n",
-    "        if (strcmp(line, \"\\r\\n\") == 0 || strcmp(line, \"\\n\") == 0) break;\n",
-    "        hdr_bytes += llen; ++hdr_cnt;\n",
-    "        if (hdr_bytes > S0_W_MAX_HDR_BYTES || hdr_cnt > S0_W_MAX_HDRS) return -1;\n",
-    "        if (llen > 15u) {\n",
-    "            char pfx[16];\n",
-    "            for (i = 0u; i < 15u; ++i) pfx[i] = (char)tolower((unsigned char)line[i]);\n",
-    "            pfx[15] = '\\0';\n",
-    "            if (strcmp(pfx, \"content-length:\") == 0) {\n",
-    "                const char *v = s0_skip_ws(line + 15u);\n",
+    "        free(first); first = NULL;\n",
+    "    }\n",
+    "    if (flen >= S0_W_MAX_HDR_BYTES) { free(first); return -1; }\n",
+    "    for (;;) {\n",
+    "        const char *cur = NULL, *colon = NULL, *ns = NULL, *ne = NULL;\n",
+    "        size_t clen = 0u, nlen = 0u, i = 0u;\n",
+    "        if (use_first) {\n",
+    "            cur = first; clen = flen; use_first = 0;\n",
+    "        } else {\n",
+    "            r = s0_w_read_line(in, line, sizeof(line), &llen);\n",
+    "            if (r <= 0) { free(first); return -1; }\n",
+    "            cur = line; clen = llen;\n",
+    "        }\n",
+    "        if (strcmp(cur, \"\\r\\n\") == 0 || strcmp(cur, \"\\n\") == 0) break;\n",
+    "        hdr_bytes += clen; ++hdr_cnt;\n",
+    "        if (hdr_bytes > S0_W_MAX_HDR_BYTES || hdr_cnt > S0_W_MAX_HDRS) { free(first); return -1; }\n",
+    "        colon = strchr(cur, ':');\n",
+    "        if (!colon) { free(first); return -1; }\n",
+    "        ns = cur; ne = colon;\n",
+    "        while (ns < ne && (*ns == ' ' || *ns == '\\t')) ++ns;\n",
+    "        while (ne > ns && (ne[-1] == ' ' || ne[-1] == '\\t')) --ne;\n",
+    "        nlen = (size_t)(ne - ns);\n",
+    "        if (!s0_w_valid_hdr_name(ns, nlen)) { free(first); return -1; }\n",
+    "        if (nlen == 14u) {\n",
+    "            char lbuf[15];\n",
+    "            for (i = 0u; i < 14u; ++i) lbuf[i] = (char)tolower((unsigned char)ns[i]);\n",
+    "            lbuf[14] = '\\0';\n",
+    "            if (strcmp(lbuf, \"content-length\") == 0) {\n",
+    "                const char *v = colon + 1;\n",
     "                char nb[32]; size_t ni = 0u; uint64_t cv = 0u;\n",
-    "                while (isdigit((unsigned char)*v) && ni + 1u < sizeof(nb)) nb[ni++] = *v++;\n",
+    "                if (has_len) { free(first); return -1; }\n",
+    "                while (*v == ' ' || *v == '\\t') ++v;\n",
+    "                while (isdigit((unsigned char)*v)) {\n",
+    "                    if (ni + 1u >= sizeof(nb)) { free(first); return -1; }\n",
+    "                    nb[ni++] = *v++;\n",
+    "                }\n",
     "                nb[ni] = '\\0';\n",
-    "                if (!s0_parse_strict_u64(nb, &cv) || cv > S0_W_MAX_FRAME_BYTES) return -1;\n",
+    "                while (*v == ' ' || *v == '\\t' || *v == '\\r' || *v == '\\n') ++v;\n",
+    "                if (ni == 0u || (ni > 1u && nb[0] == '0') || *v != '\\0') { free(first); return -1; }\n",
+    "                if (!s0_parse_strict_u64(nb, &cv) || cv > S0_W_MAX_FRAME_BYTES) { free(first); return -1; }\n",
     "                content_len = (size_t)cv; has_len = 1;\n",
     "            }\n",
     "        }\n",
     "    }\n",
+    "    free(first);\n",
     "    if (!has_len) return -1;\n",
     "    body = (char *)malloc(content_len + 1u);\n",
     "    if (!body) return -1;\n",
@@ -453,6 +600,33 @@ pub(crate) const WORKER_C_SRC: &str = concat!(
     "    free(payload);\n",
     "}\n",
     "\n",
+    "static int s0_w_is_valid_cli_path(const char *p) {\n",
+    "    size_t len = 0u;\n",
+    "    if (!p || s0_path_has_bad_chars(p)) return 0;\n",
+    "    len = strlen(p);\n",
+    "    if (len == 0u || s0_w_is_ws(p[0]) || s0_w_is_ws(p[len - 1u]) || p[0] == '-') return 0;\n",
+    "    return 1;\n",
+    "}\n",
+    "\n",
+    "static int s0_w_has_symlink_ancestor(const char *path) {\n",
+    "    char prefix[S0_MAX_PATH];\n",
+    "    size_t len = 0u, i = 0u;\n",
+    "    if (!path || path[0] == '\\0') return 1;\n",
+    "    len = strlen(path);\n",
+    "    if (len >= S0_MAX_PATH) return 1;\n",
+    "    for (i = 0u; i < len; ++i) {\n",
+    "        if (path[i] == '/' || path[i] == '\\\\') {\n",
+    "            if (i == 0u) continue;\n",
+    "            if (i == 2u && isalpha((unsigned char)path[0]) && path[1] == ':') continue;\n",
+    "            if (i == 1u && path[0] == '.') continue;\n",
+    "            memcpy(prefix, path, i); prefix[i] = '\\0';\n",
+    "            if (s0_is_system_root_symlink(prefix)) continue;\n",
+    "            if (s0_is_symlink_path(prefix)) return 1;\n",
+    "        }\n",
+    "    }\n",
+    "    return 0;\n",
+    "}\n",
+    "\n",
     "static int s0_cmd_worker(int argc, char **argv) {\n",
     "    int stdio = 0, i = 0, rc = 0, ndjson = 0;\n",
     "    int seen_prof = 0, seen_depot = 0, seen_cache = 0, seen_to = 0;\n",
@@ -469,6 +643,7 @@ pub(crate) const WORKER_C_SRC: &str = concat!(
     "        else if (strcmp(a, \"--profile\") == 0) {\n",
     "            if (seen_prof || i + 1 >= argc) return 3;\n",
     "            seen_prof = 1; ++i;\n",
+    "            if (s0_path_has_bad_chars(argv[i])) return 3;\n",
     "            st.is_mcu = (strcmp(argv[i], \"rp2350\") == 0 || strcmp(argv[i], \"mcu\") == 0 || strcmp(argv[i], \"McuStaticVault\") == 0);\n",
     "            if (!st.is_mcu && strcmp(argv[i], \"host\") != 0) return 3;\n",
     "        } else if (strncmp(a, \"--profile=\", 10u) == 0) {\n",
@@ -477,19 +652,19 @@ pub(crate) const WORKER_C_SRC: &str = concat!(
     "            st.is_mcu = (strcmp(a + 10u, \"rp2350\") == 0 || strcmp(a + 10u, \"mcu\") == 0 || strcmp(a + 10u, \"McuStaticVault\") == 0);\n",
     "            if (!st.is_mcu && strcmp(a + 10u, \"host\") != 0) return 3;\n",
     "        } else if (strcmp(a, \"--depot\") == 0) {\n",
-    "            if (seen_depot || i + 1 >= argc) return 3;\n",
+    "            if (seen_depot || i + 1 >= argc || !s0_w_is_valid_cli_path(argv[i + 1])) return 3;\n",
     "            seen_depot = 1; st.depot_dir = argv[++i];\n",
     "        } else if (strncmp(a, \"--depot=\", 8u) == 0) {\n",
-    "            if (seen_depot) return 3;\n",
+    "            if (seen_depot || !s0_w_is_valid_cli_path(a + 8u)) return 3;\n",
     "            seen_depot = 1; st.depot_dir = a + 8u;\n",
     "        } else if (strcmp(a, \"--max-cache-bytes\") == 0) {\n",
-    "            if (seen_cache || i + 1 >= argc || !s0_parse_strict_u64(argv[++i], &val) || val > S0_W_MAX_CACHE_BYTES) return 3;\n",
+    "            if (seen_cache || i + 1 >= argc || s0_path_has_bad_chars(argv[i + 1]) || !s0_parse_strict_u64(argv[++i], &val) || val > S0_W_MAX_CACHE_BYTES) return 3;\n",
     "            seen_cache = 1; st.max_cache_bytes = (size_t)val;\n",
     "        } else if (strncmp(a, \"--max-cache-bytes=\", 18u) == 0) {\n",
     "            if (seen_cache || !s0_parse_strict_u64(a + 18u, &val) || val > S0_W_MAX_CACHE_BYTES) return 3;\n",
     "            seen_cache = 1; st.max_cache_bytes = (size_t)val;\n",
     "        } else if (strcmp(a, \"--timeout-ms\") == 0) {\n",
-    "            if (seen_to || i + 1 >= argc || !s0_parse_strict_u64(argv[++i], &val) || val > S0_W_MAX_TIMEOUT_MS) return 3;\n",
+    "            if (seen_to || i + 1 >= argc || s0_path_has_bad_chars(argv[i + 1]) || !s0_parse_strict_u64(argv[++i], &val) || val > S0_W_MAX_TIMEOUT_MS) return 3;\n",
     "            seen_to = 1; st.timeout_ms = val;\n",
     "        } else if (strncmp(a, \"--timeout-ms=\", 13u) == 0) {\n",
     "            if (seen_to || !s0_parse_strict_u64(a + 13u, &val) || val > S0_W_MAX_TIMEOUT_MS) return 3;\n",
@@ -497,6 +672,7 @@ pub(crate) const WORKER_C_SRC: &str = concat!(
     "        } else return 3;\n",
     "    }\n",
     "    if (!stdio) return 3;\n",
+    "    if (st.depot_dir && (s0_w_has_symlink_ancestor(st.depot_dir) || s0_is_symlink_path(st.depot_dir) || s0_is_regular_file(st.depot_dir))) return 3;\n",
     "#ifdef _WIN32\n",
     "    _setmode(_fileno(stdin), _O_BINARY);\n",
     "    _setmode(_fileno(stdout), _O_BINARY);\n",
@@ -568,6 +744,18 @@ pub(crate) fn smoke_test_native_worker(bin_path: &Path) -> Result<(), String> {
             bad.status.code()
         ));
     }
+    for bad_depot in ["-bad", " -bad"] {
+        let bad_d = Command::new(bin_path)
+            .args(["worker", "--stdio", "--depot", bad_depot])
+            .output()
+            .map_err(|e| format!("spawn native worker bad depot: {e}"))?;
+        if bad_d.status.code() != Some(3) {
+            return Err(format!(
+                "native worker --depot {bad_depot:?} exited {:?}, expected 3.",
+                bad_d.status.code()
+            ));
+        }
+    }
     let mut child = Command::new(bin_path)
         .args(["worker", "--stdio"])
         .stdin(Stdio::piped())
@@ -579,6 +767,10 @@ pub(crate) fn smoke_test_native_worker(bin_path: &Path) -> Result<(), String> {
     let stdout = child.stdout.take().ok_or("missing worker stdout")?;
     let mut reader = BufReader::new(stdout);
 
+    let long_key = "k".repeat(80);
+    let long_key_req = format!(
+        r#"{{"{long_key}":1,"id":9,"op":"overlay_update","params":{{"path":"virtual/lk.sn","version":1,"text":"pub fn lk(x: U64) -> U64 ! {{}} {{ x }}\n"}}}}"#
+    );
     let reqs = [
         (
             r#"{"id":1,"op":"overlay_update","params":{"path":"virtual/ping.sn","version":1,"text":"pub fn ping(x: U64) -> U64 ! {} {\n    x + 1\n}\n"}}"#,
@@ -612,6 +804,11 @@ pub(crate) fn smoke_test_native_worker(bin_path: &Path) -> Result<(), String> {
             r#"{"id":8,"op":"lsp_query","params":{"kind":"organize_imports","path":"virtual/ping.sn","line":0,"col":0,"version":1}}"#,
             "\"edit\":null",
         ),
+        (long_key_req.as_str(), "\"ok\":true"),
+        (
+            r#"{"id":10,"op":"overlay_update\u0000junk","params":{"path":"virtual/nul.sn","version":1,"text":"pub fn n() -> U64 ! {} { 0 }\n"}}"#,
+            "\"ok\":false",
+        ),
     ];
     for (req, needle) in reqs {
         write_cl_frame(&mut stdin, req)?;
@@ -628,6 +825,69 @@ pub(crate) fn smoke_test_native_worker(bin_path: &Path) -> Result<(), String> {
         .map_err(|e| format!("waiting on native worker: {e}"))?;
     if !status.success() {
         return Err(format!("native worker exited {status}, expected 0."));
+    }
+
+    // Verify NDJSON frames > 8 KiB succeed instead of failing the old header line cap.
+    let pad = "// padding line for large ndjson frame\n".repeat(250);
+    let big_text =
+        format!("{pad}pub fn big(x: U64) -> U64 ! {{}} {{ x + 1 }}\n").replace('\n', "\\n");
+    let big_req = format!(
+        r#"{{"id":11,"op":"overlay_update","params":{{"path":"virtual/big.sn","version":1,"text":"{big_text}"}}}}"#
+    );
+    let mut nd_child = Command::new(bin_path)
+        .args(["worker", "--stdio"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("spawn native worker ndjson probe: {e}"))?;
+    {
+        let mut nd_in = nd_child.stdin.take().ok_or("missing ndjson stdin")?;
+        writeln!(nd_in, "{big_req}").map_err(|e| format!("ndjson write failed: {e}"))?;
+        nd_in
+            .flush()
+            .map_err(|e| format!("ndjson flush failed: {e}"))?;
+    }
+    let nd_out = nd_child
+        .wait_with_output()
+        .map_err(|e| format!("wait native worker ndjson probe: {e}"))?;
+    let nd_resp = String::from_utf8_lossy(&nd_out.stdout);
+    if !nd_out.status.success() || !nd_resp.contains("\"ok\":true") {
+        return Err(format!(
+            "native worker large NDJSON probe failed ({:?}): {nd_resp}",
+            nd_out.status.code()
+        ));
+    }
+
+    for (label, payload) in [
+        (
+            "duplicate Content-Length",
+            "Content-Length: 10\r\nContent-Length: 10\r\n\r\n{}",
+        ),
+        (
+            "trailing Content-Length garbage",
+            "Content-Length: 10junk\r\n\r\n{}",
+        ),
+    ] {
+        let mut hc = Command::new(bin_path)
+            .args(["worker", "--stdio"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("spawn native worker {label}: {e}"))?;
+        if let Some(mut hi) = hc.stdin.take() {
+            let _ = hi.write_all(payload.as_bytes());
+        }
+        let hs = hc
+            .wait()
+            .map_err(|e| format!("wait native worker {label}: {e}"))?;
+        if hs.code() != Some(3) {
+            return Err(format!(
+                "native worker {label} exited {:?}, expected 3.",
+                hs.code()
+            ));
+        }
     }
     Ok(())
 }
@@ -646,6 +906,9 @@ mod tests {
             "EFF_LEAK",
             "stale_version",
             "s0_w_evict_lru",
+            "s0_w_read_line_dyn",
+            "s0_w_is_valid_cli_path",
+            "s0_w_has_symlink_ancestor",
         ] {
             assert!(WORKER_C_SRC.contains(needle), "missing '{needle}'");
         }
