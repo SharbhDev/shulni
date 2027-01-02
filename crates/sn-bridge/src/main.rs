@@ -130,21 +130,26 @@ fn set_out_dir_arg(out_dir: &mut Option<PathBuf>, val: &str) -> Result<(), Strin
     {
         return Err("--out-dir requires a valid non-empty directory path.".to_owned());
     }
+    if val.contains('/') && val.contains('\\') {
+        return Err("--out-dir must not mix '/' and '\\' path separators.".to_owned());
+    }
     let path = PathBuf::from(val);
     for comp in path.components() {
-        if let std::path::Component::Normal(os) = comp
-            && let Some(seg) = os.to_str()
-            && seg.split(['/', '\\']).any(|sub| {
+        if let std::path::Component::Normal(os) = comp {
+            let Some(seg) = os.to_str() else {
+                return Err("--out-dir contains a non-UTF-8 path segment.".to_owned());
+            };
+            if seg.split(['/', '\\']).any(|sub| {
                 sub.contains(':')
                     || sub.ends_with('.')
                     || sub.ends_with(' ')
                     || is_windows_reserved_device_name(sub)
-            })
-        {
-            return Err(
-                "--out-dir contains an unsafe Windows device name, ADS colon, or trailing dot/space."
-                    .to_owned(),
-            );
+            }) {
+                return Err(
+                    "--out-dir contains an unsafe Windows device name, ADS colon, or trailing dot/space."
+                        .to_owned(),
+                );
+            }
         }
     }
     *out_dir = Some(path);
@@ -511,6 +516,7 @@ mod tests {
             r"dir\out.\leaf",
             r"dir\sub \leaf",
             r"dir\out:ads",
+            r"dir/sub\out",
         ] {
             assert!(
                 parse_cli_args(&args(&["emit", "--out-dir", bad])).is_err(),

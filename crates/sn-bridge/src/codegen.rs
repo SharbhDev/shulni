@@ -116,6 +116,7 @@ const fn unix_o_nonblock() -> i32 {
 }
 
 const MAX_SEAM_NAME_BYTES: usize = 128;
+const MAX_SEAM_SCRUB_SCAN_BYTES: usize = 4_096;
 
 fn validate_seam_filename(name: &str) -> Result<(), String> {
     if name.is_empty()
@@ -128,11 +129,23 @@ fn validate_seam_filename(name: &str) -> Result<(), String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
     {
-        let mut end = name.len().min(MAX_SEAM_NAME_BYTES);
-        while end > 0 && !name.is_char_boundary(end) {
-            end -= 1;
+        let mut scan_end = name.len().min(MAX_SEAM_SCRUB_SCAN_BYTES);
+        while scan_end > 0 && !name.is_char_boundary(scan_end) {
+            scan_end -= 1;
         }
-        let safe_preview = crate::pqc_mtu::scrub_telemetry_record(&name[..end]);
+        let scrubbed =
+            crate::pqc_mtu::scrub_telemetry_record(&name[..scan_end]).replace(['\n', '\t'], " ");
+        let safe_preview = if scrubbed.len() <= MAX_SEAM_NAME_BYTES && name.len() <= scan_end {
+            scrubbed
+        } else {
+            let mut end = scrubbed.len().min(MAX_SEAM_NAME_BYTES);
+            while end > 0 && !scrubbed.is_char_boundary(end) {
+                end -= 1;
+            }
+            let mut out = scrubbed[..end].to_owned();
+            out.push_str("...");
+            out
+        };
         return Err(format!("Unsafe seam_name rejected: '{safe_preview}'."));
     }
     Ok(())
@@ -141,7 +154,16 @@ fn validate_seam_filename(name: &str) -> Result<(), String> {
 fn is_system_root_symlink(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
-        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+        let expected = match path.as_os_str().to_str() {
+            Some("/tmp") => "private/tmp",
+            Some("/var") => "private/var",
+            Some("/etc") => "private/etc",
+            _ => return false,
+        };
+        matches!(
+            fs::read_link(path).ok().and_then(|t| t.to_str().map(str::to_owned)),
+            Some(target) if target == expected || target == format!("/{expected}")
+        )
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -165,13 +187,24 @@ fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
 }
 
 fn reject_symlink_dir(dir: &Path) -> Result<(), String> {
-    let meta = fs::symlink_metadata(dir)
-        .map_err(|e| format!("Failed inspecting '{}': {e}", dir.display()))?;
-    if is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
-        return Err(format!(
-            "Refusing to use symlink or non-directory '{}'.",
-            dir.display()
-        ));
+    if is_system_root_symlink(dir) {
+        let meta =
+            fs::metadata(dir).map_err(|e| format!("Failed inspecting '{}': {e}", dir.display()))?;
+        if !meta.file_type().is_dir() {
+            return Err(format!(
+                "Refusing to use symlink or non-directory '{}'.",
+                dir.display()
+            ));
+        }
+    } else {
+        let meta = fs::symlink_metadata(dir)
+            .map_err(|e| format!("Failed inspecting '{}': {e}", dir.display()))?;
+        if is_symlink_or_reparse(&meta) || !meta.file_type().is_dir() {
+            return Err(format!(
+                "Refusing to use symlink or non-directory '{}'.",
+                dir.display()
+            ));
+        }
     }
     for ancestor in dir.ancestors().skip(1) {
         if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
@@ -881,6 +914,28 @@ mod tests {
         assert!(!err.contains("secret123"));
         assert!(!err.contains('\x1b'));
         assert!(err.contains(crate::pqc_mtu::TELEMETRY_REDACTED_TAG));
+
+        let boundary = format!(
+            "{}Bearer tok_boundary_secret",
+            "a".repeat(MAX_SEAM_NAME_BYTES - 3)
+        );
+        let boundary_err = validate_seam_filename(&boundary)
+            .err()
+            .ok_or_else(|| "expected boundary seam_name error".to_owned())?;
+        assert!(!boundary_err.contains("tok_boundary_secret"));
+        assert!(!boundary_err.contains("'Bea"));
+        assert!(
+            boundary_err.len() < 220,
+            "unbounded: {}",
+            boundary_err.len()
+        );
+
+        let line_err = validate_seam_filename("bad/\nBearer tok_line_secret")
+            .err()
+            .ok_or_else(|| "expected newline seam_name error".to_owned())?;
+        assert!(!line_err.contains('\n'));
+        assert!(!line_err.contains("tok_line_secret"));
+        assert!(line_err.contains(crate::pqc_mtu::TELEMETRY_REDACTED_TAG));
         Ok(())
     }
 }
