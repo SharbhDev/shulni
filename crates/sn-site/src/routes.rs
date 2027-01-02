@@ -3841,155 +3841,7 @@ fn render_learn_hub(
             resolver.href("/waves/invariants/"),
         )
     };
-    let flagship_cards = format!(
-        "<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">3D LAB &middot; RUNNER</div><h3>FOUNDRY RAIL</h3><p class=\"muted\">3-lane WebGL2 PBR endless runner with thermal updrafts, swinging crane ladles, and 12-bone rig.</p></div><span class=\"card-foot\">Open FOUNDRY RAIL {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">3D LAB &middot; MATCH-3 (8x8)</div><h3>ALLOY CRUCIBLE</h3><p class=\"muted\">Refractive 8x8 WebGL2 PBR match-3 with brass conveyor row, falling alloy ingots, and special combo chains.</p></div><span class=\"card-foot\">Open ALLOY CRUCIBLE {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">3D LAB &middot; BRICK-BREAKER (3D)</div><h3>FORGE ANVIL</h3><p class=\"muted\">3D physics WebGL2 PBR brick-breaker with molten slag armor, twin laser bolts, and refractive alloy crystals.</p></div><span class=\"card-foot\">Open FORGE ANVIL {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH TD TRIAD &middot; TOWER DEFENSE (3D)</div><h3>ALLOY CITADEL</h3><p class=\"muted\">3D Tactical Tower Defense with heated slag moat burn DPS, Relay beacons, and 8 enemy waves.</p></div><span class=\"card-foot\">Open ALLOY CITADEL {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH PINBALL TRIAD &middot; PINBALL (3D)</div><h3>FORGE PISTON</h3><p class=\"muted\">3D Tactical Pinball with Magma Boost 6s overdrive (+45% bumper score), drop targets, and neon slingshots.</p></div><span class=\"card-foot\">Open FORGE PISTON {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH DRIFT TRIAD &middot; DRIFT RACER (3D)</div><h3>FORGE TURBO</h3><p class=\"muted\">3D isometric drift racer with Thermal Nitro afterburner (+28% top speed) and ghost pace craft.</p></div><span class=\"card-foot\">Open FORGE TURBO {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH STAR TRIAD &middot; RAIL-SHOOTER (3D)</div><h3>FORGE NOVA</h3><p class=\"muted\">3D space rail-shooter with Plasma Slag piercing bolts, asteroids, and Dreadnought cores.</p></div><span class=\"card-foot\">Open FORGE NOVA {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH GOLF TRIAD &middot; MINI-GOLF (3D)</div><h3>FORGE PUTT</h3><p class=\"muted\">3D isometric mini-golf with MagmaBumper rebound hazards and 3 multi-stage holes.</p></div><span class=\"card-foot\">Open FORGE PUTT {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH CUE TRIAD &middot; BILLIARDS (3D)</div><h3>FORGE CUE</h3><p class=\"muted\">3D isometric billiards with PowerBreak high-energy breaks and 3 multi-stage racks.</p></div><span class=\"card-foot\">Open FORGE CUE {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH BOWL QUARTET &middot; BOWLING (3D)</div><h3>FORGE BOWL</h3><p class=\"muted\">3D ten-pin bowling with Heavy Strike momentum physics and domino pin scatter.</p></div><span class=\"card-foot\">Open FORGE BOWL {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH HOCKEY QUARTET &middot; AIR HOCKEY (3D)</div><h3>FORGE RINK</h3><p class=\"muted\">3D air hockey with Molten Slapshot bursts and first-to-7 arena matches.</p></div><span class=\"card-foot\">Open FORGE RINK {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH STACKER QUARTET &middot; STACKER (3D)</div><h3>FORGE STACK</h3><p class=\"muted\">3D tetromino stacker with Molten Row bonus clears and melt row purge.</p></div><span class=\"card-foot\">Open FORGE STACK {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH MAZE QUARTET &middot; NEON MAZE (3D)</div><h3>FORGE MAZE</h3><p class=\"muted\">3D neon corridor maze with Power Cores, 4 AI Sentinels, and Molten Trail.</p></div><span class=\"card-foot\">Open FORGE MAZE {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH CYCLES QUARTET &middot; LIGHT-CYCLES (3D)</div><h3>FORGE CYCLE</h3><p class=\"muted\">3D neon light-cycles arena with solid light-ribbons, 3 AI rivals, and Slag Burn.</p></div><span class=\"card-foot\">Open FORGE CYCLE {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH SKY-RUN QUARTET &middot; MARBLE SKY-RUN (3D)</div><h3>FORGE ROLL</h3><p class=\"muted\">3D neon marble sky-run with moving bridges, bumpers, data-gems, and Slag Anchor.</p></div><span class=\"card-foot\">Open FORGE ROLL {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH LANE-HOPPER QUARTET &middot; LANE-HOPPER (3D)</div><h3>FORGE CROSS</h3><p class=\"muted\">3D neon lane-hopper with hover-traffic, plasma river rafts, and Slag Bridge.</p></div><span class=\"card-foot\">Open FORGE CROSS {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH TANK QUARTET &middot; TANK ARENA (3D)</div><h3>FORGE TANK</h3><p class=\"muted\">3D neon tank arena with ricochet shells, cover monoliths, and Slag Mortar.</p></div><span class=\"card-foot\">Open FORGE TANK {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH ISO-PYRAMID QUARTET &middot; ISO-PYRAMID (3D)</div><h3>FORGE HOP</h3><p class=\"muted\">3D neon iso-pyramid with Warp Discs, chasing orbs, and Slag Stamp.</p></div><span class=\"card-foot\">Open FORGE HOP {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH INVADERS QUARTET &middot; FORMATION INVADERS (3D)</div><h3>FORGE INVADE</h3><p class=\"muted\">3D neon formation invaders with diving raiders, bunkers, and Slag Barrage.</p></div><span class=\"card-foot\">Open FORGE INVADE {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH BOMBER QUARTET &middot; GRID BOMBER (3D)</div><h3>FORGE BOMBER</h3><p class=\"muted\">3D neon grid bomber with chain blasts, hover-drones, and Slag Chain.</p></div><span class=\"card-foot\">Open FORGE BOMBER {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH METEOR QUARTET &middot; VECTOR METEOR FIELD (3D)</div><h3>FORGE METEOR</h3><p class=\"muted\">3D toroidal meteor field with 3-tier splits, saucers, and Slag Nova.</p></div><span class=\"card-foot\">Open FORGE METEOR {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH SKY SHIELD QUARTET &middot; SKY SHIELD (3D)</div><h3>FORGE MISSILE</h3><p class=\"muted\">3D missile defense with 6 geodesic cities, MIRV splitters, and Slag Flak.</p></div><span class=\"card-foot\">Open FORGE MISSILE {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH LUNAR LANDER QUARTET &middot; LUNAR LANDER (3D)</div><h3>FORGE LANDER</h3><p class=\"muted\">3D lunar descent with crosswind, finite fuel, 3 landing pads, and Slag Burn.</p></div><span class=\"card-foot\">Open FORGE LANDER {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH FUNGAL VIPER QUARTET &middot; FUNGAL VIPER (3D)</div><h3>FORGE VIPER</h3><p class=\"muted\">3D centipede shooter with splitting viper chains, fungal crystals, spider bonus, and Slag Pierce.</p></div><span class=\"card-foot\">Open FORGE VIPER {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH WEB VORTEX QUARTET &middot; WEB VORTEX (3D)</div><h3>FORGE VORTEX</h3><p class=\"muted\">3D geometric tube shooter with 12-lane web tunnels, Flippers, Tankers, Pulsars, and Slag Beam.</p></div><span class=\"card-foot\">Open FORGE VORTEX {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH SUBTERRANEAN DIG QUARTET &middot; SUBTERRANEAN DIG (3D)</div><h3>FORGE DIG</h3><p class=\"muted\">3D subterranean tunneler with mineral strata, harpoon inflation, falling boulders, and Slag Drill.</p></div><span class=\"card-foot\">Open FORGE DIG {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH HORIZON DEFENDER QUARTET &middot; HORIZON DEFENDER (3D)</div><h3>FORGE DEFEND</h3><p class=\"muted\">3D wrap-around planet defender with colonist rescue, Landers, Mutants, minimap radar, and Slag Beam.</p></div><span class=\"card-foot\">Open FORGE DEFEND {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH SKY JOUST QUARTET &middot; SKY JOUST (3D)</div><h3>FORGE JOUST</h3><p class=\"muted\">3D aerial lance dueler with suspended neon platforms, hatching eggs, rival knights, and Slag Thermal.</p></div><span class=\"card-foot\">Open FORGE JOUST {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH GIRDER CLIMB QUARTET &middot; GIRDER CLIMB (3D)</div><h3>FORGE CLIMB</h3><p class=\"muted\">3D neon girder climber with sloped decks, plasma ladders, rolling energy barrels, Neon Hammer, and Slag Shield.</p></div><span class=\"card-foot\">Open FORGE CLIMB {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH ARENA BLITZ QUARTET &middot; ARENA BLITZ (3D)</div><h3>FORGE BLITZ</h3><p class=\"muted\">3D neon arena survivor with Grunt drones, knockback Hulks, Electrode pylons, ally rescue chains, and Slag Sweep.</p></div><span class=\"card-foot\">Open FORGE BLITZ {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH TERRITORY SLICE QUARTET &middot; TERRITORY SLICE (3D)</div><h3>FORGE SLICE</h3><p class=\"muted\">3D neon territory slicer with perimeter Sparx drones, roaming Qix core, flood-fill claims, and Slag Shield.</p></div><span class=\"card-foot\">Open FORGE SLICE {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH ORB BURST QUARTET &middot; ORB BURST (3D)</div><h3>FORGE BURST</h3><p class=\"muted\">3D neon odd-r hex orb cannon with bank-shot aim guide, BFS cluster clear, ceiling anchor drops, and Slag Bomb.</p></div><span class=\"card-foot\">Open FORGE BURST {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH GEM DASH QUARTET &middot; GEM DASH (3D)</div><h3>FORGE DASH</h3><p class=\"muted\">3D neon subterranean cavern digger with falling boulders, diagonal roll physics, firefly patrols, and Slag Blast.</p></div><span class=\"card-foot\">Open FORGE DASH {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH ICE SLIDE QUARTET &middot; ICE SLIDE (3D)</div><h3>FORGE SLIDE</h3><p class=\"muted\">3D neon ice-block slider arena with kickable sliding blocks, drone crush chains, diamond triad bonus, and Slag Melt.</p></div><span class=\"card-foot\">Open FORGE SLIDE {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH VIAL PURGE QUARTET &middot; VIAL PURGE (3D)</div><h3>FORGE VIAL</h3><p class=\"muted\">3D neon capsule-and-virus purge chamber with 4-cell run clears, floating-pill gravity cascades, and Slag Sterilize.</p></div><span class=\"card-foot\">Open FORGE VIAL {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH CANYON RAID QUARTET &middot; CANYON RAID (3D)</div><h3>FORGE RAID</h3><p class=\"muted\">3D vertical-scrolling canyon jet raid with banking channels, fuel depots, bridge runs, and Slag Napalm.</p></div><span class=\"card-foot\">Open FORGE RAID {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH LODE RUN QUARTET &middot; LODE RUN (3D)</div><h3>FORGE LODE</h3><p class=\"muted\">3D neon dig-and-escape vault platformer with brick pits, patrolling sentries, gold exits, and Slag Cavity.</p></div><span class=\"card-foot\">Open FORGE LODE {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH LUNAR PATROL QUARTET &middot; LUNAR PATROL (3D)</div><h3>FORGE ROVER</h3><p class=\"muted\">3D side-scrolling lunar patrol buggy with crater jumps, boulders, saucers, twin cannons, and Slag Turbo.</p></div><span class=\"card-foot\">Open FORGE ROVER {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH CHOPLIFTER QUARTET &middot; CHOPLIFTER (3D)</div><h3>FORGE HELI</h3><p class=\"muted\">3D side-view rescue helicopter with bunker cracking, hostage airlift, AA tanks, drones, and Slag Rotor.</p></div><span class=\"card-foot\">Open FORGE HELI {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH ELEVATOR ACTION QUARTET &middot; ELEVATOR ACTION (3D)</div><h3>FORGE LIFT</h3><p class=\"muted\">3D multi-floor skyscraper spy heist with elevator shafts, red intel doors, guards, and Slag Drop.</p></div><span class=\"card-foot\">Open FORGE LIFT {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH ABYSS RESCUE QUARTET &middot; ABYSS RESCUE (3D)</div><h3>FORGE DIVE</h3><p class=\"muted\">3D deep-sea submarine rescue with oxygen gauge, divers, sharks, rival subs, torpedoes, and Slag Torpedo.</p></div><span class=\"card-foot\">Open FORGE DIVE {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH STAR CASTLE QUARTET &middot; STAR CASTLE (3D)</div><h3>FORGE DOME</h3><p class=\"muted\">3D orbital ring siege with 3 concentric counter-rotating shields, central plasma core, homing mines, and Slag Nova.</p></div><span class=\"card-foot\">Open FORGE DOME {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH NEON FORTRESS QUARTET &middot; NEON FORTRESS (3D)</div><h3>FORGE FORT</h3><p class=\"muted\">3D isometric fortress trench assault with altitude shadow, barrier gates, fuel silos, turrets, and Slag Salvo.</p></div><span class=\"card-foot\">Open FORGE FORT {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH NEON DISC QUARTET &middot; NEON DISC (3D)</div><h3>FORGE DISC</h3><p class=\"muted\">3D dual-court light-disc duel with bank-shot ricochets, shatterable barrier shields, parry deflects, and Slag Split.</p></div><span class=\"card-foot\">Open FORGE DISC {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH NEON CHEF QUARTET &middot; NEON CHEF (3D)</div><h3>FORGE CHEF</h3><p class=\"muted\">3D multi-floor girder kitchen slab-cascade platformer with ladders, pepper cloud stuns, chasing drones, and Slag Drop.</p></div><span class=\"card-foot\">Open FORGE CHEF {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH NEON SERVE QUARTET &middot; NEON SERVE (3D)</div><h3>FORGE SERVE</h3><p class=\"muted\">3D parallel-counter synth-bar arcade with advancing patrons, sliding energy mugs, returning empty catches, and Slag Pour.</p></div><span class=\"card-foot\">Open FORGE SERVE {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH NEON RALLY QUARTET &middot; NEON RALLY (3D)</div><h3>FORGE RALLY</h3><p class=\"muted\">3D maze-chase flag-rally arcade with fuel budgets, smoke screens, pursuing chasers, and Slag Turbo.</p></div><span class=\"card-foot\">Open FORGE RALLY {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH NEON PIPE QUARTET &middot; NEON PIPE (3D)</div><h3>FORGE PIPE</h3><p class=\"muted\">3D conduit routing grid with plasma fluid flow, cross-pipe bonuses, preview queue, and Slag Cross.</p></div><span class=\"card-foot\">Open FORGE PIPE {}</span></a>\n\
-<a class=\"card-link\" href=\"{}\"><div><div class=\"eyebrow\">TANTRH NEON SWEEP QUARTET &middot; NEON SWEEP (3D)</div><h3>FORGE SWEEP</h3><p class=\"muted\">3D hazard-grid minesweeper defusal arcade with flood reveal, flag chords, and Slag Scan.</p></div><span class=\"card-foot\">Open FORGE SWEEP {}</span></a>\n",
-        resolver.href("/learn/forge/"),
-        icon("arrow-right"),
-        resolver.href("/learn/crucible/"),
-        icon("arrow-right"),
-        resolver.href("/learn/anvil/"),
-        icon("arrow-right"),
-        resolver.href("/learn/citadel/"),
-        icon("arrow-right"),
-        resolver.href("/learn/piston/"),
-        icon("arrow-right"),
-        resolver.href("/learn/turbo/"),
-        icon("arrow-right"),
-        resolver.href("/learn/starforge/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagputt/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagcue/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagbowl/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slaghockey/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagstack/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagmaze/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagcycle/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagroll/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagcross/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagtank/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slaghop/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slaginvade/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagbomber/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagmeteor/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagmissile/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slaglander/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagviper/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagvortex/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagdig/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagdefend/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagjoust/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagclimb/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagblitz/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagslice/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagburst/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagdash/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagslide/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagvial/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagraid/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slaglode/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagrover/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagheli/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slaglift/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagdive/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagdome/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagfort/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagdisc/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagchef/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagserve/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagrally/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagpipe/"),
-        icon("arrow-right"),
-        resolver.href("/learn/slagsweep/"),
-        icon("arrow-right"),
-    );
+    let track_hub = crate::narratives::render_flagship_track_hub(&|p| resolver.href(p));
     let mut s = format!(
         "<p class=\"breadcrumb\"><a href=\"{}\">Home</a> / Learn</p>\n\
 <div class=\"eyebrow\">{} {count} SHULNI INTERACTIVE LABS &middot; {total_rounds} ROUNDS</div>\n\
@@ -4006,7 +3858,7 @@ fn render_learn_hub(
 <p class=\"muted\">Guides: <a href=\"{}\">Onboarding Katas</a> &middot; <a href=\"{}\">Cookbook: Check</a> &middot; <a href=\"{}\">C11</a> &middot; <a href=\"{}\">Verify</a> &middot; <a href=\"{}\">WASM</a> &middot; <a href=\"{}\">First PR</a> &middot; <a href=\"{}\">Troubleshooting</a> &middot; Role guides: <a href=\"{}\">Intern</a> &middot; <a href=\"{}\">Developer</a> &middot; <a href=\"{}\">Architect</a> &middot; <a href=\"{}\">Manager</a></p>\n\
 </section>\n\
 <div class=\"grid grid-2\">\n\
-{studio_card}{flagship_cards}",
+{studio_card}",
         resolver.href("/"),
         icon("compass"),
         resolver.href("/learn/quickstart/"),
@@ -4093,6 +3945,7 @@ fn render_learn_hub(
     let slagsweep_href = resolver.href("/learn/slagsweep/");
     s.push_str(&format!(
         "</div>\n\
+{track_hub}\
 <section class=\"wave-f-proofs\" aria-label=\"Compiler Proof Receipts\">\n\
 <div class=\"section-head\"><div><div class=\"eyebrow\">0 B JS &middot; COMMIT-VERIFIED PROOFS</div><h2>Stage 2 Self-Host, WASM, and LSP Proof Receipts</h2></div></div>\n\
 <div class=\"grid grid-2\">\n\
