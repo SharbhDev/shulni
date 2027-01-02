@@ -642,8 +642,29 @@ fn check_relative_links(
             ));
             continue;
         };
-        if !normalized.exists() {
-            errors.push(format!("{rel}:{line_no}: broken relative link '{target}'."));
+        if let Some(parent) = normalized.parent().filter(|p| !p.as_os_str().is_empty())
+            && reject_symlink_ancestors(parent).is_err()
+        {
+            errors.push(format!(
+                "{rel}:{line_no}: relative link '{target}' traverses a symlink."
+            ));
+            continue;
+        }
+        match fs::symlink_metadata(&normalized) {
+            Ok(meta) if crate::is_symlink_or_reparse(&meta) => {
+                errors.push(format!(
+                    "{rel}:{line_no}: relative link '{target}' points to a symlink."
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                errors.push(format!("{rel}:{line_no}: broken relative link '{target}'."));
+            }
+            Err(e) => {
+                errors.push(format!(
+                    "{rel}:{line_no}: cannot inspect relative link '{target}': {e}"
+                ));
+            }
         }
     }
 }
@@ -2319,6 +2340,47 @@ trinity:
         assert!(
             sh_errs.iter().any(|e| e.contains("scripts/")),
             "expected symlinked scripts/ error, got {sh_errs:?}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relative_link_rejects_symlink_target_and_ancestor() {
+        use std::os::unix::fs::symlink;
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "sn-xtask-link-sym-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(fs::create_dir_all(dir.join("design")).is_ok());
+        assert!(fs::create_dir_all(dir.join("real_dir")).is_ok());
+        assert!(fs::write(dir.join("real_dir/file.md"), "# Real\n").is_ok());
+        assert!(fs::write(dir.join("target.md"), "# Target\n").is_ok());
+        assert!(symlink(dir.join("target.md"), dir.join("design/link.md")).is_ok());
+        assert!(symlink(dir.join("real_dir"), dir.join("design/sym_dir")).is_ok());
+        let doc_path = dir.join("design/spec.md");
+        assert!(fs::write(&doc_path, "# Spec\n").is_ok());
+
+        let mut errs = Vec::new();
+        check_relative_links(
+            &dir,
+            &doc_path,
+            "design/spec.md",
+            1,
+            "See [direct](link.md) and [nested](sym_dir/file.md).",
+            &mut errs,
+        );
+        assert!(
+            errs.iter().any(|e| e.contains("points to a symlink")),
+            "expected direct symlink error, got {errs:?}"
+        );
+        assert!(
+            errs.iter().any(|e| e.contains("traverses a symlink")),
+            "expected symlink ancestor error, got {errs:?}"
         );
 
         let _ = fs::remove_dir_all(&dir);
