@@ -208,6 +208,9 @@ pub fn verify_shader_pack(bytes: &[u8]) -> Result<VerifiedShaderPack, ShaderErro
     let pack_blake3: [u8; DIGEST_LEN] = trailer_slice
         .try_into()
         .map_err(|_| verify_parse_err(LABEL, "invalid pack_blake3 length"))?;
+    if pack_blake3.iter().all(|&b| b == 0) {
+        return Err(verify_parse_err(LABEL, "pack_blake3 must not be all-zero"));
+    }
 
     if blake3::hash(body) != blake3::Hash::from_bytes(pack_blake3) {
         return Err(verify_parse_err(LABEL, "pack_blake3 checksum mismatch"));
@@ -218,6 +221,12 @@ pub fn verify_shader_pack(bytes: &[u8]) -> Result<VerifiedShaderPack, ShaderErro
 
     let compiler_ver = cursor.read_string(MAX_COMPILER_VER_BYTES, "compiler_ver")?;
     let source_blake3 = cursor.read_array::<DIGEST_LEN>("source_blake3")?;
+    if source_blake3.iter().all(|&b| b == 0) {
+        return Err(verify_parse_err(
+            LABEL,
+            "source_blake3 must not be all-zero",
+        ));
+    }
     let cost_receipt = read_cost_receipt(&mut cursor, profile_tier)?;
     let uniforms = read_uniforms(&mut cursor, &cost_receipt)?;
     let targets = read_targets(&mut cursor)?;

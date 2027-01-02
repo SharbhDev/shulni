@@ -601,6 +601,107 @@ fn reject_empty_payload_and_invalid_spirv_header() {
         .err()
         .unwrap_or_else(|| panic!("expected E_FX_PARSE for unaligned SPIR-V payload"));
     assert_eq!(err.diagnostic.code, DiagnosticCode::Parse);
+
+    // Accepted SPIR-V header boundaries (version 1.0 and max ID bound 65_536).
+    let valid_spv = [
+        0x03, 0x02, 0x23, 0x07, 0x00, 0x03, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+    let mut boundary_spv = valid_spv;
+    boundary_spv[4..8].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+    boundary_spv[12..16].copy_from_slice(&65_536u32.to_le_bytes());
+    let boundary_pack = rewrite_target_payload(&base, 3, &boundary_spv);
+    assert!(verify_shader_pack(&boundary_pack).is_ok());
+
+    // Valid-magic truncated (<20B) SPIR-V payload must fail E_FX_PARSE.
+    let truncated_spv_pack = rewrite_target_payload(&base, 3, &valid_spv[..16]);
+    let err = verify_shader_pack(&truncated_spv_pack)
+        .err()
+        .unwrap_or_else(|| panic!("expected E_FX_PARSE for truncated SPIR-V header"));
+    assert_eq!(err.diagnostic.code, DiagnosticCode::Parse);
+
+    // Unsupported SPIR-V version words (including reserved low byte) must fail E_FX_PARSE.
+    for bad_ver in [
+        0u32,
+        0x0001_0001u32,
+        0x0002_0000u32,
+        0x0001_0301u32,
+        0x0101_0300u32,
+        0x0001_0400u32,
+    ] {
+        let mut spv = valid_spv;
+        spv[4..8].copy_from_slice(&bad_ver.to_le_bytes());
+        let p = rewrite_target_payload(&base, 3, &spv);
+        let err = verify_shader_pack(&p)
+            .err()
+            .unwrap_or_else(|| panic!("expected E_FX_PARSE for SPIR-V version {bad_ver:#x}"));
+        assert_eq!(err.diagnostic.code, DiagnosticCode::Parse);
+    }
+
+    // Invalid SPIR-V ID bound (0 and >65_536) and non-zero schema word must fail E_FX_PARSE.
+    for bad_bound in [0u32, 65_537u32] {
+        let mut spv = valid_spv;
+        spv[12..16].copy_from_slice(&bad_bound.to_le_bytes());
+        let p = rewrite_target_payload(&base, 3, &spv);
+        let err = verify_shader_pack(&p)
+            .err()
+            .unwrap_or_else(|| panic!("expected E_FX_PARSE for SPIR-V bound {bad_bound}"));
+        assert_eq!(err.diagnostic.code, DiagnosticCode::Parse);
+    }
+    let mut bad_schema = valid_spv;
+    bad_schema[16..20].copy_from_slice(&1u32.to_le_bytes());
+    let bad_schema_pack = rewrite_target_payload(&base, 3, &bad_schema);
+    let err = verify_shader_pack(&bad_schema_pack)
+        .err()
+        .unwrap_or_else(|| panic!("expected E_FX_PARSE for non-zero SPIR-V schema word"));
+    assert_eq!(err.diagnostic.code, DiagnosticCode::Parse);
+
+    // All-zero source_blake3, pack_blake3, and payload_blake3 must fail E_FX_PARSE with explicit message.
+    let mut zero_src = base.clone();
+    let src_off = compiler_ver_end(&zero_src);
+    zero_src[src_off..src_off + 32].fill(0);
+    resign_pack(&mut zero_src);
+    let err = verify_shader_pack(&zero_src)
+        .err()
+        .unwrap_or_else(|| panic!("expected E_FX_PARSE for all-zero source_blake3"));
+    assert_eq!(err.diagnostic.code, DiagnosticCode::Parse);
+    assert!(
+        err.diagnostic.message.contains("all-zero"),
+        "expected all-zero message, got: {}",
+        err.diagnostic.message
+    );
+
+    let mut zero_pack = base.clone();
+    let trailer_off = zero_pack.len() - 32;
+    zero_pack[trailer_off..].fill(0);
+    let err = verify_shader_pack(&zero_pack)
+        .err()
+        .unwrap_or_else(|| panic!("expected E_FX_PARSE for all-zero pack_blake3"));
+    assert_eq!(err.diagnostic.code, DiagnosticCode::Parse);
+    assert!(
+        err.diagnostic.message.contains("all-zero"),
+        "expected all-zero message, got: {}",
+        err.diagnostic.message
+    );
+
+    let mut zero_payload_digest = base;
+    let t_off = first_target_offset(&zero_payload_digest);
+    let model_len = u16::from_le_bytes([
+        zero_payload_digest[t_off + 1],
+        zero_payload_digest[t_off + 2],
+    ]) as usize;
+    let digest_off = t_off + 1 + 2 + model_len;
+    zero_payload_digest[digest_off..digest_off + 32].fill(0);
+    resign_pack(&mut zero_payload_digest);
+    let err = verify_shader_pack(&zero_payload_digest)
+        .err()
+        .unwrap_or_else(|| panic!("expected E_FX_PARSE for all-zero payload_blake3"));
+    assert_eq!(err.diagnostic.code, DiagnosticCode::Parse);
+    assert!(
+        err.diagnostic.message.contains("all-zero"),
+        "expected all-zero message, got: {}",
+        err.diagnostic.message
+    );
 }
 
 #[test]

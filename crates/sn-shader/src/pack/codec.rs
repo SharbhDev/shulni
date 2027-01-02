@@ -159,6 +159,64 @@ pub(crate) fn read_uniforms(
     Ok(uniforms)
 }
 
+fn validate_spirv_header(file: &str, payload: &[u8]) -> Result<(), ShaderError> {
+    const SPIRV_MAGIC_LE: [u8; 4] = [0x03, 0x02, 0x23, 0x07];
+    const MIN_SPIRV_BYTES: usize = 20;
+    const SPIRV_VER_MIN: u32 = 0x0001_0000;
+    const SPIRV_VER_MAX: u32 = 0x0001_0300;
+    const SPIRV_VER_RESERVED_MASK: u32 = 0xFF00_00FF;
+    const MAX_SPIRV_ID_BOUND: u32 = 65_536;
+
+    if payload.len() < MIN_SPIRV_BYTES
+        || !payload.len().is_multiple_of(4)
+        || !payload.starts_with(&SPIRV_MAGIC_LE)
+    {
+        return Err(verify_parse_err(
+            file,
+            "spirv payload has invalid header or alignment",
+        ));
+    }
+    let version = u32::from_le_bytes(
+        payload
+            .get(4..8)
+            .and_then(|s| s.try_into().ok())
+            .ok_or_else(|| verify_parse_err(file, "truncated spirv version word"))?,
+    );
+    if (version & SPIRV_VER_RESERVED_MASK) != 0
+        || !(SPIRV_VER_MIN..=SPIRV_VER_MAX).contains(&version)
+    {
+        return Err(verify_parse_err(
+            file,
+            "spirv payload has unsupported version word",
+        ));
+    }
+    let bound = u32::from_le_bytes(
+        payload
+            .get(12..16)
+            .and_then(|s| s.try_into().ok())
+            .ok_or_else(|| verify_parse_err(file, "truncated spirv bound word"))?,
+    );
+    if bound == 0 || bound > MAX_SPIRV_ID_BOUND {
+        return Err(verify_parse_err(
+            file,
+            "spirv payload ID bound out of range",
+        ));
+    }
+    let schema = u32::from_le_bytes(
+        payload
+            .get(16..20)
+            .and_then(|s| s.try_into().ok())
+            .ok_or_else(|| verify_parse_err(file, "truncated spirv schema word"))?,
+    );
+    if schema != 0 {
+        return Err(verify_parse_err(
+            file,
+            "spirv payload reserved schema word must be zero",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn read_targets(
     cursor: &mut Cursor<'_>,
 ) -> Result<[VerifiedTargetPayload; 4], ShaderError> {
@@ -187,6 +245,15 @@ pub(crate) fn read_targets(
             ));
         }
         let payload_blake3 = cursor.read_array::<DIGEST_LEN>("target.payload_blake3")?;
+        if payload_blake3.iter().all(|&b| b == 0) {
+            return Err(verify_parse_err(
+                cursor.label,
+                format!(
+                    "payload_blake3 must not be all-zero for target '{}'",
+                    target.as_str()
+                ),
+            ));
+        }
         let payload_len = cursor.read_u32_le("target.payload_len")?;
         let payload_len_usize = usize::try_from(payload_len)
             .map_err(|_| verify_parse_err(cursor.label, "payload_len overflows usize"))?;
@@ -206,17 +273,7 @@ pub(crate) fn read_targets(
             ));
         }
         if target == ShaderTarget::Spirv {
-            const SPIRV_MAGIC_LE: [u8; 4] = [0x03, 0x02, 0x23, 0x07];
-            const MIN_SPIRV_BYTES: usize = 20;
-            if payload.len() < MIN_SPIRV_BYTES
-                || !payload.len().is_multiple_of(4)
-                || !payload.starts_with(&SPIRV_MAGIC_LE)
-            {
-                return Err(verify_parse_err(
-                    cursor.label,
-                    "spirv payload has invalid header or alignment",
-                ));
-            }
+            validate_spirv_header(cursor.label, payload)?;
         }
         if blake3::hash(payload) != blake3::Hash::from_bytes(payload_blake3) {
             return Err(verify_parse_err(
