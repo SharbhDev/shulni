@@ -658,6 +658,10 @@ impl GraphShardV1 {
 
     /// Decodes and validates a `SRX-GRAPH-V1` shard fail-closed.
     pub fn decode_shard(raw: &str) -> Result<Self, String> {
+        Self::decode_shard_with_max_nodes(raw, MAX_GRAPH_NODES)
+    }
+
+    fn decode_shard_with_max_nodes(raw: &str, max_nodes: usize) -> Result<Self, String> {
         if raw.len() > MAX_GRAPH_SHARD_BYTES {
             return Err(format!(
                 "graph shard exceeds {MAX_GRAPH_SHARD_BYTES} byte cap"
@@ -711,13 +715,13 @@ impl GraphShardV1 {
                 let c = rest
                     .parse::<usize>()
                     .map_err(|_| "invalid node_count".to_owned())?;
-                if c > MAX_GRAPH_NODES {
-                    return Err(format!("node_count {c} exceeds {MAX_GRAPH_NODES}"));
+                if c > max_nodes {
+                    return Err(format!("node_count {c} exceeds {max_nodes}"));
                 }
                 node_count = Some(c);
             } else if let Some(rest) = line.strip_prefix("node|") {
-                if nodes.len() >= MAX_GRAPH_NODES {
-                    return Err(format!("node count exceeds {MAX_GRAPH_NODES}"));
+                if nodes.len() >= max_nodes {
+                    return Err(format!("node count exceeds {max_nodes}"));
                 }
                 let parts: Vec<&str> = rest.split('|').collect();
                 if parts.len() != 9 {
@@ -1017,7 +1021,11 @@ mod tests {
             "{GRAPH_SHARD_MAGIC}\nschema_ver=1\nroot_blake3={}\nnode_count=0\n",
             "0".repeat(64)
         );
-        for i in 0..MAX_GRAPH_NODES {
+        #[cfg(miri)]
+        let node_limit = 8usize;
+        #[cfg(not(miri))]
+        let node_limit = MAX_GRAPH_NODES;
+        for i in 0..node_limit {
             let n = build_node(
                 GraphNodeKind::Fn,
                 format!("f{i}"),
@@ -1031,9 +1039,11 @@ mod tests {
             let _ = writeln!(excess, "node|{}|Fn|{}||||||", n.node_blake3, n.name);
         }
         excess.push_str("node|x\n");
-        let excess_err = GraphShardV1::decode_shard(&excess)
-            .err()
-            .unwrap_or_default();
+        #[cfg(miri)]
+        let excess_res = GraphShardV1::decode_shard_with_max_nodes(&excess, node_limit);
+        #[cfg(not(miri))]
+        let excess_res = GraphShardV1::decode_shard(&excess);
+        let excess_err = excess_res.err().unwrap_or_default();
         assert!(
             excess_err.contains("node count exceeds"),
             "unexpected excess error: {excess_err}"
