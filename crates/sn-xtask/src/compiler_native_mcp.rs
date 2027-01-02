@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Native `mcp [--cache-dir <dir>]` JSON-RPC 2.0 stdio server (`protocolVersion: "2024-11-05"`).
 pub(crate) const MCP_C_SRC: &str = concat!(
     "#define S0_MCP_MAX_MSG_BYTES (16u * 1024u * 1024u)\n",
+    "#define S0_MCP_MAX_ID_BYTES 256u\n",
     "#define S0_MCP_PROTO_VER \"2024-11-05\"\n",
     "#define S0_MCP_SERVER_VER \"0.0.1\"\n",
     "\n",
@@ -48,11 +49,19 @@ pub(crate) const MCP_C_SRC: &str = concat!(
     "\n",
     "static int s0_mcp_valid_json_id(const char *s, size_t st, size_t en) {\n",
     "    size_t i = st;\n",
-    "    if (en <= st) return 0;\n",
+    "    if (en <= st || en - st > S0_MCP_MAX_ID_BYTES) return 0;\n",
     "    if (en - st == 4u && memcmp(s + st, \"null\", 4u) == 0) return 1;\n",
-    "    if (s[st] == '\"') return en >= st + 2u && s[en - 1u] == '\"';\n",
+    "    if (s[st] == '\"') {\n",
+    "        char unesc[S0_MCP_MAX_ID_BYTES + 1u];\n",
+    "        size_t ulen = 0u;\n",
+    "        if (en < st + 2u || s[en - 1u] != '\"') return 0;\n",
+    "        if (!s0_w_jstr_unescape(s, st, en, unesc, sizeof(unesc), &ulen)) return 0;\n",
+    "        if (s0_mcp_has_bad_text(unesc, ulen) || !s0_scrub_k_inv_12(unesc, ulen)) return 0;\n",
+    "        return 1;\n",
+    "    }\n",
     "    if (s[i] == '-') ++i;\n",
-    "    if (i >= en || s[i] < '0' || s[i] > '9') return 0;\n",
+    "    if (i >= en || en - i > 20u || s[i] < '0' || s[i] > '9') return 0;\n",
+    "    if (en - i > 1u && s[i] == '0') return 0;\n",
     "    for (; i < en; ++i) if (s[i] < '0' || s[i] > '9') return 0;\n",
     "    return 1;\n",
     "}\n",
@@ -140,8 +149,9 @@ pub(crate) const MCP_C_SRC: &str = concat!(
     "            free(tname);\n",
     "        }\n",
     "    } else {\n",
-    "        S0FxBuf msg; memset(&msg, 0, sizeof(msg));\n",
-    "        if (s0_fx_puts(&msg, \"Method not found: '\") && s0_fx_puts(&msg, method) && s0_fx_puts(&msg, \"'.\"))\n",
+    "        S0FxBuf msg; char safe_tok[128]; memset(&msg, 0, sizeof(msg));\n",
+    "        s0_fx_sanitize_err_token(method, safe_tok, sizeof(safe_tok));\n",
+    "        if (s0_fx_puts(&msg, \"Method not found: '\") && s0_fx_puts(&msg, safe_tok) && s0_fx_puts(&msg, \"'.\"))\n",
     "            ok = s0_mcp_jsonrpc_err(out, id_ptr, id_len, -32601, msg.data);\n",
     "        s0_fx_buf_free(&msg);\n",
     "    }\n",
@@ -174,8 +184,7 @@ pub(crate) const MCP_C_SRC: &str = concat!(
     "            return 3;\n",
     "        }\n",
     "    }\n",
-    "    if (s0_is_symlink_path(cache_dir)) return 3;\n",
-    "    if (!s0_is_dir_nosymlink(cache_dir) && s0_is_regular_file(cache_dir)) return 3;\n",
+    "    if (!s0_mcp_check_cache_dir_nofollow(cache_dir)) return 3;\n",
     "    while ((r = s0_w_read_frame(stdin, &body, &blen, &ndjson)) > 0) {\n",
     "        S0FxBuf resp; int has_reply = 0;\n",
     "        memset(&resp, 0, sizeof(resp));\n",
@@ -404,6 +413,82 @@ pub(crate) fn smoke_test_native_mcp(bin_path: &Path) -> Result<(), String> {
         if !parse_err.contains("-32700") {
             return Err(format!("mcp parse error unexpected: {parse_err}"));
         }
+        let dash_cache = Command::new(bin_path)
+            .args(["mcp", "--cache-dir", "-evil"])
+            .output()
+            .map_err(|e| format!("Failed spawning mcp --cache-dir -evil: {e}"))?;
+        if dash_cache.status.code() != Some(3) {
+            return Err(format!(
+                "mcp --cache-dir -evil exited {:?}, expected 3",
+                dash_cache.status.code()
+            ));
+        }
+        #[cfg(unix)]
+        {
+            let real_dir = tmp.join("real_parent");
+            let sym_dir = tmp.join("sym_parent");
+            crate::ensure_safe_dir_nofollow(&real_dir)?;
+            std::os::unix::fs::symlink(&real_dir, &sym_dir).map_err(|e| e.to_string())?;
+            let sym_cache = Command::new(bin_path)
+                .args(["mcp", "--cache-dir"])
+                .arg(sym_dir.join("sub"))
+                .output()
+                .map_err(|e| format!("Failed spawning mcp symlink cache: {e}"))?;
+            if sym_cache.status.code() != Some(3) {
+                return Err(format!(
+                    "mcp symlink ancestor cache exited {:?}, expected 3",
+                    sym_cache.status.code()
+                ));
+            }
+        }
+        let big_id = format!("\"{}\"", "a".repeat(260));
+        for bad_id in [big_id.as_str(), "01", "\"SRX-PQC-SK1:id_secret\""] {
+            let r = send(&format!(
+                r#"{{"jsonrpc":"2.0","id":{bad_id},"method":"ping"}}"#
+            ))?;
+            if !r.contains("-32600") || r.contains("id_secret") {
+                return Err(format!("mcp bad id not rejected cleanly: {r}"));
+            }
+        }
+        let bad_meth = format!("\\u001b[31mSRX-PQC-SK1:meth_secret_{}", "x".repeat(220));
+        let meth_err = send(&format!(
+            r#"{{"jsonrpc":"2.0","id":19,"method":"{bad_meth}"}}"#
+        ))?;
+        if !meth_err.contains("-32601")
+            || !meth_err.contains("[REDACTED:K-INV-12]")
+            || meth_err.contains("meth_secret")
+            || meth_err.contains('\x1b')
+            || meth_err.len() >= 350
+        {
+            return Err(format!("mcp bad method scrubbing failed: {meth_err}"));
+        }
+        let bad_tool = format!("SRX-PQC-SK1:exec_secret_{}", "y".repeat(220));
+        let exec_err = send(&format!(
+            r#"{{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{{"name":"execute","arguments":{{"tool":"{bad_tool}"}}}}}}"#
+        ))?;
+        if !exec_err.contains("\"isError\":true")
+            || !exec_err.contains("[REDACTED:K-INV-12]")
+            || exec_err.contains("exec_secret")
+            || exec_err.len() >= 350
+        {
+            return Err(format!("mcp bad execute tool scrubbing failed: {exec_err}"));
+        }
+        let bad_seeds = send(&format!(
+            r#"{{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{{"name":"shulni_repo_map","arguments":{{"path":{fx_j},"seeds":["a.sn",]}}}}}}"#
+        ))?;
+        if !bad_seeds.contains("\"isError\":true") {
+            return Err(format!("mcp trailing comma seeds accepted: {bad_seeds}"));
+        }
+        for bad_frames in [r#"["x",]"#, r#"["x",,"y"]"#] {
+            let fr = send(&format!(
+                r#"{{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{{"name":"shulni_frontier_decode","arguments":{{"frames":{bad_frames}}}}}}}"#
+            ))?;
+            if !fr.contains("\"isError\":true") {
+                return Err(format!(
+                    "mcp malformed frames accepted ({bad_frames}): {fr}"
+                ));
+            }
+        }
         drop(stdin);
         let st = child.wait().map_err(|e| e.to_string())?;
         if !st.success() {
@@ -423,6 +508,9 @@ mod tests {
     fn mcp_server_covers_protocol_and_stays_safe() {
         for needle in [
             "2024-11-05",
+            "S0_MCP_MAX_ID_BYTES",
+            "s0_fx_sanitize_err_token",
+            "s0_mcp_check_cache_dir_nofollow",
             "s0_cmd_mcp",
             "s0_mcp_handle_request",
             "tools/list",
