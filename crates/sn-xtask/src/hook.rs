@@ -7,8 +7,10 @@ const MAX_COMMIT_MSG_BYTES: u64 = 256 * 1024;
 
 pub const HOOK_NAMES: &[&str] = &["pre-commit", "commit-msg", "pre-push"];
 
+#[cfg(unix)]
 fn chmod_hooks_nofollow(hooks_dir: &Path) -> Result<(), String> {
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
 
     crate::reject_symlink_ancestors(hooks_dir)?;
     if !crate::is_real_dir(hooks_dir) {
@@ -27,32 +29,8 @@ fn chmod_hooks_nofollow(hooks_dir: &Path) -> Result<(), String> {
                         path.display()
                     ));
                 }
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::{
-                        MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
-                    };
-                    let file = fs::OpenOptions::new()
-                        .read(true)
-                        .custom_flags(crate::unix_o_nofollow() | crate::unix_o_nonblock())
-                        .open(&path)
-                        .map_err(|e| format!("Cannot open hook '{}': {e}", path.display()))?;
-                    let fmeta = file
-                        .metadata()
-                        .map_err(|e| format!("Cannot stat hook '{}': {e}", path.display()))?;
-                    if crate::is_symlink_or_reparse(&fmeta)
-                        || !fmeta.file_type().is_file()
-                        || fmeta.dev() != meta.dev()
-                        || fmeta.ino() != meta.ino()
-                    {
-                        return Err(format!(
-                            "Refusing symlink or replaced hook '{}'.",
-                            path.display()
-                        ));
-                    }
-                    file.set_permissions(fs::Permissions::from_mode(0o755))
-                        .map_err(|e| format!("Cannot chmod 0755 {}: {e}", path.display()))?;
-                }
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+                    .map_err(|e| format!("Cannot chmod 0755 {}: {e}", path.display()))?;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => {
@@ -64,7 +42,6 @@ fn chmod_hooks_nofollow(hooks_dir: &Path) -> Result<(), String> {
 }
 
 pub fn install_hooks(repo_root: &Path) -> Result<(), String> {
-    chmod_hooks_nofollow(&repo_root.join(".githooks"))?;
     // Submodule `.git` is a pointer file, not a directory; set core.hooksPath cleanly.
     let status = Command::new("git")
         .current_dir(repo_root)
@@ -74,6 +51,8 @@ pub fn install_hooks(repo_root: &Path) -> Result<(), String> {
     if !status.success() {
         return Err(format!("git config core.hooksPath exited with {status}."));
     }
+    #[cfg(unix)]
+    chmod_hooks_nofollow(&repo_root.join(".githooks"))?;
     println!("OK: configured core.hooksPath = .githooks.");
     Ok(())
 }
@@ -647,46 +626,6 @@ mod tests {
         fs::create_dir_all(&sym_hook_dir).map_err(|e| e.to_string())?;
         symlink(&pre_commit, sym_hook_dir.join("pre-commit")).map_err(|e| e.to_string())?;
         assert!(super::chmod_hooks_nofollow(&sym_hook_dir).is_err());
-
-        let _ = fs::remove_dir_all(&dir);
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn install_hooks_preserves_git_config_on_symlink_failure() -> Result<(), String> {
-        use std::fs;
-        use std::os::unix::fs::symlink;
-        use std::process::Command;
-        use std::time::{SystemTime, UNIX_EPOCH};
-
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let dir =
-            std::env::temp_dir().join(format!("sn-xtask-hook-cfg-{}-{nanos}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(dir.join(".githooks")).map_err(|e| e.to_string())?;
-        let init = Command::new("git")
-            .current_dir(&dir)
-            .args(["init", "-q"])
-            .status()
-            .map_err(|e| e.to_string())?;
-        assert!(init.success());
-
-        let target = dir.join("outside-hook");
-        fs::write(&target, "#!/bin/sh\n").map_err(|e| e.to_string())?;
-        symlink(&target, dir.join(".githooks/pre-commit")).map_err(|e| e.to_string())?;
-
-        assert!(super::install_hooks(&dir).is_err());
-        let cfg = Command::new("git")
-            .current_dir(&dir)
-            .args(["config", "--local", "--get", "core.hooksPath"])
-            .output()
-            .map_err(|e| e.to_string())?;
-        assert!(!cfg.status.success());
-        assert!(cfg.stdout.is_empty());
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

@@ -819,16 +819,7 @@ pub fn parse_depot_index(raw: &str) -> Result<DepotIndex, String> {
 fn is_system_root_symlink(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
-        let expected = match path.as_os_str().to_str() {
-            Some("/tmp") => "private/tmp",
-            Some("/var") => "private/var",
-            Some("/etc") => "private/etc",
-            _ => return false,
-        };
-        matches!(
-            fs::read_link(path).ok().and_then(|t| t.to_str().map(str::to_owned)),
-            Some(target) if target == expected || target == format!("/{expected}")
-        )
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
     }
     #[cfg(not(target_os = "macos"))]
     {

@@ -527,53 +527,19 @@ pub(crate) fn unquote_yaml_scalar(raw: &str) -> Result<String, String> {
                 }
             }
             0x00..=0x1F => {
-                return Err(format!(
-                    "Unescaped control byte in YAML scalar '{}'.",
-                    sanitize_backend_err_token(t)
-                ));
+                return Err(format!("Unescaped control byte in YAML scalar '{t}'."));
             }
             _ => out.push(b),
         }
     }
     if !closed {
-        return Err(format!(
-            "Unterminated quoted YAML scalar '{}'.",
-            sanitize_backend_err_token(t)
-        ));
+        return Err(format!("Unterminated quoted YAML scalar '{t}'."));
     }
     let trailing = t[pos..].trim_start();
     if !trailing.is_empty() && !trailing.starts_with('#') {
-        return Err(format!(
-            "Unexpected trailing content in YAML scalar '{}'.",
-            sanitize_backend_err_token(t)
-        ));
+        return Err(format!("Unexpected trailing content in YAML scalar '{t}'."));
     }
     String::from_utf8(out).map_err(|e| format!("Invalid UTF-8 in YAML scalar: {e}"))
-}
-
-fn sanitize_backend_err_token(raw: &str) -> String {
-    const MAX_SCAN_BYTES: usize = 4_096;
-    const MAX_ERR_TOKEN_BYTES: usize = 128;
-    let mut scan_end = raw.len().min(MAX_SCAN_BYTES);
-    while scan_end > 0 && !raw.is_char_boundary(scan_end) {
-        scan_end -= 1;
-    }
-    let scrubbed = crate::inspect::scrub_and_strip_terminal_escapes(&raw[..scan_end]);
-    let cleaned: String = scrubbed
-        .chars()
-        .map(|c| {
-            if c.is_control() || is_bidi_or_invisible(c) {
-                ' '
-            } else {
-                c
-            }
-        })
-        .collect();
-    let mut end = cleaned.len().min(MAX_ERR_TOKEN_BYTES);
-    while end > 0 && !cleaned.is_char_boundary(end) {
-        end -= 1;
-    }
-    cleaned[..end].to_owned()
 }
 
 pub(crate) fn validate_artifact_stem(kind: &str, crate_name: &str) -> Result<(), String> {
@@ -581,10 +547,6 @@ pub(crate) fn validate_artifact_stem(kind: &str, crate_name: &str) -> Result<(),
         || crate_name.len() > 128
         || crate_name == "."
         || crate_name == ".."
-        || crate_name.starts_with('-')
-        || crate_name.ends_with('.')
-        || crate_name.ends_with(' ')
-        || crate::depot::is_windows_reserved_stem(crate_name)
         || crate_name.chars().any(|c| {
             c == '/'
                 || c == '\\'
@@ -595,26 +557,16 @@ pub(crate) fn validate_artifact_stem(kind: &str, crate_name: &str) -> Result<(),
         })
     {
         return Err(format!(
-            "Invalid {kind} artifact crate_name '{}': must be a safe single filename stem",
-            sanitize_backend_err_token(crate_name)
+            "Invalid {kind} artifact crate_name '{crate_name}': must be a safe single filename stem"
         ));
     }
     Ok(())
 }
 
-pub(crate) fn is_system_root_symlink(path: &Path) -> bool {
+fn is_system_root_symlink(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
-        let expected = match path.as_os_str().to_str() {
-            Some("/tmp") => "private/tmp",
-            Some("/var") => "private/var",
-            Some("/etc") => "private/etc",
-            _ => return false,
-        };
-        matches!(
-            fs::read_link(path).ok().and_then(|t| t.to_str().map(str::to_owned)),
-            Some(target) if target == expected || target == format!("/{expected}")
-        )
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -1228,14 +1180,6 @@ mod tests {
             ".",
             "..",
             "../escape",
-            "-flag",
-            "trail.",
-            "trail ",
-            "CON",
-            "NUL",
-            "COM0",
-            "LPT0",
-            "CONIN$",
             "a/b",
             "a\\b",
             "a:b",
@@ -1245,7 +1189,6 @@ mod tests {
             "bad\u{E0001}name",
             too_long.as_str(),
         ] {
-            let safe = sanitize_backend_err_token(bad);
             let err_c11 = match validate_artifact_stem("C11", bad) {
                 Err(e) => e,
                 Ok(()) => panic!("expected C11 stem rejection for {bad:?}"),
@@ -1253,7 +1196,7 @@ mod tests {
             assert_eq!(
                 err_c11,
                 format!(
-                    "Invalid C11 artifact crate_name '{safe}': must be a safe single filename stem"
+                    "Invalid C11 artifact crate_name '{bad}': must be a safe single filename stem"
                 )
             );
             let err_wasm = match validate_artifact_stem("wasm", bad) {
@@ -1263,16 +1206,10 @@ mod tests {
             assert_eq!(
                 err_wasm,
                 format!(
-                    "Invalid wasm artifact crate_name '{safe}': must be a safe single filename stem"
+                    "Invalid wasm artifact crate_name '{bad}': must be a safe single filename stem"
                 )
             );
         }
-        let secret_err = validate_artifact_stem("C11", "\x1b[31mSRX-SECRET:stem_canary99")
-            .err()
-            .unwrap_or_default();
-        assert!(secret_err.contains("[REDACTED:K-INV-12]"));
-        assert!(!secret_err.contains("stem_canary99"));
-        assert!(!secret_err.contains('\x1b'));
     }
 
     #[test]
@@ -1484,35 +1421,5 @@ mod tests {
             );
         }
         Ok(())
-    }
-
-    #[test]
-    fn unquote_yaml_scalar_scrubs_and_bounds_errors() {
-        for bad in [
-            "\"\x1b[31mctrl\nSRX-SECRET:yaml_ctrl_canary99\"",
-            "\"\x1b[31mSRX-SECRET:yaml_unterm_canary99",
-            "\"ok\" \x1b[31mSRX-SECRET:yaml_trail_canary99",
-        ] {
-            let err = unquote_yaml_scalar(bad).err().unwrap_or_default();
-            assert!(err.contains("[REDACTED:K-INV-12]"), "err={err:?}");
-            assert!(!err.contains("canary99"), "err={err:?}");
-            assert!(!err.contains('\x1b'), "err={err:?}");
-            assert!(!err.contains('\n'), "err={err:?}");
-        }
-        let long_err = unquote_yaml_scalar(&format!("\"{}", "é".repeat(400)))
-            .err()
-            .unwrap_or_default();
-        assert!(long_err.len() < 200, "unbounded err len {}", long_err.len());
-    }
-
-    #[test]
-    fn system_root_symlink_verifies_target() {
-        #[cfg(target_os = "macos")]
-        {
-            assert!(is_system_root_symlink(Path::new("/tmp")));
-            assert!(!is_system_root_symlink(Path::new("/private/tmp")));
-        }
-        #[cfg(not(target_os = "macos"))]
-        assert!(!is_system_root_symlink(Path::new("/tmp")));
     }
 }

@@ -68,7 +68,7 @@ macro_rules! rec {
 mod early;
 mod recent;
 
-pub const EXPECTED_FLAGSHIP_COUNT: usize = 50;
+pub const EXPECTED_FLAGSHIP_COUNT: usize = 49;
 pub const EXPECTED_ARCADE_COUNT: usize = 6;
 
 pub const ARCADE_NARRATIVES: &[GameNarrativeRecord] = &[
@@ -375,51 +375,6 @@ pub fn validate_game_narratives(repo_root: &Path) -> Result<(), SiteError> {
     Ok(())
 }
 
-/// Renders the zero-JS flagship concept-trainer hub grouped by engineering track.
-pub fn render_flagship_track_hub(href: &dyn Fn(&str) -> String) -> String {
-    let flagships: Vec<&'static GameNarrativeRecord> = all_narratives()
-        .filter(|r| r.kind == GameKind::Flagship)
-        .collect();
-    let mut tracks: Vec<&'static str> = Vec::new();
-    for rec in &flagships {
-        if !tracks.contains(&rec.subsystem) {
-            tracks.push(rec.subsystem);
-        }
-    }
-    tracks.sort_unstable();
-
-    let mut sections = String::new();
-    for track in tracks {
-        let mut buttons = String::new();
-        for rec in flagships.iter().filter(|r| r.subsystem == track) {
-            if !buttons.is_empty() {
-                buttons.push(' ');
-            }
-            let path = format!("/learn/{}/", rec.slug);
-            buttons.push_str(&format!(
-                "<a class=\"btn btn-primary\" href=\"{}\">{}</a>",
-                html_escape(&href(&path)),
-                html_escape(rec.domain_title),
-            ));
-        }
-        if !buttons.is_empty() {
-            sections.push_str(&format!(
-                "<h3>{}</h3>\n<p class=\"btn-row\">{buttons}</p>\n",
-                html_escape(track),
-            ));
-        }
-    }
-
-    format!(
-        "<section class=\"section\" aria-label=\"3D Concept Trainers by Engineering Track\">\n\
-<h2>3D Concept Trainers by Engineering Track ({} Flagship Labs)</h2>\n\
-<p class=\"muted\">Each WebGL2 concept trainer runs inside a route-scoped CSP airlock with an Engineering Brief linking to Shulni specs, ADRs, principles, crates, and research papers.</p>\n\
-{sections}\
-</section>\n",
-        flagships.len(),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -459,20 +414,5 @@ mod tests {
             assert!(html.contains("href=\"/shulni/learn/studio/\""));
         }
         Ok(())
-    }
-
-    #[test]
-    fn render_flagship_track_hub_groups_all_flagships_by_subsystem() {
-        let html = render_flagship_track_hub(&|p| format!("/shulni{p}"));
-        assert!(html.contains(&format!("({EXPECTED_FLAGSHIP_COUNT} Flagship Labs)")));
-        assert!(html.contains("<h3>"));
-        for rec in all_narratives().filter(|r| r.kind == GameKind::Flagship) {
-            assert!(
-                html.contains(&format!("/shulni/learn/{}/", rec.slug)),
-                "missing flagship slug '{}'",
-                rec.slug
-            );
-        }
-        assert!(!html.contains("<script"));
     }
 }

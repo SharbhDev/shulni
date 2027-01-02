@@ -532,12 +532,6 @@ pub struct RelEnv {
     pub result_ok_facts: BTreeMap<String, Vec<(String, Interval)>>,
     /// Integer builtin names shadowed by user functions or externs in the module.
     pub shadowed_builtins: BTreeSet<String>,
-    /// Module constants whose initializers definitely trap at runtime.
-    pub definite_trap_consts: BTreeSet<String>,
-    /// Module constants whose initializers are not proved trap-free.
-    pub may_trap_consts: BTreeSet<String>,
-    /// Names currently bound locally (params, `let`, `for`, `match`, `result`).
-    pub shadowed_consts: BTreeSet<String>,
 }
 
 impl RelEnv {
@@ -905,21 +899,6 @@ impl RelEnv {
             .union(&other.shadowed_builtins)
             .cloned()
             .collect();
-        let definite_trap_consts: BTreeSet<String> = self
-            .definite_trap_consts
-            .intersection(&other.definite_trap_consts)
-            .cloned()
-            .collect();
-        let may_trap_consts: BTreeSet<String> = self
-            .may_trap_consts
-            .union(&other.may_trap_consts)
-            .cloned()
-            .collect();
-        let shadowed_consts: BTreeSet<String> = self
-            .shadowed_consts
-            .intersection(&other.shadowed_consts)
-            .cloned()
-            .collect();
         Self {
             unreachable: false,
             definite_trap: self.definite_trap && other.definite_trap,
@@ -932,16 +911,7 @@ impl RelEnv {
             exact_exprs,
             result_ok_facts,
             shadowed_builtins,
-            definite_trap_consts,
-            may_trap_consts,
-            shadowed_consts,
         }
-    }
-
-    fn is_unshadowed_const(&self, name: &str) -> bool {
-        !self.shadowed_consts.contains(name)
-            && !self.vars.contains_key(name)
-            && !self.ty_bounds.contains_key(name)
     }
 
     fn is_module_const(&self, name: &str, consts: &BTreeMap<String, i128>) -> bool {
@@ -974,9 +944,7 @@ impl RelEnv {
             Expr::Int(v, _) => (Interval::singleton(i128::from(*v)), None, false),
             Expr::Bool(b, _) => (Interval::singleton(i128::from(*b)), None, false),
             Expr::Ident(name, _) => {
-                if self.is_unshadowed_const(name) && self.definite_trap_consts.contains(name) {
-                    (Interval::top(), None, true)
-                } else if self.is_module_const(name, consts) {
+                if self.is_module_const(name, consts) {
                     if let Some(&c) = consts.get(name) {
                         (Interval::singleton(c), None, false)
                     } else if let Some(&b) = self.const_ty_bounds.get(name) {
@@ -1078,7 +1046,7 @@ impl RelEnv {
             Expr::Bin { op, lhs, rhs, .. } => {
                 let (li, lf, l_traps) = self.eval_interval_checked(lhs, consts);
                 let (ri, rf, r_traps) = self.eval_interval_checked(rhs, consts);
-                let mut form = match op {
+                let form = match op {
                     BinOp::Add => match (lf, rf) {
                         (Some(LinearForm::Alias(a)), Some(LinearForm::Alias(b))) => {
                             Some(LinearForm::AddVars(a, b))
@@ -1101,26 +1069,9 @@ impl RelEnv {
                 };
                 let mut op_traps = false;
                 let mut iv = match op {
-                    BinOp::Add | BinOp::Sub | BinOp::Mul => {
-                        let op_signed = self
-                            .expr_int_ty(expr, consts)
-                            .map(|t| is_signed_int_ir_ty(&t))
-                            .or_else(|| {
-                                combine_signedness(
-                                    self.expr_signedness(lhs, consts),
-                                    self.expr_signedness(rhs, consts),
-                                )
-                            });
-                        let (li_c, ri_c, both_fit) = self.cast_arith_operands(li, ri, op_signed);
-                        if !both_fit {
-                            form = None;
-                        }
-                        match op {
-                            BinOp::Add => li_c.iv_add(ri_c),
-                            BinOp::Sub => li_c.iv_sub(ri_c),
-                            _ => li_c.iv_mul(ri_c),
-                        }
-                    }
+                    BinOp::Add => li.iv_add(ri),
+                    BinOp::Sub => li.iv_sub(ri),
+                    BinOp::Mul => li.iv_mul(ri),
                     BinOp::Div | BinOp::Rem => {
                         match combine_signedness(
                             self.expr_signedness(lhs, consts),
@@ -1149,74 +1100,28 @@ impl RelEnv {
                                         && !ri_c.is_empty()
                                         && !ri_c.contains(0)
                                     {
-                                        let expr_ty = self.expr_int_ty(expr, consts);
-                                        if let Some(w) = expr_ty.as_ref().filter(|t| {
-                                            matches!(
-                                                strip_ref_ty(t),
-                                                IrTy::I8 | IrTy::I16 | IrTy::I32
-                                            )
-                                        }) && let Some(ty_iv) = Interval::from_ir_ty(w)
-                                        {
-                                            // `c11.rs` traps only on `q > hi`, then narrows `(intN_t)q`.
-                                            if q.lo > ty_iv.hi {
-                                                op_traps = true;
-                                                Interval::top()
-                                            } else {
-                                                let bounded = q.intersect(Interval::new(
-                                                    i128::MIN / 4,
-                                                    ty_iv.hi,
-                                                ));
-                                                wrap_interval_to_ty(bounded, w)
-                                                    .map_or(ty_iv, |(wrapped, _)| wrapped)
-                                            }
-                                        } else {
-                                            let ty_iv = expr_ty
-                                                .and_then(|t| Interval::from_ir_ty(&t))
-                                                .unwrap_or_else(|| {
-                                                    Interval::new(
-                                                        i128::from(i64::MIN),
-                                                        i128::from(i64::MAX),
-                                                    )
-                                                });
-                                            let (clipped, trapped) =
-                                                clip_trapping_interval(q, ty_iv);
-                                            op_traps |= trapped;
-                                            clipped
-                                        }
+                                        let ty_iv = self
+                                            .expr_int_ty(expr, consts)
+                                            .and_then(|t| Interval::from_ir_ty(&t))
+                                            .unwrap_or_else(|| {
+                                                Interval::new(
+                                                    i128::from(i64::MIN),
+                                                    i128::from(i64::MAX),
+                                                )
+                                            });
+                                        let (clipped, trapped) = clip_trapping_interval(q, ty_iv);
+                                        op_traps |= trapped;
+                                        clipped
                                     } else if signed
                                         && li_c.contains(i128::from(i64::MIN))
                                         && ri_c.contains(-1)
                                     {
                                         Interval::new(i128::from(i64::MIN), i128::from(i64::MAX))
-                                    } else if !signed
-                                        && let Some(w) = self.expr_int_ty(expr, consts)
-                                        && strip_ref_ty(&w) != &IrTy::U64
-                                    {
-                                        wrap_interval_to_ty(q, &w).map_or_else(
-                                            || {
-                                                Interval::from_ir_ty(&w)
-                                                    .unwrap_or_else(Interval::top)
-                                            },
-                                            |(wrapped, _)| wrapped,
-                                        )
                                     } else {
                                         q
                                     }
                                 } else {
-                                    let rem = li_c.iv_rem(ri_c);
-                                    if let Some(w) = self.expr_int_ty(expr, consts)
-                                        && !matches!(strip_ref_ty(&w), IrTy::U64 | IrTy::I64)
-                                    {
-                                        wrap_interval_to_ty(rem, &w).map_or_else(
-                                            || {
-                                                Interval::from_ir_ty(&w)
-                                                    .unwrap_or_else(Interval::top)
-                                            },
-                                            |(wrapped, _)| wrapped,
-                                        )
-                                    } else {
-                                        rem
-                                    }
+                                    li_c.iv_rem(ri_c)
                                 }
                             }
                             None => {
@@ -1995,32 +1900,6 @@ impl RelEnv {
         }
     }
 
-    fn cast_arith_operands(
-        &self,
-        li: Interval,
-        ri: Interval,
-        op_signed: Option<bool>,
-    ) -> (Interval, Interval, bool) {
-        match op_signed {
-            Some(signed) => {
-                let (li_c, l_fit) = wrap_interval_64(li, signed);
-                let (ri_c, r_fit) = wrap_interval_64(ri, signed);
-                (li_c, ri_c, l_fit && r_fit)
-            }
-            None => {
-                if li.lo >= 0
-                    && li.hi <= i128::from(i64::MAX)
-                    && ri.lo >= 0
-                    && ri.hi <= i128::from(i64::MAX)
-                {
-                    (li, ri, true)
-                } else {
-                    (Interval::top(), Interval::top(), false)
-                }
-            }
-        }
-    }
-
     /// Returns the exact unclipped `i128` interval for `Add`, `Sub`, or `Mul`,
     /// tightened with relational facts in `self`, plus whether either child traps.
     pub(crate) fn exact_arith_interval(
@@ -2029,21 +1908,13 @@ impl RelEnv {
         lhs: &Expr,
         rhs: &Expr,
         consts: &BTreeMap<String, i128>,
-        target_signed: Option<bool>,
     ) -> (Interval, bool) {
         let (li, lf, l_traps) = self.eval_interval_checked(lhs, consts);
         let (ri, rf, r_traps) = self.eval_interval_checked(rhs, consts);
-        let eff_signed = target_signed.or_else(|| {
-            combine_signedness(
-                self.expr_signedness(lhs, consts),
-                self.expr_signedness(rhs, consts),
-            )
-        });
-        let (li_c, ri_c, both_fit) = self.cast_arith_operands(li, ri, eff_signed);
         let mut iv = match op {
-            BinOp::Add => li_c.iv_add(ri_c),
-            BinOp::Sub => li_c.iv_sub(ri_c),
-            _ => li_c.iv_mul(ri_c),
+            BinOp::Add => li.iv_add(ri),
+            BinOp::Sub => li.iv_sub(ri),
+            _ => li.iv_mul(ri),
         };
         let apply_add_const_diffs = |iv: &mut Interval, p: &str, k: i128| {
             for ((a, b), &d) in &self.diffs {
@@ -2063,45 +1934,42 @@ impl RelEnv {
                 }
             }
         };
-        if both_fit {
-            match op {
-                BinOp::Add => {
-                    if let (Some(LinearForm::Alias(a)), Some(LinearForm::Alias(b))) = (&lf, &rf)
-                        && let Some(cap) = self.get_sum_upper(a, b)
-                    {
-                        iv = iv.intersect(Interval::new(i128::MIN / 4, cap));
-                    }
-                    if let (Some(LinearForm::Alias(p)), None) = (&lf, &rf)
-                        && ri.lo == ri.hi
-                    {
-                        apply_add_const_diffs(&mut iv, p, ri.lo);
-                    } else if let (None, Some(LinearForm::Alias(p))) = (&lf, &rf)
-                        && li.lo == li.hi
-                    {
-                        apply_add_const_diffs(&mut iv, p, li.lo);
-                    }
+        match op {
+            BinOp::Add => {
+                if let (Some(LinearForm::Alias(a)), Some(LinearForm::Alias(b))) = (&lf, &rf)
+                    && let Some(cap) = self.get_sum_upper(a, b)
+                {
+                    iv = iv.intersect(Interval::new(i128::MIN / 4, cap));
                 }
-                BinOp::Sub => {
-                    if let (Some(LinearForm::Alias(p)), None) = (&lf, &rf)
-                        && ri.lo == ri.hi
-                        && let Some(k) = ri.lo.checked_neg()
-                    {
-                        apply_add_const_diffs(&mut iv, p, k);
-                    } else if let (Some(LinearForm::Alias(a)), Some(LinearForm::Alias(b))) =
-                        (&lf, &rf)
-                    {
-                        if let Some(&d_hi) = self.diffs.get(&(a.clone(), b.clone())) {
-                            iv = iv.intersect(Interval::new(i128::MIN / 4, d_hi));
-                        }
-                        if let Some(&d_lo) = self.diffs.get(&(b.clone(), a.clone()))
-                            && let Some(lower) = d_lo.checked_neg()
-                        {
-                            iv = iv.intersect(Interval::new(lower, i128::MAX / 4));
-                        }
-                    }
+                if let (Some(LinearForm::Alias(p)), None) = (&lf, &rf)
+                    && ri.lo == ri.hi
+                {
+                    apply_add_const_diffs(&mut iv, p, ri.lo);
+                } else if let (None, Some(LinearForm::Alias(p))) = (&lf, &rf)
+                    && li.lo == li.hi
+                {
+                    apply_add_const_diffs(&mut iv, p, li.lo);
                 }
-                _ => {}
             }
+            BinOp::Sub => {
+                if let (Some(LinearForm::Alias(p)), None) = (&lf, &rf)
+                    && ri.lo == ri.hi
+                    && let Some(k) = ri.lo.checked_neg()
+                {
+                    apply_add_const_diffs(&mut iv, p, k);
+                } else if let (Some(LinearForm::Alias(a)), Some(LinearForm::Alias(b))) = (&lf, &rf)
+                {
+                    if let Some(&d_hi) = self.diffs.get(&(a.clone(), b.clone())) {
+                        iv = iv.intersect(Interval::new(i128::MIN / 4, d_hi));
+                    }
+                    if let Some(&d_lo) = self.diffs.get(&(b.clone(), a.clone()))
+                        && let Some(lower) = d_lo.checked_neg()
+                    {
+                        iv = iv.intersect(Interval::new(lower, i128::MAX / 4));
+                    }
+                }
+            }
+            _ => {}
         }
         (iv, l_traps || r_traps)
     }
@@ -2121,10 +1989,7 @@ impl RelEnv {
             return false;
         }
         match expr {
-            Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) => false,
-            Expr::Ident(name, _) => {
-                self.is_unshadowed_const(name) && self.may_trap_consts.contains(name)
-            }
+            Expr::Int(_, _) | Expr::Bool(_, _) | Expr::Str(_, _) | Expr::Ident(_, _) => false,
             Expr::Field { target, .. } | Expr::Borrow { target, .. } => {
                 self.expr_may_trap_inner(target, consts, allow_checked_index)
             }
@@ -2189,11 +2054,7 @@ impl RelEnv {
                     else {
                         return true;
                     };
-                    let target_signed = self
-                        .expr_int_ty(expr, consts)
-                        .map(|t| is_signed_int_ir_ty(&t));
-                    let (exact, child_traps) =
-                        self.exact_arith_interval(*op, lhs, rhs, consts, target_signed);
+                    let (exact, child_traps) = self.exact_arith_interval(*op, lhs, rhs, consts);
                     child_traps
                         || (!exact.is_empty() && (exact.lo < ty_iv.lo || exact.hi > ty_iv.hi))
                 }
@@ -2205,41 +2066,21 @@ impl RelEnv {
                     }
                     let (li, _, lt) = self.eval_interval_checked(lhs, consts);
                     let (ri, _, rt) = self.eval_interval_checked(rhs, consts);
-                    if lt || rt {
+                    if lt || rt || ri.contains(0) {
                         return true;
                     }
-                    let signed_opt = combine_signedness(
+                    if combine_signedness(
                         self.expr_signedness(lhs, consts),
                         self.expr_signedness(rhs, consts),
-                    );
-                    if signed_opt != Some(false) {
-                        let (li_s, _) = wrap_interval_64(li, true);
-                        let (ri_s, _) = wrap_interval_64(ri, true);
-                        if ri_s.contains(0) {
-                            return true;
-                        }
+                    ) != Some(false)
+                    {
                         let min_val = self
                             .expr_int_ty(expr, consts)
                             .and_then(|t| Interval::from_ir_ty(&t))
                             .map_or(i128::from(i64::MIN), |iv| iv.lo);
-                        if (li_s.contains(min_val) || li_s.contains(i128::from(i64::MIN)))
-                            && ri_s.contains(-1)
+                        if (li.contains(min_val) || li.contains(i128::from(i64::MIN)))
+                            && ri.contains(-1)
                         {
-                            return true;
-                        }
-                        if *op == BinOp::Div
-                            && let Some(w) = self.expr_int_ty(expr, consts)
-                            && matches!(strip_ref_ty(&w), IrTy::I8 | IrTy::I16 | IrTy::I32)
-                            && let Some((_, hi)) = int_ty_bounds(&w)
-                        {
-                            let q = li_s.iv_div(ri_s);
-                            if q.is_empty() || q.hi > hi {
-                                return true;
-                            }
-                        }
-                    } else {
-                        let (ri_u, _) = wrap_interval_64(ri, false);
-                        if ri_u.contains(0) {
                             return true;
                         }
                     }

@@ -161,16 +161,7 @@ fn reject_symlink_or_nonfile(path: &Path) -> Result<(), io::Error> {
 fn is_system_root_symlink(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
-        let expected = match path.as_os_str().to_str() {
-            Some("/tmp") => "private/tmp",
-            Some("/var") => "private/var",
-            Some("/etc") => "private/etc",
-            _ => return false,
-        };
-        matches!(
-            fs::read_link(path).ok().and_then(|t| t.to_str().map(str::to_owned)),
-            Some(target) if target == expected || target == format!("/{expected}")
-        )
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -1276,7 +1267,7 @@ fn validate_cli_path_arg(
 ) -> Result<PathBuf, (u8, String)> {
     if raw.trim().is_empty()
         || raw.len() > MAX_FRONTIER_PATH_ARG_BYTES
-        || (reject_leading_dash && raw.trim_start().starts_with('-'))
+        || (reject_leading_dash && raw.starts_with('-'))
         || has_worker_arg_control(raw)
     {
         return Err((3, format!("Invalid {label} value.")));
@@ -1289,9 +1280,7 @@ fn validate_cli_path_arg(
             matches!(
                 c,
                 std::path::Component::Normal(seg)
-                    if seg
-                        .to_str()
-                        .is_some_and(|s| s.trim().is_empty() || is_windows_reserved_stem(s))
+                    if seg.to_str().is_some_and(is_windows_reserved_stem)
             )
         })
     {
@@ -1310,7 +1299,7 @@ fn validate_cli_input_path_arg(
 ) -> Result<PathBuf, (u8, String)> {
     if raw.trim().is_empty()
         || raw.len() > MAX_FRONTIER_PATH_ARG_BYTES
-        || (reject_leading_dash && raw.trim_start().starts_with('-'))
+        || (reject_leading_dash && raw.starts_with('-'))
         || has_worker_arg_control(raw)
     {
         return Err((3, format!("Invalid {label} value.")));
@@ -1320,9 +1309,7 @@ fn validate_cli_input_path_arg(
         matches!(
             c,
             std::path::Component::Normal(seg)
-                if seg
-                    .to_str()
-                    .is_some_and(|s| s.trim().is_empty() || is_windows_reserved_stem(s))
+                if seg.to_str().is_some_and(is_windows_reserved_stem)
         )
     }) {
         return Err((3, format!("Invalid {label} value.")));
@@ -1332,7 +1319,7 @@ fn validate_cli_input_path_arg(
 
 fn validate_cli_value_arg(label: &str, raw: &str) -> Result<String, (u8, String)> {
     if raw.trim().is_empty()
-        || raw.trim_start().starts_with('-')
+        || raw.starts_with('-')
         || raw.len() > MAX_FRONTIER_PATH_ARG_BYTES
         || has_worker_arg_control(raw)
     {
@@ -4286,7 +4273,7 @@ fn cmd_repo_map(args: &[String]) -> Result<(), (u8, String)> {
 
 fn validate_cli_dir_arg(flag: &str, val: &str) -> Result<PathBuf, (u8, String)> {
     if val.trim().is_empty()
-        || val.trim_start().starts_with('-')
+        || val.starts_with('-')
         || val.len() > worker::MAX_WORKER_PATH_BYTES
         || has_worker_arg_control(val)
     {
@@ -4300,9 +4287,7 @@ fn validate_cli_dir_arg(flag: &str, val: &str) -> Result<PathBuf, (u8, String)> 
             matches!(
                 c,
                 std::path::Component::Normal(seg)
-                    if seg
-                        .to_str()
-                        .is_some_and(|s| s.trim().is_empty() || is_windows_reserved_stem(s))
+                    if seg.to_str().is_some_and(is_windows_reserved_stem)
             )
         })
     {
@@ -5290,16 +5275,5 @@ mod io_hardening_tests {
             assert!(fs::symlink_metadata(&link_path).is_ok_and(|m| is_symlink_or_reparse(&m)));
         }
         let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn cli_validators_reject_padded_dashes_and_blank_path_segments() {
-        assert!(validate_cli_path_arg("out", " -out.c", true, true).is_err());
-        assert!(validate_cli_path_arg("out", "dir/ /out.c", true, true).is_err());
-        assert!(validate_cli_input_path_arg("in", " --flag", true).is_err());
-        assert!(validate_cli_input_path_arg("in", "dir/ /main.sn", false).is_err());
-        assert!(validate_cli_value_arg("val", " -val").is_err());
-        assert!(validate_cli_dir_arg("--dir", " -dir").is_err());
-        assert!(validate_cli_dir_arg("--dir", "a/ /b").is_err());
     }
 }

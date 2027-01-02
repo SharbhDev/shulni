@@ -918,6 +918,13 @@ fn layer_a_morph_popover_renders_zero_js_on_shulni_site() -> Result<(), String> 
     assert!(css.contains("--sn-r-ctrl: var(--nx-r-ctrl);"));
     assert!(index.contains("class=\"diptych\""));
     assert!(index.contains("class=\"receipt-strip\""));
+    assert!(index.contains("G0 host ARM64 vs C11 switch"));
+    assert!(index.contains("+0.00%"));
+    assert!(index.contains("G2 Run 33 14B tuning pass@1"));
+    assert!(index.contains("43.33%"));
+    assert!(index.contains("G5 RP2350 static SRAM"));
+    assert!(index.contains("36,972 B"));
+    assert!(index.contains("G14 Pi Zero 2 W probe"));
     assert!(index.contains("class=\"arch-frame\""));
     let hero_btn_start = index
         .find("class=\"hero-copy\"")
@@ -1167,7 +1174,7 @@ fn island_studio_airlock_pins_content_addressed_sri_and_blocks_tampering() -> Re
 fn home_and_readme_surface_verified_capabilities_and_gate_studio_cta() -> Result<(), String> {
     let repo = repo_root();
 
-    // 1. Default gh-pages build stays 0 B JS/WASM, dynamic crate count, no "next-gen", cushioned CTA.
+    // 1. Default gh-pages build stays 0 B JS/WASM, live G0/G2/G5 receipts, no "next-gen", cushioned CTA.
     let gh_out = temp_out("feature-surfacing-gh");
     let gh_m = build_site(&BuildOptions {
         target: SiteTarget::GhPages,
@@ -1184,7 +1191,13 @@ fn home_and_readme_surface_verified_capabilities_and_gate_studio_cta() -> Result
     assert_eq!(gh_m.js_file_count, 0);
     assert_eq!(gh_m.wasm_file_count, 0);
     let gh_home = fs::read_to_string(gh_out.join("index.html")).map_err(|e| e.to_string())?;
-    assert!(gh_home.contains("Compiler workspace crates"));
+    assert!(gh_home.contains("G0 host ARM64 vs C11 switch"));
+    assert!(gh_home.contains("+0.00%"));
+    assert!(gh_home.contains("G2 Run 33 14B tuning pass@1"));
+    assert!(gh_home.contains("43.33%"));
+    assert!(gh_home.contains("G5 RP2350 static SRAM"));
+    assert!(gh_home.contains("36,972 B"));
+    assert!(gh_home.contains("G14 Pi Zero 2 W probe"));
     assert!(!gh_home.contains("next-gen"));
     assert!(gh_home.contains("/waves/invariants/"));
     assert!(gh_home.contains("Inspect Compiled Output"));

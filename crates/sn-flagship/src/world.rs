@@ -6,9 +6,9 @@ use crate::core::sim::{
     DiveMutator, DomeMutator, DriftMutator, FortMutator, GolfMutator, HeliMutator, HockeyMutator,
     HopMutator, InvadeMutator, JoustMutator, LanderMutator, LiftMutator, LodeMutator,
     Match3Mutator, MazeMutator, MeteorMutator, MissileMutator, PinballMutator, PipeMutator,
-    PoolMutator, PushMutator, RaidMutator, RallyMutator, RollMutator, RoverMutator, RunnerMutator,
-    ServeMutator, SliceMutator, SlideMutator, StackMutator, StarMutator, SweepMutator, TankMutator,
-    TowerMutator, VialMutator, ViperMutator, VortexMutator, WorldOptics, WorldPack,
+    PoolMutator, RaidMutator, RallyMutator, RollMutator, RoverMutator, RunnerMutator, ServeMutator,
+    SliceMutator, SlideMutator, StackMutator, StarMutator, SweepMutator, TankMutator, TowerMutator,
+    VialMutator, ViperMutator, VortexMutator, WorldOptics, WorldPack,
 };
 
 /// Clean-room Shulni biome definitions for `forge` and `crucible`.
@@ -212,10 +212,6 @@ impl WorldPack for ShulniWorld {
         "FORGE SWEEP"
     }
 
-    fn push_title(self) -> &'static str {
-        "FORGE PUSH"
-    }
-
     fn runner_mutator(self) -> RunnerMutator {
         RunnerMutator::FoundryThermal
     }
@@ -410,10 +406,6 @@ impl WorldPack for ShulniWorld {
 
     fn sweep_mutator(self) -> SweepMutator {
         SweepMutator::SlagScan
-    }
-
-    fn push_mutator(self) -> PushMutator {
-        PushMutator::SlagHoist
     }
 
     fn runner_bg_fog(self) -> [f32; 3] {
@@ -680,10 +672,6 @@ impl WorldPack for ShulniWorld {
 
     fn sweep_caption_start(self) -> &'static str {
         "A/D X, Down Y, Space reveal, E flag, B triggers Slag Scan."
-    }
-
-    fn push_caption_start(self) -> &'static str {
-        "WASD/Arrows push crates, E undo, B triggers Slag Hoist."
     }
 
     fn runner_easter_egg_label(self) -> &'static str {

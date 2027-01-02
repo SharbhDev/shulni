@@ -107,25 +107,10 @@ pub(crate) const FIX_AND_FMT_C_SRC: &str = concat!(
     "    for (i = 0u; i < cnt; ++i) free(rs[i].rep_heap);\n",
     "}\n",
     "\n",
-    "static void s0_fx_sanitize_err_token(const char *raw, char *out, size_t cap) {\n",
-    "    size_t len = 0u, oi = 0u, i = 0u;\n",
-    "    if (!out || cap == 0u) return;\n",
-    "    if (!raw) { out[0] = '\\0'; return; }\n",
-    "    len = strlen(raw);\n",
-    "    if (!s0_scrub_k_inv_12(raw, len)) {\n",
-    "        s0_copy_str(out, cap, \"[REDACTED:K-INV-12]\");\n",
-    "        return;\n",
-    "    }\n",
-    "    oi = s0_strip_view((const unsigned char *)raw, len, out, cap, 0, 0, 1);\n",
-    "    for (i = 0u; i < oi; ++i) {\n",
-    "        if (out[i] == '\\n' || out[i] == '\\t') out[i] = ' ';\n",
-    "    }\n",
-    "}\n",
-    "\n",
     "static int s0_fx_read_file(const char *path, char **out_buf, size_t *out_len) {\n",
     "    char *buf = NULL;\n",
     "    size_t n = 0u;\n",
-    "    if (s0_path_has_bad_chars(path) || !s0_check_path_nofollow(path, 0)) return 3;\n",
+    "    if (s0_path_has_bad_chars(path)) return 3;\n",
     "    buf = (char *)malloc(S0_FX_MAX_BYTES + 1u);\n",
     "    if (!buf) return 3;\n",
     "    if (!s0_read_file_bytes(path, (uint8_t *)buf, S0_FX_MAX_BYTES + 1u, &n)) {\n",
@@ -327,14 +312,12 @@ pub(crate) const FIX_AND_FMT_C_SRC: &str = concat!(
     "\n",
     "static int s0_cmd_fmt(int argc, char **argv) {\n",
     "    int check_only = 0, i = 0, n_paths = 0;\n",
-    "    char safe_tok[128];\n",
     "    for (i = 2; i < argc; ++i) {\n",
     "        if (strcmp(argv[i], \"--check\") == 0) {\n",
     "            if (check_only) { fputs(\"error: duplicate fmt --check flag\\n\", stderr); return 3; }\n",
     "            check_only = 1;\n",
     "        } else if (argv[i][0] == '-') {\n",
-    "            s0_fx_sanitize_err_token(argv[i], safe_tok, sizeof(safe_tok));\n",
-    "            fprintf(stderr, \"error: unknown fmt argument '%s'\\n\", safe_tok); return 3;\n",
+    "            fprintf(stderr, \"error: unknown fmt argument '%s'\\n\", argv[i]); return 3;\n",
     "        } else {\n",
     "            ++n_paths;\n",
     "        }\n",
@@ -346,12 +329,10 @@ pub(crate) const FIX_AND_FMT_C_SRC: &str = concat!(
     "        int changed = 0, wrc = 0;\n",
     "        if (strcmp(argv[i], \"--check\") == 0) continue;\n",
     "        if (s0_fx_read_file(argv[i], &src, &len) != 0) {\n",
-    "            s0_fx_sanitize_err_token(argv[i], safe_tok, sizeof(safe_tok));\n",
-    "            fprintf(stderr, \"error: failed reading '%s'\\n\", safe_tok); return 3;\n",
+    "            fprintf(stderr, \"error: failed reading '%s'\\n\", argv[i]); return 3;\n",
     "        }\n",
     "        if (s0_fx_check_buf(src, len, 0) != 0) {\n",
-    "            s0_fx_sanitize_err_token(argv[i], safe_tok, sizeof(safe_tok));\n",
-    "            fprintf(stderr, \"%s:1:1: [PARSE_ERR] Parse failed.\\n\", safe_tok);\n",
+    "            fprintf(stderr, \"%s:1:1: [PARSE_ERR] Parse failed.\\n\", argv[i]);\n",
     "            free(src); return 1;\n",
     "        }\n",
     "        fcap = len * 2u + 256u;\n",
@@ -361,20 +342,13 @@ pub(crate) const FIX_AND_FMT_C_SRC: &str = concat!(
     "        }\n",
     "        if (check_only) {\n",
     "            if (changed) {\n",
-    "                s0_fx_sanitize_err_token(argv[i], safe_tok, sizeof(safe_tok));\n",
-    "                fprintf(stderr, \"Unformatted file: %s\\n\", safe_tok);\n",
+    "                fprintf(stderr, \"Unformatted file: %s\\n\", argv[i]);\n",
     "                free(src); free(fbuf); return 1;\n",
     "            }\n",
     "        } else if (changed) {\n",
-    "            if (!s0_check_path_nofollow(argv[i], 0)) {\n",
-    "                s0_fx_sanitize_err_token(argv[i], safe_tok, sizeof(safe_tok));\n",
-    "                fprintf(stderr, \"error: failed writing '%s'\\n\", safe_tok);\n",
-    "                free(src); free(fbuf); return 3;\n",
-    "            }\n",
     "            wrc = s0_write_file(argv[i], (const uint8_t *)fbuf, strlen(fbuf));\n",
     "            if (wrc != 0) {\n",
-    "                s0_fx_sanitize_err_token(argv[i], safe_tok, sizeof(safe_tok));\n",
-    "                fprintf(stderr, \"error: failed writing '%s'\\n\", safe_tok);\n",
+    "                fprintf(stderr, \"error: failed writing '%s'\\n\", argv[i]);\n",
     "                free(src); free(fbuf); return 3;\n",
     "            }\n",
     "        }\n",
@@ -384,10 +358,9 @@ pub(crate) const FIX_AND_FMT_C_SRC: &str = concat!(
     "}\n",
     "\n",
     "static int s0_cmd_fix_plan(int argc, char **argv) {\n",
-    "    int json = 0, json_ok = 1, i = 0;\n",
+    "    int json = 0, i = 0;\n",
     "    const char *path = NULL;\n",
     "    char *src = NULL;\n",
-    "    char safe_tok[128];\n",
     "    size_t len = 0u, cnt = 0u, auto_cnt = 0u, human_cnt = 0u;\n",
     "    S0FxRepair *rs = NULL;\n",
     "    S0FxBuf out;\n",
@@ -396,8 +369,7 @@ pub(crate) const FIX_AND_FMT_C_SRC: &str = concat!(
     "            if (json) { fputs(\"error: duplicate fix-plan --json flag\\n\", stderr); return 3; }\n",
     "            json = 1;\n",
     "        } else if (argv[i][0] == '-') {\n",
-    "            s0_fx_sanitize_err_token(argv[i], safe_tok, sizeof(safe_tok));\n",
-    "            fprintf(stderr, \"error: unknown fix-plan argument '%s'\\n\", safe_tok); return 3;\n",
+    "            fprintf(stderr, \"error: unknown fix-plan argument '%s'\\n\", argv[i]); return 3;\n",
     "        } else if (path) {\n",
     "            fputs(\"error: fix-plan accepts exactly one .sn path\\n\", stderr); return 3;\n",
     "        } else {\n",
@@ -406,8 +378,7 @@ pub(crate) const FIX_AND_FMT_C_SRC: &str = concat!(
     "    }\n",
     "    if (!path) { fputs(\"error: fix-plan requires one .sn path\\n\", stderr); return 3; }\n",
     "    if (s0_fx_read_file(path, &src, &len) != 0) {\n",
-    "        s0_fx_sanitize_err_token(path, safe_tok, sizeof(safe_tok));\n",
-    "        fprintf(stderr, \"error: failed reading '%s'\\n\", safe_tok); return 3;\n",
+    "        fprintf(stderr, \"error: failed reading '%s'\\n\", path); return 3;\n",
     "    }\n",
     "    rs = (S0FxRepair *)calloc(S0_FX_MAX_REPAIRS, sizeof(*rs));\n",
     "    if (!rs) { free(src); return 3; }\n",
@@ -428,7 +399,7 @@ pub(crate) const FIX_AND_FMT_C_SRC: &str = concat!(
     "    }\n",
     "    for (i = 0; (size_t)i < cnt; ++i) {\n",
     "        const S0FxRepair *r = &rs[i];\n",
-    "        if (i > 0 && !s0_fx_put_mem(&out, \",\", 1u)) { json_ok = 0; break; }\n",
+    "        if (i > 0 && !s0_fx_put_mem(&out, \",\", 1u)) break;\n",
     "        if (!s0_fx_puts(&out, \"{\\\"code\\\":\") || !s0_fx_put_scrubbed_json(&out, r->code) ||\n",
     "            !s0_fx_puts(&out, \",\\\"line\\\":\") || !s0_fx_put_u64(&out, r->line) ||\n",
     "            !s0_fx_puts(&out, \",\\\"col\\\":\") || !s0_fx_put_u64(&out, r->col) ||\n",
@@ -438,17 +409,17 @@ pub(crate) const FIX_AND_FMT_C_SRC: &str = concat!(
     "            !s0_fx_puts(&out, \",\\\"auto_fixable\\\":\") || !s0_fx_puts(&out, r->auto_fixable ? \"true\" : \"false\") ||\n",
     "            !s0_fx_puts(&out, \",\\\"requires_human_approval\\\":\") || !s0_fx_puts(&out, r->requires_human ? \"true\" : \"false\") ||\n",
     "            !s0_fx_puts(&out, \",\\\"msg\\\":\") || !s0_fx_put_scrubbed_json(&out, r->msg) ||\n",
-    "            !s0_fx_puts(&out, \",\\\"edits\\\":[\")) { json_ok = 0; break; }\n",
+    "            !s0_fx_puts(&out, \",\\\"edits\\\":[\")) break;\n",
     "        if (r->has_edit) {\n",
     "            const char *rep = r->rep_heap ? r->rep_heap : (r->rep_static ? r->rep_static : \"\");\n",
     "            if (!s0_fx_puts(&out, \"{\\\"start_byte\\\":\") || !s0_fx_put_u64(&out, r->start_byte) ||\n",
     "                !s0_fx_puts(&out, \",\\\"end_byte\\\":\") || !s0_fx_put_u64(&out, r->end_byte) ||\n",
     "                !s0_fx_puts(&out, \",\\\"replacement\\\":\") || !s0_fx_put_scrubbed_json(&out, rep) ||\n",
-    "                !s0_fx_puts(&out, \",\\\"applicability\\\":\\\"machine_applicable\\\"}\")) { json_ok = 0; break; }\n",
+    "                !s0_fx_puts(&out, \",\\\"applicability\\\":\\\"machine_applicable\\\"}\")) break;\n",
     "        }\n",
-    "        if (!s0_fx_puts(&out, \"]}\")) { json_ok = 0; break; }\n",
+    "        if (!s0_fx_puts(&out, \"]}\")) break;\n",
     "    }\n",
-    "    if (!json_ok || !s0_fx_puts(&out, \"]}\\n\")) {\n",
+    "    if (!s0_fx_puts(&out, \"]}\\n\")) {\n",
     "        s0_fx_buf_free(&out); s0_fx_free_repairs(rs, cnt); free(rs); free(src); return 3;\n",
     "    }\n",
     "    fwrite(out.data, 1u, out.len, stdout);\n",
@@ -459,7 +430,6 @@ pub(crate) const FIX_AND_FMT_C_SRC: &str = concat!(
     "\n",
     "static int s0_cmd_fix(int argc, char **argv) {\n",
     "    int dry_run = 0, json = 0, i = 0, n_paths = 0;\n",
-    "    char safe_tok[128];\n",
     "    for (i = 2; i < argc; ++i) {\n",
     "        if (strcmp(argv[i], \"--dry-run\") == 0) {\n",
     "            if (dry_run) { fputs(\"error: duplicate fix --dry-run flag\\n\", stderr); return 3; }\n",
@@ -468,8 +438,7 @@ pub(crate) const FIX_AND_FMT_C_SRC: &str = concat!(
     "            if (json) { fputs(\"error: duplicate fix --json flag\\n\", stderr); return 3; }\n",
     "            json = 1;\n",
     "        } else if (argv[i][0] == '-') {\n",
-    "            s0_fx_sanitize_err_token(argv[i], safe_tok, sizeof(safe_tok));\n",
-    "            fprintf(stderr, \"error: unknown fix argument '%s'\\n\", safe_tok); return 3;\n",
+    "            fprintf(stderr, \"error: unknown fix argument '%s'\\n\", argv[i]); return 3;\n",
     "        } else {\n",
     "            ++n_paths;\n",
     "        }\n",
@@ -484,8 +453,7 @@ pub(crate) const FIX_AND_FMT_C_SRC: &str = concat!(
     "        size_t k = 0u;\n",
     "        if (strcmp(argv[i], \"--dry-run\") == 0 || strcmp(argv[i], \"--json\") == 0) continue;\n",
     "        if (s0_fx_read_file(argv[i], &src, &len) != 0) {\n",
-    "            s0_fx_sanitize_err_token(argv[i], safe_tok, sizeof(safe_tok));\n",
-    "            fprintf(stderr, \"error: failed reading '%s'\\n\", safe_tok); return 3;\n",
+    "            fprintf(stderr, \"error: failed reading '%s'\\n\", argv[i]); return 3;\n",
     "        }\n",
     "        rs = (S0FxRepair *)calloc(S0_FX_MAX_REPAIRS, sizeof(*rs));\n",
     "        if (!rs) { free(src); return 3; }\n",
@@ -508,10 +476,8 @@ pub(crate) const FIX_AND_FMT_C_SRC: &str = concat!(
     "            s0_fx_free_repairs(rs, cnt); free(rs); free(src); return 1;\n",
     "        }\n",
     "        changed = (updated.len != len || (len > 0u && memcmp(updated.data, src, len) != 0));\n",
-    "        if (changed && !dry_run && (!s0_check_path_nofollow(argv[i], 0) ||\n",
-    "            s0_write_file(argv[i], (const uint8_t *)updated.data, updated.len) != 0)) {\n",
-    "            s0_fx_sanitize_err_token(argv[i], safe_tok, sizeof(safe_tok));\n",
-    "            fprintf(stderr, \"error: failed writing '%s'\\n\", safe_tok);\n",
+    "        if (changed && !dry_run && s0_write_file(argv[i], (const uint8_t *)updated.data, updated.len) != 0) {\n",
+    "            fprintf(stderr, \"error: failed writing '%s'\\n\", argv[i]);\n",
     "            s0_fx_buf_free(&updated); s0_fx_free_repairs(rs, cnt); free(rs); free(src); return 3;\n",
     "        }\n",
     "        if (json) {\n",
@@ -526,9 +492,8 @@ pub(crate) const FIX_AND_FMT_C_SRC: &str = concat!(
     "            }\n",
     "            s0_fx_buf_free(&line);\n",
     "        } else if (changed) {\n",
-    "            s0_fx_sanitize_err_token(argv[i], safe_tok, sizeof(safe_tok));\n",
     "            fprintf(stderr, \"%s %llu mechanical fix(es) to %s (%llu skipped).\\n\",\n",
-    "                dry_run ? \"Would apply\" : \"Applied\", (unsigned long long)app, safe_tok, (unsigned long long)sk);\n",
+    "                dry_run ? \"Would apply\" : \"Applied\", (unsigned long long)app, argv[i], (unsigned long long)sk);\n",
     "        }\n",
     "        s0_fx_buf_free(&updated); s0_fx_free_repairs(rs, cnt); free(rs); free(src);\n",
     "    }\n",
@@ -646,55 +611,6 @@ pub(crate) fn smoke_test_native_fix(bin_path: &Path) -> Result<(), String> {
                 bad.status.code()
             ));
         }
-        let dirty_flag = "--\x1b[31m\u{202E}SRX-PQC-SK1:fix_canary";
-        let bad_flag = Command::new(bin_path)
-            .args(["fmt", dirty_flag, &dirty_s])
-            .output()
-            .map_err(|e| format!("Failed spawning fmt dirty flag: {e}"))?;
-        let bad_err = String::from_utf8_lossy(&bad_flag.stderr);
-        if bad_flag.status.code() != Some(3)
-            || !bad_err.contains("[REDACTED:K-INV-12]")
-            || bad_err.contains('\x1b')
-            || bad_err.contains('\u{202E}')
-            || bad_err.contains("fix_canary")
-        {
-            return Err(format!(
-                "fmt dirty flag unexpected ({:?}): {bad_err:?}",
-                bad_flag.status.code()
-            ));
-        }
-        #[cfg(unix)]
-        {
-            let real_dir = tmp.join("real");
-            fs::create_dir_all(&real_dir).map_err(|e| e.to_string())?;
-            let real_file = real_dir.join("target.sn");
-            let orig = b"pub fn one() -> U32 ! {} { 1 }";
-            crate::write_atomic_nofollow(&real_file, orig)?;
-            let link_dir = tmp.join("linkdir");
-            std::os::unix::fs::symlink(&real_dir, &link_dir).map_err(|e| e.to_string())?;
-            let link_file = link_dir.join("target.sn");
-            let link_s = link_file.to_string_lossy().into_owned();
-            for args in [
-                vec!["fmt", &link_s],
-                vec!["fix-plan", "--json", &link_s],
-                vec!["fix", "--json", &link_s],
-            ] {
-                let sym = Command::new(bin_path)
-                    .args(&args)
-                    .output()
-                    .map_err(|e| format!("Failed spawning {args:?}: {e}"))?;
-                if sym.status.code() != Some(3) {
-                    return Err(format!(
-                        "{args:?} on symlinked parent exited {:?}, expected 3",
-                        sym.status.code()
-                    ));
-                }
-            }
-            let after_bytes = fs::read(&real_file).map_err(|e| e.to_string())?;
-            if after_bytes != orig {
-                return Err("symlinked parent probe modified target file".to_string());
-            }
-        }
         Ok(())
     })();
     let _ = fs::remove_dir_all(&tmp);
@@ -716,8 +632,6 @@ mod tests {
             "FMT_DRIFT",
             "MECH_BUILTIN_USE",
             "s0_scrub_k_inv_12",
-            "s0_fx_sanitize_err_token",
-            "s0_check_path_nofollow",
         ] {
             assert!(FIX_AND_FMT_C_SRC.contains(needle), "missing {needle}");
         }

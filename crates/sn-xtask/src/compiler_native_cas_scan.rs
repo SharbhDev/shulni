@@ -495,7 +495,7 @@ pub(crate) const CAS_SCAN_C_SRC: &str = concat!(
     "    int cur = -1;\n",
     "    int ok = 0;\n",
     "    if (!s0_cas_lease_file(cache_dir, epoch, target, lease_path, sizeof(lease_path))) return 0;\n",
-    "    if (!s0_check_path_nofollow(lease_path, 0)) return 0;\n",
+    "    if (!s0_is_regular_file(lease_path)) return 0;\n",
     "    buf = (char *)calloc(1u, 524288u);\n",
     "    if (!buf) return 0;\n",
     "    if (!s0_read_file_text(lease_path, buf, 524288u)) { free(buf); return 0; }\n",
@@ -560,7 +560,6 @@ mod tests {
         assert!(CAS_SCAN_C_SRC.contains("s0_scan_line_effects"));
         assert!(!CAS_SCAN_C_SRC.contains("s0_parse_eff_array"));
         assert!(CAS_SCAN_C_SRC.contains("s0_is_system_root_symlink"));
-        assert!(CAS_SCAN_C_SRC.contains("s0_check_path_nofollow(lease_path, 0)"));
         assert!(CAS_SCAN_C_SRC.contains("schema_version: 3"));
         assert!(!CAS_SCAN_C_SRC.contains("strncpy"));
         assert!(!CAS_SCAN_C_SRC.contains("realpath"));

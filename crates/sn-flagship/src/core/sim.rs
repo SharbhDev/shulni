@@ -542,17 +542,6 @@ pub enum SweepMutator {
     PrismChord,
 }
 
-/// Repo-owned mechanical mutator for the 3D Neon Push Sokoban grid.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PushMutator {
-    /// Sharbh `push`: `B` magnetizes one loose crate onto an open dock pad.
-    CedarMagnet,
-    /// Shulni `slagpush`: `B` hoists one loose crate onto an open dock pad.
-    SlagHoist,
-    /// Prangri `prismpush`: `B` slides the facing crate until blocked or docked.
-    PrismSlide,
-}
-
 /// Biome palette, geometry accents, mutators, and copy supplied per Trinity repository.
 pub trait WorldPack: Copy {
     fn runner_title(self) -> &'static str;
@@ -604,7 +593,6 @@ pub trait WorldPack: Copy {
     fn rally_title(self) -> &'static str;
     fn pipe_title(self) -> &'static str;
     fn sweep_title(self) -> &'static str;
-    fn push_title(self) -> &'static str;
     fn runner_mutator(self) -> RunnerMutator;
     fn match3_mutator(self) -> Match3Mutator;
     fn breaker_mutator(self) -> BreakerMutator;
@@ -654,7 +642,6 @@ pub trait WorldPack: Copy {
     fn rally_mutator(self) -> RallyMutator;
     fn pipe_mutator(self) -> PipeMutator;
     fn sweep_mutator(self) -> SweepMutator;
-    fn push_mutator(self) -> PushMutator;
     fn runner_bg_fog(self) -> [f32; 3];
     fn runner_light(self) -> [f32; 3];
     fn runner_rail_color(self) -> [f32; 3];
@@ -717,7 +704,6 @@ pub trait WorldPack: Copy {
     fn rally_caption_start(self) -> &'static str;
     fn pipe_caption_start(self) -> &'static str;
     fn sweep_caption_start(self) -> &'static str;
-    fn push_caption_start(self) -> &'static str;
     fn runner_easter_egg_label(self) -> &'static str;
 
     /// Per-world cinema optics palette (`Sharbh` Legacy cyan, `Shulni` Ares crimson, `Prangri` ISO silver).

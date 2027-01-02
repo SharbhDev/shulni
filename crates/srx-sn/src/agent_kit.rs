@@ -401,12 +401,22 @@ fn scrub_all_secret_markers(input: &str) -> String {
     best.map_or(direct, |(_, chosen)| chosen)
 }
 
+fn is_system_root_symlink(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        matches!(path.to_str(), Some("/var" | "/tmp" | "/etc"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 fn check_journal_path_not_symlink(path: &Path) -> Result<(), JournalError> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         for ancestor in parent.ancestors() {
-            if ancestor.as_os_str().is_empty()
-                || crate::backend_common::is_system_root_symlink(ancestor)
-            {
+            if ancestor.as_os_str().is_empty() || is_system_root_symlink(ancestor) {
                 continue;
             }
             match fs::symlink_metadata(ancestor) {
